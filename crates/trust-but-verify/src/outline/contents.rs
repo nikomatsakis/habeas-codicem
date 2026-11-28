@@ -925,6 +925,16 @@ mod parsing_tests {
         }
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let provider = CountExtractions(calls.clone());
+        // Compiling provider configuration must not invoke outline extraction.
+        let rule = crate::sources::StructuralRule::compile_with(
+            &provider,
+            serde_json::json!({"rule": {"kind": "word"}})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(rule.extensions().is_empty());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         crate::structural::FAIL_NEXT_PARSE.set(true);
         let error =
             OutlineContent::parse_with(&provider, "file.txt", "content".into()).unwrap_err();

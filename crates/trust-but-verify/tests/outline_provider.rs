@@ -487,6 +487,22 @@ fn providers_receive_unexpanded_syntax_without_elaboration() {
         }
     }
     assert_eq!(parse(&Unexpanded, SOURCE).outline().items.len(), 1);
+    let invocation = StructuralRule::compile_with(
+        &Unexpanded,
+        json!({"rule": {"kind": "macro_invocation"}})
+            .as_object()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(invocation.matches(SOURCE).len(), 1);
+    let generated = StructuralRule::compile_with(
+        &Unexpanded,
+        json!({"rule": {"kind": "function_item"}})
+            .as_object()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(generated.matches(SOURCE).is_empty());
     let bundled = parse(&languages::Rust, SOURCE);
     assert!(bundled.select("fn[generated]").is_err());
     let unresolved = parse(&languages::Rust, "fn typed() -> Unknown { unresolved() }");

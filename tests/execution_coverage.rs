@@ -160,13 +160,13 @@ fn assert_success(output: &Output) {
 // {test}`requirements.test-coverage.processes.progress`
 // {test}`requirements.test-coverage.processes.progress.preparation`
 // {test}`requirements.test-coverage.processes.progress.terminal`
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn coverage_progress_on_a_pty_preserves_reports_and_plain_output_policy() {
     use std::io::Read;
     use std::os::fd::FromRawFd;
 
-    #[link(name = "util")]
+    #[cfg_attr(target_os = "linux", link(name = "util"))]
     unsafe extern "C" {
         fn openpty(
             master: *mut std::ffi::c_int,
