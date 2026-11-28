@@ -218,9 +218,10 @@ documented TBV public API.
     - `trait OutlineLang` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.language_provider) · [Choose an outline language](outlines.md#choose-an-outline-language)
       - `name()`
       - `extensions()`
+      - `grammar()`
       - `outline()`
       - `fingerprint_scheme()`
-      - `search_structure()`
+      - `expando_char()`
     - `struct Span` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.Span) · [Inspect selectable items](outlines.md#inspect-selectable-items)
       - `start`
       - `end`
@@ -314,6 +315,7 @@ documented TBV public API.
     - `struct StructuralRule` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.StructuralRule)
       - `languages()`
       - `compile()`
+      - `compile_with()`
       - `extensions()`
       - `matches()`
     - `struct StructuralQuery` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.StructuralQuery) · [Search source structure](graph/search.md#searching-source-structure)

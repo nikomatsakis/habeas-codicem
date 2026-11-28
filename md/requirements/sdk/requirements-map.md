@@ -28,7 +28,8 @@ page and select the excerpts it relied on under
 The [language chapters](outlines.md#language-specific-rules) define each
 language's selectable items, selectors, comment rules, and hashing algorithms.
 The shared outline interface introduces `OutlineData`, `OutlineContent`, and
-`OutlineLang` without exposing parser grammars.
+`OutlineLang`, whose required Tree-sitter grammar drives shared parsing and
+structural search.
 
 ## Habeas Codicem application contracts
 
@@ -49,7 +50,7 @@ conversation, provider, filesystem, and search machinery private.
 | File inspection | `Sources::new` selects the project directory for inspection and respects `.gitignore`. | Selecting project sources for reference discovery and applying configured exclusions. |
 | Source-node mapping | Interning the data supplied by `Domain::source_node` and tracking reads through `Domain`; every delivered source read records its node snapshot. | Source addresses, node identities, and reference relationships. |
 | Source outlines | Filename-based language selection, cheaply cloneable `OutlineLang`, and owned `OutlineContent` implementing `NodeContents`. | Choosing the source nodes needed for a review. |
-| Structural search | Optional `OutlineLang::search_structure`; outline-only languages return an unsupported-language error. | Choosing search rules for the question under review. |
+| Structural search | Shared Tree-sitter/ast-grep search using every `OutlineLang` implementation’s required grammar. | Choosing search rules for the question under review. |
 | Redaction | Fixed credential recognition in model-visible text and bundled structural hashes. | Reporting explicit credentials in tracked Habeas configuration files. |
 
 Domains without source-node mapping can still use graph inspection and

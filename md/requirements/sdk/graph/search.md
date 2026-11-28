@@ -215,9 +215,11 @@ impl StructuralQuery {
 :::{req} StructuralRule
 A `sources::StructuralRule` is a structural query compiled for repeated searches
 of text supplied by the caller. `languages` lists the bundled grammar names
-accepted by `compile`. Compilation reports an unknown language or an invalid
+accepted by `compile`, including `plain-text`. Compilation reports an unknown
+language or an invalid
 ast-grep rule core, even when there is no source to search. `extensions` lists
-the language's filename extensions without leading dots and contains at least one entry.
+the language's claimed filename extensions without leading dots. The list is
+empty for the plain-text fallback.
 
 `matches` searches the supplied UTF-8 text and returns distinct half-open byte
 spans ordered by start, then end. Offsets refer to that input on each call.
@@ -232,10 +234,29 @@ impl StructuralRule {
         language: &str,
         rule: &Map<String, Value>,
     ) -> Result<Self, SourceError>;
+    pub fn compile_with<L: OutlineLang>(
+        language: &L,
+        rule: &Map<String, Value>,
+    ) -> Result<Self, SourceError>;
     pub fn extensions(&self) -> &[&str];
     pub fn matches(&self, source: &str) -> Vec<Span>;
 }
 ```
+:::
+
+:::{req} StructuralRule.external
+`StructuralRule::compile_with` accepts an `OutlineLang` and uses its grammar and
+metavariable configuration under
+{cite}`requirements.sdk.outlines.language_provider.structural_search` and
+{cite}`requirements.sdk.outlines.language_provider.metavariables`. It uses the
+same rule syntax and validation as `compile`, without looking up the provider's
+name in a registry. Providers sharing a name remain independent. The compiled
+rule retains the configuration needed to search after the caller drops the
+provider, and `extensions()` preserves its extension list, including order and
+duplicates. This operation does not register a language globally or change the
+names returned by `languages()`. It reports an incompatible grammar ABI or an
+invalid rule as `SourceError::Invalid` during compilation, before searching any
+source. A provider's empty extension list does not prevent supplied-text search.
 :::
 
 :::{req} StructuralMatch

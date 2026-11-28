@@ -33,6 +33,42 @@ impl Copy for PlainText;
 ```
 :::
 
+## Parse ordinary text
+
+:::{req} grammar
+Plain text uses a Tree-sitter grammar with named `document`, `line`, and `word`
+nodes. The document spans the complete supplied UTF-8 text. Every UTF-8 input,
+including empty input, is accepted without syntax-error diagnostics.
+:::
+
+:::{req} grammar.lines
+LF and CRLF terminate physical lines; a final line needs no terminator. A lone
+CR is whitespace, not a line terminator.
+
+Each nonblank physical line yields a `line` node containing its `word` nodes in
+source order under {cite}`requirements.sdk.sources.plain-text.grammar.words`.
+The line node includes leading and trailing whitespace but excludes its LF or
+CRLF terminator. Blank lines and an empty document produce no `line` nodes.
+:::
+
+:::{req} grammar.words
+Within a line, words are maximal nonempty runs of characters that are not
+Unicode whitespace, using the same classification as Rust's
+`str::split_whitespace`. Each `word` node spans only those characters.
+Punctuation is ordinary word content.
+:::
+
+The following text has two line nodes, containing three words and two words
+respectively:
+
+```text
+Remember the milk.
+Call Alice.
+```
+
+Words provide syntax for structural matching; they are not separate outline
+items. The outline remains a file root with nonblank-line children.
+
 ## Select a nonblank line
 
 :::{req} items
@@ -78,6 +114,17 @@ The scheme identifies these rules and their version under
 {cite}`requirements.sdk.outlines.language_provider.fingerprint_scheme`.
 :::
 
-Plain text supports outlining and text search. Structural search reports an
-unsupported-language error under
-{cite}`requirements.sdk.outlines.language_provider.structural_search`.
+## Search the text structure
+
+:::{req} structural_search
+Plain text uses the shared structural-search engine under
+{cite}`requirements.sdk.outlines.language_provider.structural_search`. Rules
+can select `document`, `line`, and `word` kinds from
+{cite}`requirements.sdk.sources.plain-text.grammar`, returning ranges in the
+original text. Punctuation is matched as word content under
+{cite}`requirements.sdk.sources.plain-text.grammar.words`, not programming-language
+syntax. File discovery for a `plain-text` structural query selects files that
+would receive the plain-text fallback under
+{cite}`requirements.sdk.outlines.defaults`, within the requested scope. An empty
+claimed-extension list does not mean that no files can match.
+:::

@@ -497,7 +497,9 @@ impl Index<Span> for str {
 :test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
 
 Lists the selectable items from a single parse, including the root for the whole file.
-`diagnostic` holds the first syntax error reported during recovery, or `None` for a clean parse.
+`diagnostic` holds the parsing or provider diagnostic selected under
+{cite}`requirements.sdk.outlines.language_provider.recovery`, or `None` when
+neither parsing nor extraction reports a diagnostic.
 `Outline::new` initializes it to `None`.
 
 ```rust,ignore
@@ -699,8 +701,8 @@ impl Eq for AttachmentKind;
 
 An *outline language* is a cheaply cloneable implementation of
 [`OutlineLang`](../../rustdocs/trust_but_verify/outline/trait.OutlineLang.html).
-It claims filename extensions and defines the selectable items, their names,
-and their structural hashes. Each supplied language has its own implementation,
+It supplies a Tree-sitter grammar, claims filename extensions, and defines the
+selectable items, their names, and their structural hashes. Each supplied language has its own implementation,
 such as `languages::Rust` or `languages::Markdown`.
 :::
 
@@ -708,9 +710,9 @@ such as `languages::Rust` or `languages::Markdown`.
 :test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
 
 `OutlineLang` defines the language interface. Each implementation supplies its
-name, claimed extensions, and outlining operation. Cloning a language shares
-its prepared configuration instead of rebuilding it or copying it in proportion
-to its size. Its result uses the public items, spans, and hashes under
+name, claimed extensions, Tree-sitter grammar, and outlining operation.
+Cloning a language shares its prepared configuration instead of rebuilding it
+or copying it in proportion to its size. Its result uses the public items, spans, and hashes under
 {cite}`requirements.sdk.outlines.items`. Filename extensions omit the leading dot.
 
 ```rust,ignore
@@ -720,14 +722,15 @@ pub trait OutlineLang:
     + Sync {
     fn name(&self) -> &str;
     fn extensions(&self) -> &[&str];
-    fn outline(&self, source: &str) -> Result<Outline, OutlineError>;
+    fn grammar(&self) -> tree_sitter_language::LanguageFn;
+    fn outline(
+        &self,
+        source: &str,
+        tree: &tree_sitter::Tree,
+    ) -> Result<Outline, OutlineError>;
     fn fingerprint_scheme(&self) -> &str;
 
-    fn search_structure(
-        &self,
-        _source: &str,
-        _rule: &Map<String, Value>,
-    ) -> Result<Vec<Span>, OutlineError> { ... }
+    fn expando_char(&self) -> char { '$' }
 }
 ```
 :::
@@ -856,25 +859,48 @@ selector naming, attachments, and structural-hashing rules:
 | YAML | `.yml`, `.yaml` | [YAML outlines](sources/yaml.md) |
 | Plain text | Fallback | [Nonblank-line outlines](sources/plain-text.md) |
 
+## Shared parsing and search
+
+:::{req} language_provider.parsing
+Every outline language supplies a Tree-sitter grammar through `grammar()`. TBV
+parses the supplied source with that grammar and passes the resulting tree and
+those same source bytes to `outline()`. The provider maps syntax nodes to outline
+items, names, attachments, and fingerprints. TBV owns parser construction and
+execution; providers do not need a second parser. The same interface applies to
+plain text and external providers. Parsing performs no macro expansion or
+elaboration. An incompatible grammar ABI or inability to produce a tree returns
+an `OutlineError` rather than falling back to another language.
+:::
+
+:::{req} language_provider.recovery
+TBV uses Tree-sitter's recovery rather than rejecting a file merely because the
+tree contains `ERROR` or `MISSING` nodes. It passes the recovered tree to the
+provider. On successful extraction, TBV preserves the parsing diagnostic with
+the lowest source byte position in `Outline::diagnostic`, using a one-based line
+number; if the provider also
+returns an outline diagnostic, the earlier line wins, with the parsing diagnostic
+winning a tie. A provider cannot clear a parsing diagnostic by returning `None`.
+A provider may return `Err` when it cannot construct a usable outline; such an
+error propagates. Recovered items do not certify a complete inventory or valid
+source. A clean empty source remains distinguishable from a failed parse.
+:::
+
 :::{req} language_provider.structural_search
-An outline language can additionally supply the syntax capability used by the
-SDK's [structural search](sources.md#outline-and-search-the-available-files).
-The operation returns matched byte ranges within the supplied source:
+Every outline language supports structural search through TBV's shared
+Tree-sitter/ast-grep engine, using the grammar supplied by `grammar()`. Providers
+do not implement a separate `search_structure` method. The engine searches the
+recovered syntax tree without rejecting all matches merely because that tree
+contains parse errors; a match does not certify valid source. Matches use the
+byte-span and ordering contract of
+{cite}`requirements.sdk.graph.search.StructuralRule`. This applies to bundled
+languages, external providers, and the plain-text fallback.
+:::
 
-```rust,ignore
-pub trait OutlineLang: Clone + Send + Sync {
-    // ...
-
-    fn search_structure(
-        &self,
-        source: &str,
-        rule: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<Vec<Span>, OutlineError>;
-
-    // ...
-}
-```
-
-The default implementation returns an unsupported-language error. Plain text
-supplies outlining only.
+:::{req} language_provider.metavariables
+`expando_char()` defaults to `$` and selects the character used to represent
+ast-grep metavariables while parsing source patterns. A language may override it
+with a character its grammar accepts at the start of an identifier. Rule authors
+continue to write `$NAME`, `$$NAME`, `$$$NAME`, `$_`, and `$$$`; TBV adapts these
+dollar prefixes for pattern parsing and leaves other dollar characters unchanged.
+The adaptation does not change the source being searched or returned offsets.
 :::
