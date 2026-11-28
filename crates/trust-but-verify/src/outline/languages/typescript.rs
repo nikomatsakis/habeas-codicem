@@ -60,7 +60,7 @@ const TYPESCRIPT: Profile = Profile {
     fingerprint_scheme: "typescript-structural-v2",
     expando_char: '$',
     extensions: &["ts", "mts", "cts"],
-    language: Some(|| tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
+    language: tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
     kinds: KINDS,
     is_comment: kind_is_comment,
     hashes_comment: never,
@@ -79,7 +79,7 @@ pub static TSX_PROFILE: Profile = Profile {
     fingerprint_scheme: "tsx-structural-v2",
     expando_char: '$',
     extensions: &["tsx"],
-    language: Some(|| tree_sitter_typescript::LANGUAGE_TSX.into()),
+    language: tree_sitter_typescript::LANGUAGE_TSX,
     ..TYPESCRIPT
 };
 
@@ -93,8 +93,8 @@ impl crate::outline_engine::language::LanguageProvider for Provider {
         &PROFILE
     }
     // {cite}`habeas:util`
-    fn grammar(&self) -> fn() -> tree_sitter::Language {
-        PROFILE.language.expect("language grammar")
+    fn grammar(&self) -> tree_sitter_language::LanguageFn {
+        PROFILE.language
     }
 }
 
@@ -108,7 +108,7 @@ impl crate::outline_engine::language::LanguageProvider for TsxProvider {
         &TSX_PROFILE
     }
     // {cite}`habeas:util`
-    fn grammar(&self) -> fn() -> tree_sitter::Language {
-        TSX_PROFILE.language.expect("language grammar")
+    fn grammar(&self) -> tree_sitter_language::LanguageFn {
+        TSX_PROFILE.language
     }
 }

@@ -143,7 +143,33 @@ fn normalize(part: &str) -> String {
         std::sync::LazyLock::new(|| Regex::new(r",\s*([;{])").unwrap());
     static TOKEN: std::sync::LazyLock<Regex> =
         std::sync::LazyLock::new(|| Regex::new(r"\w+|[^\s]").unwrap());
-    let part = COMMA.replace_all(part, "$1");
+    // Rustdoc prints unlinked external types without their crate path.
+    let mut part = part
+        .replace("tree_sitter_language::LanguageFn", "LanguageFn")
+        .replace("tree_sitter::Tree", "Tree");
+    // Rustdoc elides provided method bodies. Compare their signatures here;
+    // behavior (including expando_char's default) has separate runtime tests.
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_rust::LANGUAGE.into())
+        .unwrap();
+    let tree = parser.parse(&part, None).unwrap();
+    let mut pending = vec![tree.root_node()];
+    let mut bodies = Vec::new();
+    while let Some(node) = pending.pop() {
+        if node.kind() == "function_item" {
+            if let Some(body) = node.child_by_field_name("body") {
+                bodies.push(body.byte_range());
+            }
+        } else {
+            pending.extend(node.named_children(&mut node.walk()));
+        }
+    }
+    bodies.sort_by_key(|range| range.start);
+    for body in bodies.into_iter().rev() {
+        part.replace_range(body, "{ ... }");
+    }
+    let part = COMMA.replace_all(&part, "$1");
     TOKEN
         .find_iter(part.trim().trim_end_matches(';'))
         .map(|m| m.as_str())
@@ -202,6 +228,22 @@ fn member_order_is_free_but_field_and_method_types_are_committed() {
         assert_ne!(expected, signature_parts(&contract.replace(old, new)));
     }
     assert_ne!(normalize("(T,)"), normalize("(T)"));
+    assert_eq!(
+        normalize("pub trait T { fn expando_char(&self) -> char { '$' } }"),
+        normalize("pub trait T { fn expando_char(&self) -> char { ... } }")
+    );
+    assert_ne!(
+        normalize("pub trait T { fn expando_char(&self) -> char { '$' } }"),
+        normalize("pub trait T { fn expando_char(&self) -> char; }")
+    );
+    assert_eq!(
+        normalize("fn grammar() -> tree_sitter_language::LanguageFn;"),
+        normalize("fn grammar() -> LanguageFn;")
+    );
+    assert_ne!(
+        normalize("fn outline(tree: &tree_sitter::Tree);"),
+        normalize("fn outline(tree: &other::Tree);")
+    );
 }
 
 struct RustdocSignatures {

@@ -27,11 +27,12 @@ pub(crate) fn registry() -> crate::outline_engine::language::Registry {
         &markdown::Provider,
         &toml::Provider,
         &yaml::Provider,
+        &super::plain::Provider,
     ])
 }
 
 // {cite}`habeas:util`
-pub(crate) fn profiles() -> [&'static crate::outline_engine::language::Profile; 8] {
+pub(crate) fn profiles() -> [&'static crate::outline_engine::language::Profile; 9] {
     [
         &rust::PROFILE,
         &python::PROFILE,
@@ -41,6 +42,7 @@ pub(crate) fn profiles() -> [&'static crate::outline_engine::language::Profile; 
         &markdown::PROFILE,
         &toml::PROFILE,
         &yaml::PROFILE,
+        &super::plain::PROFILE,
     ]
 }
 
@@ -59,32 +61,25 @@ macro_rules! language {
                 $profile.extensions
             }
 
-            fn outline(&self, source: &str) -> Result<super::Outline, super::OutlineError> {
-                super::parse_with(&$profile, source).map(super::Outline::from_legacy)
+            fn grammar(&self) -> tree_sitter_language::LanguageFn {
+                $profile.language
+            }
+
+            fn outline(
+                &self,
+                source: &str,
+                tree: &tree_sitter::Tree,
+            ) -> Result<super::Outline, super::OutlineError> {
+                crate::outline_engine::outline_tree(&$profile, source, tree)
+                    .map(super::Outline::from_legacy)
             }
 
             fn fingerprint_scheme(&self) -> &str {
                 $profile.fingerprint_scheme
             }
 
-            fn search_structure(
-                &self,
-                source: &str,
-                rule: &serde_json::Map<String, serde_json::Value>,
-            ) -> Result<Vec<super::Span>, super::OutlineError> {
-                if $profile.language.is_some() {
-                    if let Some(error) = super::parse_with(&$profile, source)?.diagnostic {
-                        return Err(error);
-                    }
-                    let compiled = crate::structural::StructuralRule::compile($profile.name, rule)
-                        .map_err(|message| super::OutlineError { line: 1, message })?;
-                    return Ok(compiled
-                        .matches(source)
-                        .into_iter()
-                        .map(super::Span::from_range)
-                        .collect());
-                }
-                Err(super::unsupported_search(self.name()))
+            fn expando_char(&self) -> char {
+                $profile.expando_char
             }
         }
     };

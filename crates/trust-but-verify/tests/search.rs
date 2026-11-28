@@ -45,6 +45,7 @@ fn outline_addresses_validate_selectors_without_reading_paths() {
     }
 }
 
+// {test}`requirements.sdk.outlines.language_provider.structural_search`
 // {test}`requirements.sdk.graph.search.StructuralRule`
 #[test]
 fn compile_once_and_search_supplied_source() {
@@ -77,6 +78,7 @@ fn compile_once_and_search_supplied_source() {
     ));
 }
 
+// {test}`requirements.sdk.outlines.language_provider.structural_search`
 // {test}`requirements.sdk.graph.search.StructuralRule`
 #[test]
 fn nodes_covering_the_same_source_produce_one_span() {

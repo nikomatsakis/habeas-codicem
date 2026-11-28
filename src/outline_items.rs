@@ -291,14 +291,14 @@ impl EvidenceOutline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use trust_but_verify::outline::{OutlineLang, languages::Rust};
+    use trust_but_verify::outline::languages::Rust;
 
     // {test}`requirements.references.distributed`
     // {test}`requirements.references.outline_comments`
     #[test]
     fn search_ranges_resolve_to_comment_owners_or_the_common_enclosing_item() {
         let source = "mod m {\n    fn a() { inner(); } // tail\n    fn b() {}\n}\n";
-        let public = Rust.outline(source).unwrap();
+        let public = crate::outline::parse(&Rust, source).unwrap();
         let items = OutlineItems::new(&public, source);
         for (matched, expected) in [
             ("inner()", "mod[m]/fn[a]"),

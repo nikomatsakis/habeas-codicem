@@ -10,6 +10,32 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use trust_but_verify::sources::StructuralRule;
 
+/// Habeas distributed queries retain their documented language set even when
+/// the SDK adds grammars for supplied-text and project search.
+// {impl}`requirements.references.distributed`
+pub(crate) fn compile(
+    language: &str,
+    rule: &Map<String, Value>,
+) -> Result<StructuralRule, trust_but_verify::sources::SourceError> {
+    if ![
+        "rust",
+        "python",
+        "typescript",
+        "tsx",
+        "css",
+        "markdown",
+        "toml",
+        "yaml",
+    ]
+    .contains(&language)
+    {
+        return Err(trust_but_verify::sources::SourceError::Invalid(format!(
+            "unsupported distributed-query language {language:?}"
+        )));
+    }
+    StructuralRule::compile(language, rule)
+}
+
 /// Whether this file has one of the rule's language extensions.
 // {impl}`requirements.references.distributed`
 pub(crate) fn covers(rule: &StructuralRule, path: &Path) -> bool {
@@ -285,7 +311,7 @@ pub(crate) fn query_matches(
             Some(sites)
         }
     };
-    let rule = StructuralRule::compile(&query.body.language, &query.body.rule_core())
+    let rule = compile(&query.body.language, &query.body.rule_core())
         .map_err(|error| format!("{name}: {error}"))?;
     let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
     let mut sources = files
@@ -389,7 +415,10 @@ pub(crate) fn snippet_matches(
     site_rule: Option<&StructuralRule>,
     snippet: &str,
 ) -> Result<usize, String> {
-    let filename = format!("snippet.{}", rule.extensions()[0]);
+    let filename = format!(
+        "snippet.{}",
+        rule.extensions().first().copied().unwrap_or("txt")
+    );
     let outline = crate::outline_items::for_file(cache, Path::new(&filename), snippet)
         .map_err(|error| format!("does not parse as {language}: {error}"))?;
     if let Some(error) = &outline.diagnostic {
@@ -494,6 +523,36 @@ mod tests {
                     .contains("query functions must contain exactly one fenced yaml code block"),
                 "{body}: {errors:?}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    // {test}`requirements.references.distributed`
+    #[test]
+    fn distributed_queries_keep_the_documented_language_set() {
+        let rule = serde_json::json!({"rule":{"regex":"."}});
+        for language in [
+            "rust",
+            "python",
+            "typescript",
+            "tsx",
+            "css",
+            "markdown",
+            "toml",
+            "yaml",
+        ] {
+            assert!(
+                super::compile(language, rule.as_object().unwrap()).is_ok(),
+                "{language}"
+            );
+        }
+        for language in ["plain-text", "unknown", ""] {
+            assert!(matches!(
+                super::compile(language, rule.as_object().unwrap()),
+                Err(trust_but_verify::sources::SourceError::Invalid(_))
+            ));
         }
     }
 }

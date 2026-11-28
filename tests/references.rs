@@ -263,6 +263,7 @@ fn digest(root: &Path, source: &str) -> String {
     habeas::reference_set_digest_for(root, "rules.ready").unwrap()
 }
 
+// {test}`requirements.references.roles`
 // {test}`requirements.ci.reference_set`
 #[test]
 fn fenced_commentary_outside_the_book_contributes_to_the_reference_set() {
@@ -352,6 +353,7 @@ fn fixme_references_are_fenced_described_and_named_only_outside_the_book() {
     assert!(!has(&errors, "` at md/"), "{errors:#?}");
 }
 
+// {test}`requirements.references.roles`
 // {test}`requirements.ci.reference_set`
 #[test]
 fn fixme_edges_and_their_bodies_are_part_of_the_reference_set() {

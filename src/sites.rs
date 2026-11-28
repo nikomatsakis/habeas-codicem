@@ -346,20 +346,14 @@ fn validate_queries<'a>(
         {
             problems.push(error.clone());
         }
-        let rule = trust_but_verify::sources::StructuralRule::compile(
-            &query.body.language,
-            &query.body.rule_core(),
-        );
+        let rule = crate::structural::compile(&query.body.language, &query.body.rule_core());
         match (rule, within) {
             (Err(error), _) => problems.push(error.to_string()),
             (Ok(rule), Ok(target)) => {
                 // A target's compilation error is reported at its declaration.
                 let site_rule = target
                     .map(|target| {
-                        trust_but_verify::sources::StructuralRule::compile(
-                            &target.body.language,
-                            &target.body.rule_core(),
-                        )
+                        crate::structural::compile(&target.body.language, &target.body.rule_core())
                     })
                     .transpose();
                 if let Ok(site_rule) = site_rule {

@@ -141,8 +141,8 @@ pub(crate) fn untested_tests(
     source: &str,
     definitions: &BTreeMap<String, Declaration>,
 ) -> Result<Vec<(usize, usize, String)>, trust_but_verify::outline::OutlineError> {
-    use trust_but_verify::outline::{AttachmentKind, OutlineLang, languages::Rust};
-    let public = Rust.outline(source)?;
+    use trust_but_verify::outline::{AttachmentKind, languages::Rust};
+    let public = crate::outline::parse(&Rust, source)?;
     if let Some(error) = public.diagnostic {
         return Err(error);
     }

@@ -420,8 +420,8 @@ mod tests {
     #[test]
     fn comment_fences_close_within_one_comment_run() {
         let source = "// :::{cite} habeas:util\n// Exists for its caller.\n// :::\nfn a() {}\n\n// :::{cite} habeas:util\n// never closed here\n\n// :::\nfn b() {}\n/*\n * :::{impl} requirements.ready\n * Checks it.\n * :::\n */\nfn c() {}\n".to_owned();
-        use trust_but_verify::outline::{OutlineLang, languages::Rust};
-        let outline = Rust.outline(&source).unwrap();
+        use trust_but_verify::outline::languages::Rust;
+        let outline = crate::outline::parse(&Rust, &source).unwrap();
         let fences = crate::evidence::ReferenceContexts::parse(
             &Default::default(),
             std::path::Path::new("lib.rs"),

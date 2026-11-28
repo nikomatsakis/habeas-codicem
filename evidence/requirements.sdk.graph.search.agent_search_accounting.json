@@ -1,7 +1,7 @@
 {
   "requirement": "When it delivers a formatted page, the agent harness opens a [`finish_search`](#accounting-for-search-excerpts-in-an-agent-session) session for that page and associates each entry's tag with its node ID and the fingerprint from the snapshot used for the excerpt. Finishing the page records the selected dependencies using those saved observations. Direct Rust search calls return occurrences without opening a session or recording excerpt dependencies.",
   "determination": true,
-  "rationale": "I found no test-adequacy gap for `requirements.sdk.graph.search.agent_search_accounting`. I did not read the implementation source. The snippets I used came from a text search of the test file, and I read the three supplied tests in full.\n\nThe requirement has four obligations.\n\n1. **A session per delivered page.** The harness opens a `finish_search` session for each formatted page it delivers.\n   - `search_obligations_follow_delivery_and_keep_the_original_snapshot` checks `outstanding_searches()` after delivering `search_text` and `search_structure` pages. It also checks the page delivered by `get_next_page`: `outstanding_searches().len()` is 2, then 0 after each is finished. Separate pages get distinct `search_id`s.\n   - `search_groups_exact_occurrences_and_records_the_selected_declaration` finishes a `search_text` page with `used:[\"2\"]`.\n   - `structural_tags_select_only_the_original_enclosing_item` finishes a `search_structure` page.\n\n2. **Each tag maps to its node ID and the fingerprint from the snapshot used for the excerpt.**\n   - The first test rewrites the file (`changed after search`) after the search. Finishing page one with the first tag yields `Dependency::Node(expected_id, expected fingerprint)`, computed from the original content. The later page's hit is likewise checked against its node ID and fingerprint from the original outline, even though the file changed before delivery.\n   - The structural test rewrites the file to `fn two(){changed();}` before finishing. It still expects the original `fn[two]` fingerprint and node, so the saved observation is used rather than a re-read.\n   - The text test checks that tag `\"2\"` yields node `code.rs#const[B]` with `results.matches[1].item.fingerprint()`.\n   - The first test asserts `reads == 0` and the structural test asserts `reads == 1`, consistent with finishing not re-reading source.\n\n3. **Finishing records only the selected dependencies.**\n   - Finishing with `used:[]` returns empty dependencies in all three tests.\n   - Finishing with a selected tag returns exactly the one dependency.\n   - Finishing twice with the same selection gives the same result.\n   - An unknown tag, a foreign session, and malformed arguments are rejected.\n   - Delivering a page records no dependencies (`result.dependencies.is_empty()`).\n\n4. **Direct Rust search calls open no session and record no dependencies.**\n   - The structural test calls `tools.search_structure` directly while a `SessionTools` exists, then asserts `session.outstanding_searches().is_empty()`.\n   - The direct `search_text` call in the text test only returns occurrences (node, span, text). That test creates its session afterwards, so it has no session assertion of its own. I did not treat this as a gap, because the structural test exercises the same direct-call contract and the returned occurrences carry no dependency state.\n\nI found no counterexample that the reviewed tests would accept.",
+  "rationale": "The tests adequately check `requirements.sdk.graph.search.agent_search_accounting`.\n\n- Delivery-scoped accounting, including empty pages and continuation pages, is checked in `crates/trust-but-verify/src/agent/project_sources.rs#mod[tests]/fn[search_obligations_follow_delivery_and_keep_the_original_snapshot]`: outstanding searches correspond to delivered pages, an undelivered continuation cannot be finished, continuation delivery gets a distinct search ID, and finishing both pages clears the outstanding set. Empty selections record no dependencies.\n- That test changes the file between search and continuation delivery and asserts exact selected node/fingerprint dependencies for both pages, enforcing use of saved observations rather than fresh file contents. It also asserts that initial search delivery has no dependencies.\n- `crates/trust-but-verify/src/agent/project_sources.rs#mod[tests]/fn[structural_tags_select_only_the_original_enclosing_item]` checks structural-search accounting: selecting the second item's tag records only that item's original fingerprint despite subsequent edits; an empty selection records nothing. `crates/trust-but-verify/src/agent/project_sources.rs#mod[tests]/fn[search_groups_exact_occurrences_and_records_the_selected_declaration]` similarly asserts the text-search tag-to-node mapping for distinct declarations and the exact dependency selected by tag `2`.\n- Both latter tests assert exact occurrence results from direct Rust searches; the structural test also asserts that the direct call leaves no outstanding sessions. I inspected `crates/trust-but-verify/src/sources/hits.rs#impl[SourceProject<D>]/fn[find_hits]` and the direct `search_text` and `search_structure` methods specifically to determine whether separate dependency-accounting assertions were needed: these paths construct and return occurrence results, without an accounting operation or session transformation of their own. No additional test of an accounting branch is needed for that absence.\n\nNo obligations are delegated to refining requirements, and no acknowledgments or unresolved ambiguities affect this judgment.",
   "references": "88b9fe7f98a660ad503e8e7a1dd5a809231ba31891140b50eeff596b62cc0b6e",
   "inputs": [
     {
@@ -23,12 +23,32 @@
     {
       "file": "crates/trust-but-verify/src/agent/project_sources.rs",
       "item": "mod[tests]/fn[structural_tags_select_only_the_original_enclosing_item]",
-      "hash": "51da68bc4a12b4ba257787791938819f709b3fe5b32fd8652f22127f9dce1f60"
+      "hash": "7c5c47da4894c93f557159128efb6f51c7b93ec3f5fc3388db59707c5b79c944"
     },
     {
       "file": "crates/trust-but-verify/src/agent/project_sources.rs",
       "item": "mod[tests]/fn[search_groups_exact_occurrences_and_records_the_selected_declaration]",
       "hash": "31b2ed3b415ba9a7cdf8e933ae5247c8b1bcd9430badda6ea6b37f9d178a619e"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/pages.rs",
+      "item": "impl[Pages<N,%20L>]/fn[search]",
+      "hash": "affaeb7275d522dc08d00e36ba5b88bc4f30fd276a9b702c9a6c3f60193a0a6d"
+    },
+    {
+      "file": "crates/trust-but-verify/src/sources/hits.rs",
+      "item": "impl[SourceProject<D>]/fn[find_hits]",
+      "hash": "0ef6d3270fabef7a085f15432de661be81ce916274bd92ab79b9ea2bed2e4ea7"
+    },
+    {
+      "file": "crates/trust-but-verify/src/sources/hits.rs",
+      "item": "impl[SourceProject<D>]/fn[search_text]",
+      "hash": "622d4c214d6aac8539a48609c15930fdef8806b21c3e849d982228694f4fe8f8"
+    },
+    {
+      "file": "crates/trust-but-verify/src/sources/hits.rs",
+      "item": "impl[SourceProject<D>]/fn[search_structure]",
+      "hash": "f041b48d441b23c4656e871797cecd541993e7397235c89612cbcb60162f89f5"
     }
   ],
   "format_version": 1,
@@ -98,7 +118,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "51da68bc4a12b4ba257787791938819f709b3fe5b32fd8652f22127f9dce1f60"
+          "value": "7c5c47da4894c93f557159128efb6f51c7b93ec3f5fc3388db59707c5b79c944"
         }
       ]
     },
@@ -116,6 +136,86 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "31b2ed3b415ba9a7cdf8e933ae5247c8b1bcd9430badda6ea6b37f9d178a619e"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.sdk.graph.search.agent_search_accounting"
+        },
+        "Implements",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "056808eab6abc2344e79b0c475f27f86b8c1da1d129dfb31d3a17ef0ddccbffc"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/pages.rs"
+            },
+            "selector": "impl[Pages<N,%20L>]/fn[search]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "affaeb7275d522dc08d00e36ba5b88bc4f30fd276a9b702c9a6c3f60193a0a6d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/sources/hits.rs"
+            },
+            "selector": "impl[SourceProject<D>]/fn[find_hits]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "0ef6d3270fabef7a085f15432de661be81ce916274bd92ab79b9ea2bed2e4ea7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/sources/hits.rs"
+            },
+            "selector": "impl[SourceProject<D>]/fn[search_text]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "622d4c214d6aac8539a48609c15930fdef8806b21c3e849d982228694f4fe8f8"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/sources/hits.rs"
+            },
+            "selector": "impl[SourceProject<D>]/fn[search_structure]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f041b48d441b23c4656e871797cecd541993e7397235c89612cbcb60162f89f5"
         }
       ]
     }

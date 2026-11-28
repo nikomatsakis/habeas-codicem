@@ -28,7 +28,7 @@ pub static PROFILE: Profile = Profile {
     fingerprint_scheme: "python-structural-v1",
     expando_char: 'µ',
     extensions: &["py", "pyi"],
-    language: Some(|| tree_sitter_python::LANGUAGE.into()),
+    language: tree_sitter_python::LANGUAGE,
     kinds: KINDS,
     is_comment: kind_is_comment,
     hashes_comment: never,
@@ -48,7 +48,7 @@ impl crate::outline_engine::language::LanguageProvider for Provider {
         &PROFILE
     }
     // {cite}`habeas:util`
-    fn grammar(&self) -> fn() -> tree_sitter::Language {
-        PROFILE.language.expect("language grammar")
+    fn grammar(&self) -> tree_sitter_language::LanguageFn {
+        PROFILE.language
     }
 }

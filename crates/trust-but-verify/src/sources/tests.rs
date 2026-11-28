@@ -395,8 +395,8 @@ fn registered_grammars_match_their_profiles_and_parse_the_selected_language() {
                 .name,
             name
         );
-        let grammar = (provider.grammar())();
-        assert_eq!(grammar, (provider.profile().language.unwrap())());
+        let grammar: tree_sitter::Language = provider.grammar().into();
+        assert_eq!(grammar, provider.profile().language.into());
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&grammar).unwrap();
         let tree = parser.parse(text, None).unwrap();

@@ -202,9 +202,20 @@ impl StructuralRule {
         Ok(Self { inner })
     }
 
+    /// Compile using a provider directly, retaining its grammar and configuration.
+    // {impl}`requirements.sdk.graph.search.StructuralRule.external`
+    pub fn compile_with<L: crate::outline::OutlineLang>(
+        language: &L,
+        rule: &Map<String, Value>,
+    ) -> Result<Self, SourceError> {
+        let inner = crate::structural::StructuralRule::compile_with(language, rule)
+            .map_err(SourceError::Invalid)?;
+        Ok(Self { inner })
+    }
+
     /// Filename extensions of the rule's language, without the leading dot.
     pub fn extensions(&self) -> &[&str] {
-        self.inner.language().extensions()
+        self.inner.extensions()
     }
 
     /// Distinct half-open byte spans in the supplied text, in source order.

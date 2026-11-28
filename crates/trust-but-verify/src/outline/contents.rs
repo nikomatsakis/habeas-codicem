@@ -12,7 +12,6 @@ use crate::domain::{NodeContents, ValidationCache};
 use crate::graph::Fingerprint;
 pub(crate) use crate::outline_engine::LegacyOutline;
 pub(crate) use crate::outline_engine::parse_provider;
-pub(crate) use crate::outline_engine::parse_with;
 pub(crate) use crate::outline_engine::plain;
 use selector::parse_selector;
 use std::fmt;
@@ -103,7 +102,7 @@ impl std::ops::Index<Span> for str {
 #[non_exhaustive]
 pub struct Outline {
     pub items: Vec<OutlineItem>,
-    /// The first syntax error reported while recovering this outline.
+    /// The earliest parsing or provider diagnostic; parsing wins a line tie.
     pub diagnostic: Option<OutlineError>,
 }
 
@@ -218,22 +217,17 @@ pub enum AttachmentKind {
 pub trait OutlineLang: Clone + Send + Sync {
     fn name(&self) -> &str;
     fn extensions(&self) -> &[&str];
-    fn outline(&self, source: &str) -> Result<Outline, OutlineError>;
+    fn grammar(&self) -> tree_sitter_language::LanguageFn;
+    fn outline(&self, source: &str, tree: &tree_sitter::Tree) -> Result<Outline, OutlineError>;
 
     /// The structural-hash rules and version used by this language.
     // {impl}`requirements.sdk.outlines.language_provider.fingerprint_scheme`
     fn fingerprint_scheme(&self) -> &str;
 
-    /// Return source byte ranges matched by an optional structural rule.
-    ///
-    /// Outline-only languages report an unsupported-language error.
-    // {impl}`requirements.sdk.outlines.language_provider.structural_search`
-    fn search_structure(
-        &self,
-        _source: &str,
-        _rule: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<Vec<Span>, OutlineError> {
-        Err(unsupported_search(self.name()))
+    /// Character used to parse dollar-prefixed ast-grep metavariables.
+    // {impl}`requirements.sdk.outlines.language_provider.metavariables`
+    fn expando_char(&self) -> char {
+        '$'
     }
 }
 
@@ -429,12 +423,16 @@ impl OutlineContent {
         Self::parse_with(language, path, source)
     }
 
+    // {impl}`requirements.sdk.outlines.language_provider.parsing`
+    // {impl}`requirements.sdk.outlines.language_provider.recovery`
     fn parse_with<L: OutlineLang>(
         language: &L,
         filename: impl AsRef<Path>,
         source: Arc<str>,
     ) -> Result<Self, OutlineError> {
-        let outline = language.outline(&source)?;
+        let tree = crate::structural::parse_tree(language.grammar(), &source)?;
+        let mut outline = language.outline(&source, &tree)?;
+        crate::outline_engine::merge_diagnostic(&mut outline.diagnostic, &tree, &source);
         Self::prepare(
             filename.as_ref(),
             source,
@@ -823,12 +821,6 @@ fn read_error(error: std::io::Error) -> OutlineError {
     selection_error(format!("cannot read outline source: {error}"))
 }
 
-pub(super) fn unsupported_search(language: &str) -> OutlineError {
-    selection_error(format!(
-        "structural search is unsupported for outline language {language:?}"
-    ))
-}
-
 /// A source that its grammar cannot parse.
 ///
 /// ```compile_fail,E0639
@@ -892,5 +884,57 @@ mod tests {
                 "{selector} {name:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod parsing_tests {
+    use super::*;
+
+    // {test}`requirements.sdk.outlines.language_provider.parsing`
+    #[test]
+    fn parser_failure_propagates_without_extraction_or_fallback() {
+        #[derive(Clone)]
+        struct CountExtractions(Arc<std::sync::atomic::AtomicUsize>);
+        impl OutlineLang for CountExtractions {
+            fn name(&self) -> &str {
+                "failed-parser"
+            }
+            fn extensions(&self) -> &[&str] {
+                &[]
+            }
+            fn grammar(&self) -> tree_sitter_language::LanguageFn {
+                languages::PlainText.grammar()
+            }
+            fn fingerprint_scheme(&self) -> &str {
+                "test-v1"
+            }
+            fn outline(
+                &self,
+                source: &str,
+                _: &tree_sitter::Tree,
+            ) -> Result<Outline, OutlineError> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(Outline::new(vec![OutlineItem::new(
+                    "".into(),
+                    "".into(),
+                    Span::new(0, source.len()),
+                    source.into(),
+                )]))
+            }
+        }
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let provider = CountExtractions(calls.clone());
+        crate::structural::FAIL_NEXT_PARSE.set(true);
+        let error =
+            OutlineContent::parse_with(&provider, "file.txt", "content".into()).unwrap_err();
+        assert_eq!(
+            error,
+            OutlineError::new(1, "parser produced no tree".into())
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(!crate::structural::FAIL_NEXT_PARSE.get());
+        OutlineContent::parse_with(&provider, "file.txt", "content".into()).unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

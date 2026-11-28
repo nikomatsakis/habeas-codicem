@@ -469,7 +469,7 @@ mod tests {
     };
     use serde_json::json;
     use std::fs;
-    use trust_but_verify::outline::{OutlineLang, languages::Rust};
+    use trust_but_verify::outline::languages::Rust;
 
     // {cite}`habeas:util`
     fn fixture(source: &str) -> tempfile::TempDir {
@@ -489,7 +489,7 @@ mod tests {
     // {cite}`habeas:util`
     fn process(root: &Path, lines: &[(u32, u64)], count: u64) -> Process {
         let source = fs::read_to_string(root.join("code.rs")).unwrap();
-        let parsed = Rust.outline(&source).unwrap();
+        let parsed = crate::outline::parse(&Rust, &source).unwrap();
         Process {
             pid: 1,
             profiles: vec!["profile.profraw".into()],
@@ -989,17 +989,16 @@ mod tests {
             result.text
         );
         assert!(!result.text.contains("fn[declaration]"));
-        let parsed = Rust
-            .outline("struct S;\ntrait T { fn declaration(); }\n")
-            .unwrap();
+        let parsed =
+            crate::outline::parse(&Rust, "struct S;\ntrait T { fn declaration(); }\n").unwrap();
         assert!(
             inventory("struct S;\ntrait T { fn declaration(); }\n", &parsed)
                 .unwrap()
                 .1
         );
-        let parsed = Rust.outline("make_functions!();").unwrap();
+        let parsed = crate::outline::parse(&Rust, "make_functions!();").unwrap();
         assert!(!inventory("make_functions!();", &parsed).unwrap().1);
-        let parsed = Rust.outline("#[derive(Clone)] struct S;").unwrap();
+        let parsed = crate::outline::parse(&Rust, "#[derive(Clone)] struct S;").unwrap();
         assert!(!inventory("#[derive(Clone)] struct S;", &parsed).unwrap().1);
     }
 
@@ -1465,6 +1464,7 @@ mod tests {
         assert!(!report(root).passed);
     }
 
+    // {test}`requirements.test-coverage.check.functions`
     // {test}`requirements.test-coverage.check`
     // {test}`requirements.test-coverage.check.exceptions`
     // {test}`requirements.test-coverage.check.exceptions.reviews`
@@ -1545,6 +1545,7 @@ mod tests {
         );
     }
 
+    // {test}`requirements.test-coverage.check.functions`
     // {test}`requirements.test-coverage.check.exceptions`
     // {test}`requirements.test-coverage.check.exceptions.reviews`
     // {test}`requirements.test-coverage.check.threshold`

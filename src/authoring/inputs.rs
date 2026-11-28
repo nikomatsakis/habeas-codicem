@@ -950,6 +950,7 @@ pub(crate) mod tests {
         assert_eq!(declarations, ["requirements.case", "requirements.ready"]);
     }
 
+    // {test}`requirements.references.outline_comments`
     // {test}`requirements.authoring.complete_initial_bundle`
     // {test}`requirements.authoring.mandatory_inputs`
     // {test}`requirements.authoring_input`

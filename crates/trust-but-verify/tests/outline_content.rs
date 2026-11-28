@@ -11,6 +11,7 @@ use trust_but_verify::outline::OutlineItem;
 use trust_but_verify::outline::OutlineLang;
 use trust_but_verify::outline::Span;
 use trust_but_verify::outline::languages;
+use trust_but_verify::sources::StructuralRule;
 
 // {test}`requirements.sdk.outlines.source_spans`
 // {test}`requirements.sdk.sources.redact_text`
@@ -320,7 +321,10 @@ impl OutlineLang for CustomLanguage {
         &["custom"]
     }
 
-    fn outline(&self, source: &str) -> Result<Outline, OutlineError> {
+    fn grammar(&self) -> tree_sitter_language::LanguageFn {
+        languages::PlainText.grammar()
+    }
+    fn outline(&self, source: &str, _tree: &tree_sitter::Tree) -> Result<Outline, OutlineError> {
         if source == "fail" {
             return Err(OutlineError::new(1, "custom parse failure".into()));
         }
@@ -351,6 +355,7 @@ impl OutlineLang for CustomLanguage {
     }
 }
 
+// {test}`requirements.sdk.outlines.node_contents`
 // {test}`requirements.sdk.outlines.language_provider`
 // {test}`requirements.sdk.outlines.language`
 // {test}`requirements.sdk.outlines.additional_languages`
@@ -484,7 +489,14 @@ fn ambiguous_items_are_errors_except_for_identical_plain_text_lines() {
         fn fingerprint_scheme(&self) -> &str {
             "duplicates-v1"
         }
-        fn outline(&self, source: &str) -> Result<Outline, OutlineError> {
+        fn grammar(&self) -> tree_sitter_language::LanguageFn {
+            languages::PlainText.grammar()
+        }
+        fn outline(
+            &self,
+            source: &str,
+            _tree: &tree_sitter::Tree,
+        ) -> Result<Outline, OutlineError> {
             let mut items = vec![OutlineItem::new(
                 String::new(),
                 String::new(),
@@ -548,6 +560,7 @@ fn ambiguous_items_are_errors_except_for_identical_plain_text_lines() {
     );
 }
 
+// {test}`requirements.sdk.outlines.defaults`
 // {test}`requirements.sdk.outlines.parser`
 // {test}`requirements.sdk.outlines.independent`
 // {test}`requirements.sdk.outlines.outline_file`
@@ -587,30 +600,27 @@ fn file_constructors_infer_the_language_and_return_addressed_contents() {
 }
 
 // {test}`requirements.sdk.outlines.language_provider.structural_search`
+// {test}`requirements.sdk.outlines.language_provider.metavariables`
 #[test]
-fn outline_only_languages_report_unsupported_structural_search() {
+fn every_outline_language_supports_structural_search() {
     let language = CustomLanguage {
         configuration: Arc::new("custom-v1".into()),
         span: Span::new(0, 1),
     };
-    let rule = serde_json::json!({"rule": {"regex": "."}});
-    let rule = rule.as_object().unwrap();
-    assert!(
-        language
-            .search_structure("contents", rule)
-            .unwrap_err()
-            .message
-            .contains("unsupported")
-    );
-    assert!(
-        languages::PlainText
-            .search_structure("contents", rule)
-            .unwrap_err()
-            .message
-            .contains("plain-text")
-    );
+    assert_eq!(language.expando_char(), '$');
+    let rule = serde_json::json!({"rule": {"kind": "word"}});
+    for compiled in [
+        StructuralRule::compile_with(&language, rule.as_object().unwrap()).unwrap(),
+        StructuralRule::compile_with(&languages::PlainText, rule.as_object().unwrap()).unwrap(),
+    ] {
+        assert_eq!(
+            compiled.matches("two words"),
+            [Span::new(0, 3), Span::new(4, 9)]
+        );
+    }
 }
 
+// {test}`requirements.sdk.outlines.language_provider.fingerprint_scheme`
 // {test}`requirements.sdk.outlines.defaults`
 // {test}`requirements.sdk.outlines.independent`
 // {test}`requirements.sdk.outlines.parser.supplied_source`
@@ -672,7 +682,10 @@ fn bundled_languages_claim_extensions_and_supply_the_same_public_outline() {
             source.into(),
         )
         .unwrap();
-        let raw = language.outline(source).unwrap();
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language.grammar().into()).unwrap();
+        let tree = parser.parse(source, None).unwrap();
+        let raw = language.outline(source, &tree).unwrap();
         assert_eq!(raw.items[0].span, Span::new(0, source.len()));
         assert_eq!(
             raw.items
@@ -704,9 +717,9 @@ fn bundled_languages_claim_extensions_and_supply_the_same_public_outline() {
             assert!(source.get(item.span.start..item.span.end).is_some());
         }
         let rule = serde_json::json!({"rule": {"regex": "."}});
-        let ranges = language
-            .search_structure(source, rule.as_object().unwrap())
-            .unwrap();
+        let ranges = StructuralRule::compile_with(&language, rule.as_object().unwrap())
+            .unwrap()
+            .matches(source);
         assert!(!ranges.is_empty());
         assert!(
             ranges
@@ -783,6 +796,8 @@ fn bundled_languages_claim_extensions_and_supply_the_same_public_outline() {
     assert!(plain.extensions().is_empty());
 }
 
+// {test}`requirements.references.outlines`
+// {test}`requirements.sdk.outlines.defaults`
 // {test}`requirements.sdk.outlines.items`
 // {test}`requirements.sdk.outlines.selection`
 // {test}`requirements.sdk.sources.plain-text.items`
@@ -1062,12 +1077,12 @@ fn setext_sections_inside_directives_lists_and_quotes_retain_container_spans() {
 
 // {test}`requirements.sdk.outlines.language_provider.structural_search`
 #[test]
-fn bundled_structural_search_returns_matches_and_rejects_bad_rules_and_source() {
+fn bundled_structural_search_returns_recovered_matches_and_rejects_bad_rules() {
     let source = "fn first() {}\nfn second() {}\n";
     let rule = serde_json::json!({"rule": {"kind": "function_item"}});
-    let ranges = languages::Rust
-        .search_structure(source, rule.as_object().unwrap())
-        .unwrap();
+    let compiled =
+        StructuralRule::compile_with(&languages::Rust, rule.as_object().unwrap()).unwrap();
+    let ranges = compiled.matches(source);
     assert_eq!(
         ranges
             .iter()
@@ -1076,16 +1091,8 @@ fn bundled_structural_search_returns_matches_and_rejects_bad_rules_and_source() 
         ["fn first() {}", "fn second() {}"]
     );
     let invalid = serde_json::json!({"unexpected": true});
-    assert!(
-        languages::Rust
-            .search_structure(source, invalid.as_object().unwrap())
-            .is_err()
-    );
-    assert!(
-        languages::Rust
-            .search_structure("fn {", rule.as_object().unwrap())
-            .is_err()
-    );
+    assert!(StructuralRule::compile_with(&languages::Rust, invalid.as_object().unwrap()).is_err());
+    assert_eq!(compiled.matches("fn intact() {}\nfn {"), [Span::new(0, 14)]);
 }
 
 // {test}`requirements.sdk.outlines.items`
@@ -1171,6 +1178,7 @@ fn rust_items_attach_documentation_and_preserve_structural_hashes() {
     assert!(function.outline().diagnostic.is_none());
 }
 
+// {test}`requirements.sdk.outlines.language_provider.recovery`
 // {test}`requirements.sdk.outlines.errors`
 // {test}`requirements.sdk.outlines.Outline`
 #[test]
@@ -1193,7 +1201,16 @@ fn recovered_outlines_keep_the_diagnostic_and_intact_items() {
         .collect();
     assert_eq!(comments, ["// intact comment"]);
     assert_eq!(
-        languages::Rust.outline(source).unwrap().diagnostic.as_ref(),
+        OutlineContent::from_source_with(
+            &ValidationCache::new(),
+            &languages::Rust,
+            "broken.rs",
+            source.into()
+        )
+        .unwrap()
+        .outline()
+        .diagnostic
+        .as_ref(),
         Some(error)
     );
 }
@@ -1235,6 +1252,7 @@ fn structural_fingerprint_example_tracks_the_selected_function() {
     assert_eq!(changed.format(), "fn check_token() { deny(); }");
 }
 
+// {test}`requirements.sdk.sources.typescript.Tsx`
 // {test}`requirements.sdk.sources.rust.fingerprints`
 // {test}`requirements.sdk.sources.python.fingerprints`
 // {test}`requirements.sdk.sources.typescript.fingerprints`
@@ -1346,6 +1364,8 @@ fn bundled_fingerprints_exclude_comments_and_preserve_word_boundaries() {
     );
 }
 
+// {test}`requirements.sdk.outlines.node_contents`
+// {test}`requirements.sdk.sources.typescript.Tsx`
 // {test}`requirements.sdk.outlines.attachments.fingerprint`
 // {test}`requirements.sdk.sources.typescript.attachments.decorators`
 // {test}`requirements.sdk.sources.typescript.attachments.decorators.span`
@@ -1921,7 +1941,14 @@ fn custom_attachment_spans_are_checked_against_the_original_snapshot() {
         fn fingerprint_scheme(&self) -> &str {
             "custom-v1"
         }
-        fn outline(&self, source: &str) -> Result<Outline, OutlineError> {
+        fn grammar(&self) -> tree_sitter_language::LanguageFn {
+            languages::PlainText.grammar()
+        }
+        fn outline(
+            &self,
+            source: &str,
+            _tree: &tree_sitter::Tree,
+        ) -> Result<Outline, OutlineError> {
             let markers = self
                 .spans
                 .iter()
@@ -1967,6 +1994,7 @@ fn custom_attachment_spans_are_checked_against_the_original_snapshot() {
     assert!(load(vec![Span::new(0, 3)]).is_err());
 }
 
+// {test}`requirements.sdk.outlines.OutlineAttachment`
 // {test}`requirements.sdk.outlines.attachments.empty`
 // {test}`requirements.sdk.outlines.Outline`
 // {test}`requirements.sdk.outlines.OutlineItem`
@@ -2165,4 +2193,337 @@ fn selecting_multipart_impls_and_literal_slashes_preserves_label_boundaries() {
         source.trim_end()
     );
     assert!(markdown.select("section[A/B]").is_err());
+}
+
+// {test}`requirements.references.outlines`
+// {test}`requirements.sdk.outlines.items`
+#[test]
+fn every_bundled_root_includes_source_outside_mapped_items() {
+    for (filename, source) in [
+        ("file.rs", " \n// lead\nfn f() {}\n// tail\n "),
+        ("file.py", "\n# lead\ndef f():\n    pass\n# tail\n"),
+        ("file.ts", " \n// lead\nfunction f() {}\n// tail\n "),
+        (
+            "file.tsx",
+            " \n// lead\nfunction f() { return <div/>; }\n// tail\n ",
+        ),
+        ("file.css", " \n/* lead */ .a {} /* tail */\n "),
+        ("file.md", "\n# Heading\n\nbody\n\n "),
+        ("file.toml", "\n# lead\nkey = 1\n# tail\n "),
+        ("file.yaml", "\n# lead\nkey: value\n# tail\n "),
+        ("file.txt", " \nword\n \t"),
+    ] {
+        let contents =
+            OutlineContent::from_source(&ValidationCache::new(), filename, source.into()).unwrap();
+        let root = &contents.outline().items[0];
+        assert_eq!(root.selector, "", "{filename}");
+        assert_eq!(root.span, Span::new(0, source.len()), "{filename}");
+        assert_eq!(contents.text(), source, "{filename}");
+        assert_eq!(contents.source_span(root.span), Some(source), "{filename}");
+    }
+}
+
+// {test}`requirements.sdk.outlines.parser.supplied_source`
+#[test]
+fn supplied_source_takes_precedence_over_different_disk_contents() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("file.rs");
+    std::fs::write(&path, "fn disk() {}").unwrap();
+    let source = "fn supplied() {}";
+    let contents =
+        OutlineContent::from_source(&ValidationCache::new(), &path, source.into()).unwrap();
+    assert_eq!(contents.text(), source);
+    assert!(contents.select("fn[supplied]").is_ok());
+    assert!(contents.select("fn[disk]").is_err());
+}
+
+fn selected_hash(filename: &str, source: &str, selector: &str) -> String {
+    OutlineContent::from_source(&ValidationCache::new(), filename, source.into())
+        .unwrap()
+        .select(selector)
+        .unwrap()
+        .structural_hash()
+        .into()
+}
+
+// {test}`requirements.sdk.sources.css.fingerprints`
+// {test}`requirements.sdk.sources.toml.fingerprints`
+// {test}`requirements.sdk.sources.yaml.fingerprints`
+#[test]
+fn data_language_hashes_preserve_order_and_structure() {
+    for (file, original, reordered, nested) in [
+        (
+            "a.css",
+            ".a { font: one two; }",
+            ".a { font: two one; }",
+            ".a { font: one(two); }",
+        ),
+        ("a.toml", "key = [1, 2]", "key = [2, 1]", "key = [[1], 2]"),
+        (
+            "a.yaml",
+            "key: [one, two]",
+            "key: [two, one]",
+            "key: [[one], two]",
+        ),
+    ] {
+        let hash = selected_hash(file, original, "");
+        assert_ne!(hash, selected_hash(file, reordered, ""), "{file}: order");
+        assert_ne!(hash, selected_hash(file, nested, ""), "{file}: structure");
+    }
+}
+
+// {test}`requirements.sdk.sources.toml.fingerprints`
+#[test]
+fn toml_pair_hash_is_sha256_of_the_tagged_structural_encoding() {
+    use sha2::{Digest, Sha256};
+    let mut bytes = Vec::new();
+    for (tag, text) in [
+        (b'K', "pair"),
+        (b'K', "bare_key"),
+        (b'T', "key"),
+        (b'E', ""),
+        (b'T', "="),
+        (b'K', "integer"),
+        (b'T', "1"),
+        (b'E', ""),
+        (b'E', ""),
+    ] {
+        bytes.push(tag);
+        if tag != b'E' {
+            bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(text.as_bytes());
+        }
+    }
+    let expected: String = Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(selected_hash("a.toml", "key = 1\n", "pair[key]"), expected);
+}
+
+// {test}`requirements.sdk.sources.css.items`
+#[test]
+fn css_selector_names_escape_reserved_characters() {
+    let source = "[data-x] { color: red; } #id { color: blue; }";
+    let contents =
+        OutlineContent::from_source(&ValidationCache::new(), "a.css", source.into()).unwrap();
+    assert_eq!(
+        contents.select("rule[%5Bdata-x%5D]").unwrap().text(),
+        "[data-x] { color: red; }"
+    );
+    assert_eq!(
+        contents.select("rule[%23id]").unwrap().text(),
+        "#id { color: blue; }"
+    );
+}
+
+// {test}`requirements.sdk.sources.typescript.Tsx`
+// {test}`requirements.sdk.sources.typescript.items`
+#[test]
+fn tsx_preserves_type_alias_and_enum_names() {
+    let contents = OutlineContent::from_source(
+        &ValidationCache::new(),
+        "a.tsx",
+        "type Alias = string; enum E { A }".into(),
+    )
+    .unwrap();
+    let items = &contents.outline().items;
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| (item.kind.as_str(), item.selector.as_str()))
+            .collect::<Vec<_>>(),
+        [("", ""), ("type", "type[Alias]"), ("enum", "enum[E]")]
+    );
+}
+
+// {test}`requirements.sdk.sources.typescript.fingerprints`
+// {test}`requirements.sdk.sources.typescript.attachments.comments`
+#[test]
+fn typescript_text_pieces_normalize_whitespace_and_ignore_all_comment_forms() {
+    for file in ["a.ts", "a.tsx"] {
+        let original = "function f() { return \"one two\"; }";
+        let hash = selected_hash(file, original, "function[f]");
+        for text in [
+            "function f() { return \"  one two  \"; }",
+            "function f() { return \"one\ttwo\"; }",
+        ] {
+            assert_eq!(
+                hash,
+                selected_hash(file, text, "function[f]"),
+                "{file}: {text}"
+            );
+        }
+        assert_ne!(
+            hash,
+            selected_hash(file, "function f() { return \"two one\"; }", "function[f]")
+        );
+        for comment in ["// words\n", "/* words */", "/** words */"] {
+            let source = format!("function f() {{ {comment} return \"one two\"; }}");
+            let contents =
+                OutlineContent::from_source(&ValidationCache::new(), file, source.clone().into())
+                    .unwrap();
+            let item = contents.select("function[f]").unwrap();
+            assert_eq!(item.structural_hash(), hash);
+            let attachments = &contents.outline().items[1].attachments;
+            assert_eq!(attachments.len(), 1);
+            assert_eq!(
+                attachments[0].kind,
+                trust_but_verify::outline::AttachmentKind::Comment
+            );
+            assert_eq!(&source.as_str()[attachments[0].span], comment.trim_end());
+            assert_eq!(
+                hash,
+                selected_hash(file, &source.replace("words", "changed"), "function[f]")
+            );
+        }
+        assert_ne!(
+            hash,
+            selected_hash(file, "function f() { return \"changed\"; }", "function[f]")
+        );
+    }
+}
+
+// {test}`requirements.sdk.outlines.node_contents`
+#[test]
+fn parent_format_excludes_a_childs_attached_decorator() {
+    let source = "class C:\n    @decorator\n    def m(self):\n        pass\n";
+    let contents =
+        OutlineContent::from_source(&ValidationCache::new(), "a.py", source.into()).unwrap();
+    let parent = contents.select("class[C]").unwrap();
+    let formatted = parent.format();
+    assert!(formatted.contains("class C:"));
+    assert!(!formatted.contains("decorator"));
+    assert!(!formatted.contains("def m"));
+    assert!(!formatted.contains("pass"));
+    let child = parent.select("class[C]/def[m]").unwrap();
+    assert!(child.text().contains("@decorator"));
+}
+
+// {test}`requirements.sdk.sources.css.fingerprints`
+// {test}`requirements.sdk.sources.yaml.fingerprints`
+#[test]
+fn grammar_structure_changes_hashes_with_the_same_nonwhitespace_text() {
+    for (file, first, second) in [
+        ("a.css", ".a.b { color: red; }", ".a .b { color: red; }"),
+        ("a.yaml", "key:\n  a: b\n", "key:\na: b\n"),
+    ] {
+        let without_space = |source: &str| {
+            source
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>()
+        };
+        assert_eq!(without_space(first), without_space(second));
+        assert_ne!(
+            selected_hash(file, first, ""),
+            selected_hash(file, second, ""),
+            "{file}"
+        );
+    }
+}
+
+fn fixture_encoding_hash(fields: &[(u8, &str)]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut bytes = Vec::new();
+    for (tag, text) in fields {
+        bytes.push(*tag);
+        if *tag != b'E' {
+            bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(text.as_bytes());
+        }
+    }
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+// {test}`requirements.sdk.sources.css.fingerprints`
+// {test}`requirements.sdk.sources.yaml.fingerprints`
+// {test}`requirements.sdk.sources.typescript.fingerprints`
+#[test]
+fn bundled_hashes_match_independent_sha256_encoding_fixtures() {
+    let css = [
+        (b'K', "stylesheet"),
+        (b'K', "rule_set"),
+        (b'K', "selectors"),
+        (b'K', "tag_name"),
+        (b'T', "a"),
+        (b'E', ""),
+        (b'E', ""),
+        (b'K', "block"),
+        (b'T', "{"),
+        (b'T', "}"),
+        (b'E', ""),
+        (b'E', ""),
+        (b'E', ""),
+    ];
+    assert_eq!(
+        selected_hash("a.css", "a {}", ""),
+        fixture_encoding_hash(&css)
+    );
+    let yaml = [
+        (b'K', "block_mapping_pair"),
+        (b'K', "flow_node"),
+        (b'K', "plain_scalar"),
+        (b'K', "string_scalar"),
+        (b'T', "key"),
+        (b'E', ""),
+        (b'E', ""),
+        (b'E', ""),
+        (b'T', ":"),
+        (b'K', "flow_node"),
+        (b'K', "plain_scalar"),
+        (b'K', "string_scalar"),
+        (b'T', "value"),
+        (b'E', ""),
+        (b'E', ""),
+        (b'E', ""),
+        (b'E', ""),
+    ];
+    assert_eq!(
+        selected_hash("a.yaml", "key: value\n", "pair[key]"),
+        fixture_encoding_hash(&yaml)
+    );
+    let typescript = [
+        (b'K', "program"),
+        (b'K', "lexical_declaration"),
+        (b'T', "const"),
+        (b'K', "variable_declarator"),
+        (b'K', "identifier"),
+        (b'T', "a"),
+        (b'E', ""),
+        (b'T', "="),
+        (b'K', "number"),
+        (b'T', "1"),
+        (b'E', ""),
+        (b'E', ""),
+        (b'T', ";"),
+        (b'E', ""),
+        (b'E', ""),
+    ];
+    for file in ["a.ts", "a.tsx"] {
+        assert_eq!(
+            selected_hash(file, "const a = 1;", ""),
+            fixture_encoding_hash(&typescript)
+        );
+        assert_ne!(
+            selected_hash(file, "function f() { return\n1; }", "function[f]"),
+            selected_hash(file, "function f() { return 1; }", "function[f]")
+        );
+    }
+}
+
+// {test}`requirements.sdk.sources.typescript.items`
+#[test]
+fn typescript_selectors_encode_names_and_distinguish_duplicate_items() {
+    for file in ["a.ts", "a.tsx"] {
+        let source = "class C { [\"x#\"]() {} } function f() {} function f() {}";
+        let contents =
+            OutlineContent::from_source(&ValidationCache::new(), file, source.into()).unwrap();
+        assert!(contents.select("class[C]/method[%5B\"x%23\"%5D]").is_ok());
+        assert!(contents.select("function[f]#1").is_ok());
+        assert!(contents.select("function[f]#2").is_ok());
+    }
 }

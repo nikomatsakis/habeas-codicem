@@ -1,8 +1,8 @@
 {
-  "requirement": "A `sources::StructuralRule` is a structural query compiled for repeated searches\nof text supplied by the caller. `languages` lists the bundled grammar names\naccepted by `compile`. Compilation reports an unknown language or an invalid\nast-grep rule core, even when there is no source to search. `extensions` lists\nthe language's filename extensions without leading dots and contains at least one entry.\n\n`matches` searches the supplied UTF-8 text and returns distinct half-open byte\nspans ordered by start, then end. Offsets refer to that input on each call.\n`SourceProject::search_structure` uses the same matcher for project files.\n\n```rust,ignore\npub struct StructuralRule { /* private fields */ }\n\nimpl StructuralRule {\n    pub fn languages() -> Vec<&'static str>;\n    pub fn compile(\n        language: &str,\n        rule: &Map<String, Value>,\n    ) -> Result<Self, SourceError>;\n    pub fn extensions(&self) -> &[&str];\n    pub fn matches(&self, source: &str) -> Vec<Span>;\n}\n```",
+  "requirement": "A `sources::StructuralRule` is a structural query compiled for repeated searches\nof text supplied by the caller. `languages` lists the bundled grammar names\naccepted by `compile`, including `plain-text`. Compilation reports an unknown\nlanguage or an invalid\nast-grep rule core, even when there is no source to search. `extensions` lists\nthe language's claimed filename extensions without leading dots. The list is\nempty for the plain-text fallback.\n\n`matches` searches the supplied UTF-8 text and returns distinct half-open byte\nspans ordered by start, then end. Offsets refer to that input on each call.\n`SourceProject::search_structure` uses the same matcher for project files.\n\n```rust,ignore\npub struct StructuralRule { /* private fields */ }\n\nimpl StructuralRule {\n    pub fn languages() -> Vec<&'static str>;\n    pub fn compile(\n        language: &str,\n        rule: &Map<String, Value>,\n    ) -> Result<Self, SourceError>;\n    pub fn compile_with<L: OutlineLang>(\n        language: &L,\n        rule: &Map<String, Value>,\n    ) -> Result<Self, SourceError>;\n    pub fn extensions(&self) -> &[&str];\n    pub fn matches(&self, source: &str) -> Vec<Span>;\n}\n```",
   "determination": true,
-  "rationale": "The reviewed tests cover each obligation in `requirements.sdk.graph.search.StructuralRule`.\n\n- **`languages` matches what `compile` accepts.** `structural.rs#mod[tests]/fn[rules_compile_for_every_grammar_and_report_invalid_input]` compiles and runs a rule for each language. It then asserts `tested == StructuralRule::languages()`, so the list and the accepted grammars agree.\n- **Invalid input is reported at compile time.** The same test checks that `cobol` and `plain-text` fail with \"unknown structural search language\". It checks that a rule core with no `rule` key, an unexpected key, a bad node kind, and a bogus key each fail with the expected message. No source is supplied in any of these cases. `search.rs#fn[compile_once_and_search_supplied_source]` also asserts `SourceError::Invalid` for an unknown language and for an empty core.\n- **`extensions` is non-empty and has no leading dots.** The grammar test asserts `!rule.extensions().is_empty()`. For every extension it asserts the string is non-empty and does not start with `.`. `compile_once_and_search_supplied_source` also checks that `rs` is present for Rust.\n- **Spans are half-open byte ranges.** The tests slice the input with the returned spans and compare the text. `compile_once_and_search_supplied_source` uses a multibyte `é` input to show the offsets are byte offsets.\n- **Spans are ordered by start, then end.** The case `\"f(g())\", \"g()\", \"h()\"` checks ordering by start. The case `\"f()\", \"f()()\"` checks that two spans sharing a start are ordered by end.\n- **Spans are distinct.** `search.rs#fn[nodes_covering_the_same_source_produce_one_span]` uses `source_file` and `function_item` nodes that cover identical bytes. It asserts that exactly one `Span` comes back, for each of three rule shapes.\n- **Offsets refer to the input on each call.** One compiled rule is run against several different texts and an empty string. Each call's spans are asserted against its own text.\n- **`SourceProject::search_structure` uses the same matcher.** `project_sources.rs#mod[tests]/fn[structural_tags_select_only_the_original_enclosing_item]` compares `StructuralRule::compile(...).matches(file text)` with the spans returned by the project search, and the two are equal.\n\nI found no gaps and no unmarked relevant tests.",
-  "references": "1f3ec80c856fa9d5206f26a310902a46f2c87c956c66b136edf9c762a1c3866f",
+  "rationale": "The tests adequately check `requirements.sdk.graph.search.StructuralRule`.\n\n- `crates/trust-but-verify/src/structural.rs#mod[tests]/fn[rules_compile_for_every_grammar_and_report_invalid_input]` compiles and searches with each bundled grammar, including `plain-text`, and asserts that this tested list equals `languages()`. It checks nonempty extension lists for ordinary grammars, the empty fallback list, and extensions without leading dots. Unknown languages and several invalid rule-core forms must produce errors at compilation, without searching any source.\n- `crates/trust-but-verify/tests/search.rs#fn[compile_once_and_search_supplied_source]` checks the Rust extension and reuses one compiled rule across different caller-supplied inputs. Exact matched substrings check half-open input-relative byte spans, including text with a multibyte character before the matches. Nested calls check start ordering; chained calls with a shared start check end ordering. Empty input must return no matches.\n- `crates/trust-but-verify/tests/search.rs#fn[nodes_covering_the_same_source_produce_one_span]` requires exactly one span when two matching syntax nodes cover identical source bytes, directly checking distinctness.\n- `crates/trust-but-verify/src/agent/project_sources.rs#mod[tests]/fn[structural_tags_select_only_the_original_enclosing_item]` compares project-search spans with direct `StructuralRule` results and independently asserts the two expected spans and matched text, checking that project-file searches use the same matching behavior.\n\nNo additional behavior is specified for `compile_with` beyond the displayed API signature. No testing exemption or delegated obligation is needed.",
+  "references": "6eac9ad48dc7acc9eec64181b4a64476d612da6bdeb55d2bdf98f600e240c82a",
   "inputs": [
     {
       "requirements": "requirements.sdk.graph.search.StructuralRule",
@@ -13,9 +13,11 @@
         ":::{req} StructuralRule",
         "A `sources::StructuralRule` is a structural query compiled for repeated searches",
         "of text supplied by the caller. `languages` lists the bundled grammar names",
-        "accepted by `compile`. Compilation reports an unknown language or an invalid",
+        "accepted by `compile`, including `plain-text`. Compilation reports an unknown",
+        "language or an invalid",
         "ast-grep rule core, even when there is no source to search. `extensions` lists",
-        "the language's filename extensions without leading dots and contains at least one entry.",
+        "the language's claimed filename extensions without leading dots. The list is",
+        "empty for the plain-text fallback.",
         "",
         "`matches` searches the supplied UTF-8 text and returns distinct half-open byte",
         "spans ordered by start, then end. Offsets refer to that input on each call.",
@@ -30,6 +32,10 @@
         "        language: &str,",
         "        rule: &Map<String, Value>,",
         "    ) -> Result<Self, SourceError>;",
+        "    pub fn compile_with<L: OutlineLang>(",
+        "        language: &L,",
+        "        rule: &Map<String, Value>,",
+        "    ) -> Result<Self, SourceError>;",
         "    pub fn extensions(&self) -> &[&str];",
         "    pub fn matches(&self, source: &str) -> Vec<Span>;",
         "}",
@@ -40,12 +46,12 @@
     {
       "file": "crates/trust-but-verify/src/agent/project_sources.rs",
       "item": "mod[tests]/fn[structural_tags_select_only_the_original_enclosing_item]",
-      "hash": "51da68bc4a12b4ba257787791938819f709b3fe5b32fd8652f22127f9dce1f60"
+      "hash": "7c5c47da4894c93f557159128efb6f51c7b93ec3f5fc3388db59707c5b79c944"
     },
     {
       "file": "crates/trust-but-verify/src/structural.rs",
       "item": "mod[tests]/fn[rules_compile_for_every_grammar_and_report_invalid_input]",
-      "hash": "83136b68ca3ed3125610588f189d0155f849efafd2c544ea657b45066a6491e8"
+      "hash": "9b6c170f982412339932c8018e1dbca886cbb0edb3c022d5d51e9fd16b59325a"
     },
     {
       "file": "crates/trust-but-verify/tests/search.rs",
@@ -68,7 +74,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "1f3ec80c856fa9d5206f26a310902a46f2c87c956c66b136edf9c762a1c3866f"
+          "value": "6eac9ad48dc7acc9eec64181b4a64476d612da6bdeb55d2bdf98f600e240c82a"
         }
       ]
     },
@@ -91,7 +97,7 @@
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "e11749e8f979c968c6f98f75aa4d1690da93e1a51adfe069d6e68821885ff8b3"
+          "value": "5c933727a790bd51f938bcf54d6a859ca87af8803feb366f8ecc0dce941f6594"
         }
       ]
     },
@@ -108,7 +114,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "51da68bc4a12b4ba257787791938819f709b3fe5b32fd8652f22127f9dce1f60"
+          "value": "7c5c47da4894c93f557159128efb6f51c7b93ec3f5fc3388db59707c5b79c944"
         }
       ]
     },
@@ -125,7 +131,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "5c7d7f3d305b56999bf6bb7935691e140ce2472427d849ccaa5302e4ac47a2d1"
+          "value": "a8d69e3c4f491ee9ed8499d3ab9778effd443ca78d1dc255240feeb4414cc076"
         }
       ]
     },

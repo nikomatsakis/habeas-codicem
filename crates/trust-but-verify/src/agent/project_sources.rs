@@ -436,6 +436,7 @@ mod tests {
         assert!(!read.text.contains(&token));
     }
 
+    // {test}`requirements.sdk.graph.search.search_structure.inputs`
     // {test}`requirements.sdk.graph.search.enclosing_item`
     // {test}`requirements.sdk.graph.search.search_structure.mcp`
     // {test}`requirements.sdk.graph.search.search_text.mcp`
@@ -533,6 +534,7 @@ mod tests {
         }
     }
 
+    // {test}`requirements.sdk.graph.search.search_structure.mcp`
     // {test}`requirements.sdk.graph.search.agent_search_accounting`
     // {test}`requirements.sdk.graph.search.first_search.instructions`
     // {test}`requirements.sdk.graph.search.first_search.instructions.content`
@@ -1010,11 +1012,15 @@ mod tests {
             .iter()
             .find(|m| m["node"] == json!(hits.matches[1].node))
             .unwrap()["tag"];
-        let expected = crate::outline::OutlineContent::from_path(domain.cache(), &code)
-            .unwrap()
-            .select("fn[two]")
-            .unwrap()
-            .fingerprint();
+        let expected = crate::outline::OutlineContent::from_source(
+            domain.cache(),
+            &code,
+            "fn one(){call();} fn two(){call();}".into(),
+        )
+        .unwrap()
+        .select("fn[two]")
+        .unwrap()
+        .fingerprint();
         std::fs::write(&code, "fn two(){changed();}").unwrap();
         let finish = |used: Value| json!({"search_id":page["search_id"],"used":used});
         assert!(
@@ -1863,6 +1869,87 @@ mod tests {
         for payload in [outline, text, hits] {
             assert!(!position.is_match(&payload.to_string()), "{payload}");
         }
+    }
+    // {test}`requirements.sdk.graph.search.occurrence`
+    #[tokio::test]
+    async fn structural_occurrences_keep_byte_offsets_within_one_item() {
+        let root = tempfile::tempdir().unwrap();
+        let source = "fn f() { let s = \"é\"; call(); call(); }";
+        std::fs::write(root.path().join("code.rs"), source).unwrap();
+        let tools = ProjectSources::new(project(""), Sources::new(root.path()));
+        let query = StructuralQuery::new(
+            "rust".into(),
+            json!({"rule":{"pattern":"call()"}})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let hits = tools.search_structure(&query).await.unwrap();
+        let expected: Vec<_> = source
+            .match_indices("call()")
+            .map(|(offset, text)| {
+                (
+                    tools.domain.cache().intern_node("code.rs#fn[f]".into()),
+                    offset,
+                    offset + text.len(),
+                    text,
+                )
+            })
+            .collect();
+        assert_eq!(
+            hits.matches
+                .iter()
+                .map(|hit| (hit.node, hit.span.start, hit.span.end, hit.text.as_str()))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(hits.matches.len(), 2);
+    }
+
+    // {test}`requirements.sdk.graph.search.search_structure.inputs`
+    #[tokio::test]
+    async fn structural_parent_excerpt_records_original_parent_and_descendant() {
+        let root = tempfile::tempdir().unwrap();
+        let source = "mod m { fn f() { call(); } }";
+        let path = root.path().join("code.rs");
+        std::fs::write(&path, source).unwrap();
+        let domain = project("");
+        let tools = ProjectSources {
+            sources: Sources::new(root.path()).into(),
+            domain: domain.clone().into(),
+        };
+        let mut session = SessionTools::new(tools.session());
+        let delivery = session
+            .dispatch(
+                "search_structure",
+                &json!({"language":"rust","rule":{"rule":{"kind":"mod_item"}}}),
+            )
+            .await
+            .unwrap();
+        let page: Value = serde_json::from_str(&delivery.text).unwrap();
+        assert_eq!(page["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(page["matches"][0]["excerpt"], source);
+        let original =
+            crate::outline::OutlineContent::from_source(domain.cache(), &path, source.into())
+                .unwrap();
+        let expected: Vec<_> = ["mod[m]", "mod[m]/fn[f]"]
+            .into_iter()
+            .map(|selector| {
+                Dependency::Node(
+                    domain.cache().intern_node(format!("code.rs#{selector}")),
+                    original.select(selector).unwrap().fingerprint(),
+                )
+            })
+            .collect();
+        std::fs::write(&path, "mod m { fn f() { changed(); } }").unwrap();
+        let selected = session
+            .dispatch(
+                "finish_search",
+                &json!({"search_id":page["search_id"],"used":[page["matches"][0]["tag"]]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(selected.dependencies, expected);
     }
 }
 
