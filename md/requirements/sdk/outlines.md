@@ -86,25 +86,56 @@ let function_id = OutlineData::root("src/auth.rs").selector("mod[auth]/fn[check_
 
 :::{req} selector_syntax
 An outline selector MUST be a `/`-separated path of segments from the file's
-root node to an outline node; the empty selector MUST select the root node. A
-named node's segment MUST be `kind[name]`. An anonymous node's segment MUST be
-`kind@hash`, where `hash` is the first twelve hexadecimal digits of its identity
-hash under {cite}`requirements.references.structural_hash`. Siblings whose
-segments would otherwise be identical MUST be disambiguated by `#N`, their
-one-based position among those siblings in source order, except `line` nodes:
-identical lines are interchangeable, so a `line` selector MUST resolve when any
-line with that content exists in the file. In names, `%`, `[`, `]`, `/`, `#`,
-`@`, and whitespace MUST be percent-encoded as UTF-8 bytes, so selectors are
-reversible. In a multipart label such as `impl[Thing/Trait]`, `/` separates
-name parts. A slash within one part is encoded as `%2F`. Line numbers MUST NOT
-form part of a selector.
+root node to an outline node; the empty selector MUST select the root node.
+Segments follow {cite}`requirements.sdk.outlines.selector_syntax.named`,
+{cite}`requirements.sdk.outlines.selector_syntax.anonymous`, and
+{cite}`requirements.sdk.outlines.selector_syntax.ordinals`. Names follow
+{cite}`requirements.sdk.outlines.selector_syntax.encoding` and
+{cite}`requirements.sdk.outlines.selector_syntax.multipart`. Position independence
+follows {cite}`requirements.sdk.outlines.selector_syntax.positions`.
+:::
+
+:::{req} selector_syntax.named
+A named node's segment MUST be `kind[name]`.
+:::
+
+:::{req} selector_syntax.anonymous
+An anonymous node's segment MUST be `kind@hash`, where `hash` is the first twelve
+hexadecimal digits of its identity hash under
+{cite}`requirements.references.structural_hash`.
+:::
+
+:::{req} selector_syntax.ordinals
+Siblings whose segments would otherwise be identical MUST be disambiguated by
+`#N`, their one-based position among those siblings in source order. The exception
+for `line` nodes follows {cite}`requirements.sdk.outlines.selector_syntax.lines`.
+:::
+
+:::{req} selector_syntax.lines
+Identical `line` nodes are interchangeable: a `line` selector MUST resolve when
+any line with that content exists in the file.
+:::
+
+:::{req} selector_syntax.encoding
+In names, `%`, `[`, `]`, `/`, `#`, `@`, and whitespace MUST be percent-encoded as
+UTF-8 bytes, so selectors are reversible.
+:::
+
+:::{req} selector_syntax.multipart
+In a multipart label such as `impl[Thing/Trait]`, `/` separates name parts.
+A slash within one part is encoded as `%2F`.
+:::
+
+:::{req} selector_syntax.positions
+Line numbers MUST NOT form part of a selector.
 :::
 
 :::{req} selector_parser
-`trust_but_verify::outline::selector::parse_selector(&str)` returns
-`Result<Vec<Segment>, SelectorError>`. It checks syntax without reading a file.
-The empty selector yields an empty vector. Each `Segment` exposes `kind`,
-`label`, and the optional one-based `ordinal`.
+`trust_but_verify::outline::selector::parse_selector` checks syntax without
+reading a file and returns the result under
+{cite}`requirements.sdk.outlines.parse_selector`. Each `Segment` exposes `kind`,
+`label`, and the optional one-based `ordinal` under
+{cite}`requirements.sdk.outlines.Segment`.
 
 For `impl[Thing/Trait]/fn[run]#2`, the first label is `Label::Named` with the
 decoded parts `Thing` and `Trait`. The second segment has kind `fn`, label
@@ -231,50 +262,14 @@ observation.
 :::{req} parser
 :test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
 
-`OutlineContent::from_path` returns the root contents for a file using the
-supplied [validation cache](validation-cache.md). `from_id` uses the same
-cached file and selects the addressed item. Both infer
-the language from the filename under
-{cite}`requirements.sdk.outlines.defaults`.
+`OutlineContent` owns the selected contents of a file snapshot. File loading
+follows {cite}`requirements.sdk.outlines.outline_file` and
+{cite}`requirements.sdk.outlines.parser.from_id`; supplied-text construction
+follows {cite}`requirements.sdk.outlines.parser.supplied_source`. Explicit
+language selection follows {cite}`requirements.sdk.outlines.additional_languages`.
 
 ```rust,ignore
 pub struct OutlineContent { /* private fields */ }
-
-impl OutlineContent {
-    pub fn from_path(
-        cache: &ValidationCache<impl Domain>,
-        path: impl AsRef<Path>,
-    ) -> Result<Self, OutlineError>;
-    pub fn from_id(
-        cache: &ValidationCache<impl Domain>,
-        id: &OutlineData,
-    ) -> Result<Self, OutlineError>;
-    pub fn from_source(
-        cache: &ValidationCache<impl Domain>,
-        filename: impl AsRef<Path>,
-        source: Arc<str>,
-    ) -> Result<Self, OutlineError>;
-    pub fn from_path_with<L: OutlineLang>(
-        cache: &ValidationCache<impl Domain>,
-        language: &L,
-        path: impl AsRef<Path>,
-    ) -> Result<Self, OutlineError>;
-    pub fn from_source_with<L: OutlineLang>(
-        cache: &ValidationCache<impl Domain>,
-        language: &L,
-        filename: impl AsRef<Path>,
-        source: Arc<str>,
-    ) -> Result<Self, OutlineError>;
-    pub fn select(&self, selector: &str) -> Result<Self, OutlineError>;
-    pub fn id(&self) -> &OutlineData;
-    pub fn text(&self) -> &str;
-    pub fn source_span(&self, span: Span) -> Option<&str>;
-    pub fn source_span_redacted(&self, span: Span) -> Option<Cow<'_, str>>;
-    pub fn outline(&self) -> &Outline;
-    pub fn language(&self) -> &str;
-    pub fn structural_hash(&self) -> &str;
-    pub fn fingerprint_scheme(&self) -> &str;
-}
 ```
 
 Trait implementations
@@ -283,6 +278,27 @@ Trait implementations
 impl Clone for OutlineContent;
 impl Debug for OutlineContent;
 impl NodeContents for OutlineContent;
+```
+:::
+
+:::{req} parser.from_id
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`OutlineContent::from_id` uses the supplied validation cache's file snapshot and
+selects the addressed item. It infers the language from the filename under
+{cite}`requirements.sdk.outlines.defaults`.
+
+```rust,ignore
+impl OutlineContent {
+    // ...
+
+    pub fn from_id(
+        cache: &ValidationCache<impl Domain>,
+        id: &OutlineData,
+    ) -> Result<Self, OutlineError>;
+
+    // ...
+}
 ```
 :::
 
@@ -299,26 +315,42 @@ only that text; the filename selects the language under
 {cite}`requirements.sdk.outlines.defaults`.
 
 ```rust,ignore
-use std::sync::Arc;
-
 impl OutlineContent {
+    // ...
+
     /// Outline supplied text without reading the named file.
     pub fn from_source(
         cache: &ValidationCache<impl Domain>,
         filename: impl AsRef<Path>,
         source: Arc<str>,
     ) -> Result<Self, OutlineError>;
+
+    // ...
 }
 ```
 :::
 
 :::{req} errors
-The outline API makes a best effort to recover from parse errors.
-File-read and unrecoverable parsing failures return errors, distinct from
-successful contents for an empty file. Selecting a language commits to that
-language's parsing rules.
+`OutlineContent` operations report failures through `OutlineError`. File reads and
+selections follow {cite}`requirements.sdk.outlines.errors.file_read` and
+{cite}`requirements.sdk.outlines.errors.selection`. Parsing follows
+{cite}`requirements.sdk.outlines.language_provider.parsing`,
+{cite}`requirements.sdk.outlines.language_provider.parsing.abi`, and
+{cite}`requirements.sdk.outlines.language_provider.parsing.failure`; empty input
+follows {cite}`requirements.sdk.outlines.language_provider.parsing.empty`.
+Recovery and extraction errors follow
+{cite}`requirements.sdk.outlines.language_provider.recovery` and
+{cite}`requirements.sdk.outlines.language_provider.recovery.extraction_error`.
+:::
+
+:::{req} errors.file_read
+File-read failures return an error, distinct from successful contents for an
+empty file.
+:::
+
+:::{req} errors.selection
 A malformed selector, a missing item, or an ambiguity not permitted by
-{cite}`requirements.sdk.outlines.selector_syntax` also returns an error.
+{cite}`requirements.sdk.outlines.selector_syntax` returns an error.
 :::
 
 :::{req} OutlineError
@@ -353,10 +385,25 @@ impl Eq for OutlineError;
 ## Cache file outlines
 
 :::{req} outline_file
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
 
 `OutlineContent::from_path(cache, path)` obtains the file's root outline
 through the supplied cache. On the first lookup it reads the file and applies
-the default language selection and parse recovery rules.
+the default language selection under {cite}`requirements.sdk.outlines.defaults`
+and recovery under {cite}`requirements.sdk.outlines.language_provider.recovery`.
+
+```rust,ignore
+impl OutlineContent {
+    // ...
+
+    pub fn from_path(
+        cache: &ValidationCache<impl Domain>,
+        path: impl AsRef<Path>,
+    ) -> Result<Self, OutlineError>;
+
+    // ...
+}
+```
 :::
 
 :::{req} outline_cache
@@ -393,17 +440,51 @@ is dropped. Resolution follows
 {cite}`requirements.sdk.outlines.selector_syntax`, including its rule that
 identical plain-text lines are interchangeable. Invalid, missing, or ambiguous
 selections return an error under {cite}`requirements.sdk.outlines.errors`.
+The selected address and original text are available under
+{cite}`requirements.sdk.outlines.selection.id` and
+{cite}`requirements.sdk.outlines.selection.text`.
 
 ```rust,ignore
 impl OutlineContent {
+    // ...
+
     /// Select an item from this retained file snapshot.
     pub fn select(&self, selector: &str) -> Result<Self, OutlineError>;
 
-    /// Address of the selected item.
+    // ...
+}
+```
+:::
+
+:::{req} selection.id
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`id()` returns the address of the selected item.
+
+```rust,ignore
+impl OutlineContent {
+    // ...
+
     pub fn id(&self) -> &OutlineData;
 
-    /// Original selected text, including attached source, before redaction.
+    // ...
+}
+```
+:::
+
+:::{req} selection.text
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`text()` returns the original selected bytes, including attached source, before
+redaction.
+
+```rust,ignore
+impl OutlineContent {
+    // ...
+
     pub fn text(&self) -> &str;
+
+    // ...
 }
 ```
 :::
@@ -422,15 +503,61 @@ these parts together; later file edits do not change the loaded value.
 :::
 
 :::{req} source_spans
-`source_span` returns the original text at a file-relative `Span`, including when
-called on a selected item. `source_span_redacted` accepts the same coordinates
-and applies {cite}`requirements.sdk.sources.redaction` using the whole snapshot.
-A span containing the first byte of a recognized credential receives its marker.
-Each span preserves the line breaks in its portion of the credential. Joining
-adjacent redacted spans produces the redacted text of their union.
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
 
-Both methods return `None` for reversed bounds, out-of-file offsets, or offsets
-inside a UTF-8 character. An empty span at a valid boundary returns empty text.
+`source_span` returns the original text at a file-relative `Span`, including when
+called on a selected item. Redacted access follows
+{cite}`requirements.sdk.outlines.source_spans.redacted`. Invalid and empty spans follow
+{cite}`requirements.sdk.outlines.source_spans.invalid` and
+{cite}`requirements.sdk.outlines.source_spans.empty`.
+
+```rust,ignore
+impl OutlineContent {
+    // ...
+
+    pub fn source_span(&self, span: Span) -> Option<&str>;
+
+    // ...
+}
+```
+:::
+
+:::{req} source_spans.redacted
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`source_span_redacted` accepts the file-relative coordinates of
+{cite}`requirements.sdk.outlines.source_spans` and applies
+{cite}`requirements.sdk.sources.redaction` using the whole snapshot. Redacted
+span composition follows {cite}`requirements.sdk.outlines.source_spans.composition`.
+Invalid and empty spans follow {cite}`requirements.sdk.outlines.source_spans.invalid`
+and {cite}`requirements.sdk.outlines.source_spans.empty`.
+
+```rust,ignore
+impl OutlineContent {
+    // ...
+
+    pub fn source_span_redacted(&self, span: Span) -> Option<Cow<'_, str>>;
+
+    // ...
+}
+```
+:::
+
+:::{req} source_spans.composition
+A redacted span containing the first byte of a recognized credential receives
+its marker. Each span preserves the line breaks in its portion of the
+credential. Joining adjacent redacted spans produces the redacted text of their
+union.
+:::
+
+:::{req} source_spans.invalid
+`source_span` and `source_span_redacted` return `None` for reversed bounds,
+out-of-file offsets, or offsets inside a UTF-8 character.
+:::
+
+:::{req} source_spans.empty
+An empty span at a valid boundary returns empty text from `source_span` and
+`source_span_redacted`.
 :::
 
 :::{req} language
@@ -438,6 +565,16 @@ inside a UTF-8 character. An empty span at a valid boundary returns empty text.
 the snapshot. The root and each selected item report the same name. An explicit
 provider supplies its own name, including when the filename would select a
 different language by default.
+
+```rust,ignore
+impl OutlineContent {
+    // ...
+
+    pub fn language(&self) -> &str;
+
+    // ...
+}
+```
 :::
 
 ## Inspect selectable items
@@ -450,7 +587,11 @@ items and their ancestry under {cite}`requirements.sdk.outlines.selector_syntax`
 
 ```rust,ignore
 impl OutlineContent {
+    // ...
+
     pub fn outline(&self) -> &Outline;
+
+    // ...
 }
 ```
 
@@ -498,7 +639,8 @@ impl Index<Span> for str {
 
 Lists the selectable items from a single parse, including the root for the whole file.
 `diagnostic` holds the parsing or provider diagnostic selected under
-{cite}`requirements.sdk.outlines.language_provider.recovery`, or `None` when
+{cite}`requirements.sdk.outlines.language_provider.recovery.diagnostic` and
+{cite}`requirements.sdk.outlines.language_provider.recovery.merge`, or `None` when
 neither parsing nor extraction reports a diagnostic.
 `Outline::new` initializes it to `None`.
 
@@ -709,40 +851,134 @@ such as `languages::Rust` or `languages::Markdown`.
 :::{req} language_provider
 :test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
 
-`OutlineLang` defines the language interface. Each implementation supplies its
-name, claimed extensions, Tree-sitter grammar, and outlining operation.
-Cloning a language shares its prepared configuration instead of rebuilding it
-or copying it in proportion to its size. Its result uses the public items, spans, and hashes under
-{cite}`requirements.sdk.outlines.items`. Filename extensions omit the leading dot.
+`OutlineLang` is the public interface implemented by every outline language.
 
 ```rust,ignore
-pub trait OutlineLang:
-    Clone
-    + Send
-    + Sync {
+pub trait OutlineLang: Clone + Send + Sync {
+    // ...
+}
+```
+:::
+
+:::{req} language_provider.clone
+Clones share the language's already prepared configuration. Cloning performs
+no configuration rebuild or copying proportional to the configuration's size.
+:::
+
+:::{req} language_provider.name
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`name()` returns the language's name.
+
+```rust,ignore
+pub trait OutlineLang: Clone + Send + Sync {
+    // ...
+
     fn name(&self) -> &str;
+
+    // ...
+}
+```
+:::
+
+:::{req} language_provider.extensions
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`extensions()` returns the language's claimed filename extensions, without
+leading dots.
+
+```rust,ignore
+pub trait OutlineLang: Clone + Send + Sync {
+    // ...
+
     fn extensions(&self) -> &[&str];
+
+    // ...
+}
+```
+:::
+
+:::{req} language_provider.grammar
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+Every outline language supplies its Tree-sitter grammar through `grammar()`,
+including plain text and external providers.
+
+```rust,ignore
+pub trait OutlineLang: Clone + Send + Sync {
+    // ...
+
     fn grammar(&self) -> tree_sitter_language::LanguageFn;
+
+    // ...
+}
+```
+:::
+
+:::{req} language_provider.outline
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`outline()` maps the supplied syntax tree and source into outline items, names,
+attachments, and fingerprints using the public types under
+{cite}`requirements.sdk.outlines.items`.
+
+```rust,ignore
+pub trait OutlineLang: Clone + Send + Sync {
+    // ...
+
     fn outline(
         &self,
         source: &str,
         tree: &tree_sitter::Tree,
     ) -> Result<Outline, OutlineError>;
-    fn fingerprint_scheme(&self) -> &str;
 
-    fn expando_char(&self) -> char { '$' }
+    // ...
 }
 ```
 :::
 
+:::{req} language_provider.expando_char
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`expando_char()` defaults to `$`. Its pattern-parsing semantics are defined by
+{cite}`requirements.sdk.outlines.language_provider.metavariables`.
+
+```rust,ignore
+pub trait OutlineLang: Clone + Send + Sync {
+    // ...
+
+    fn expando_char(&self) -> char { '$' }
+
+    // ...
+}
+```
+:::
+
+The remaining member, `fingerprint_scheme()`, identifies the language's hashing
+rules under {cite}`requirements.sdk.outlines.language_provider.fingerprint_scheme`.
+
 :::{req} defaults
 The filename-based constructors include Rust, Python, TypeScript, TSX,
-Markdown, CSS, TOML, and YAML languages. Extension matching is
-case-insensitive, using each implementation's claimed extensions.
-The [language chapters](#language-specific-rules) define those mappings.
+Markdown, CSS, TOML, and YAML languages. They select a language under
+{cite}`requirements.sdk.outlines.defaults.extensions` and
+{cite}`requirements.sdk.outlines.defaults.fallback`.
+:::
+
+:::{req} defaults.extensions
+The filename-based constructors select a language using each implementation's
+claimed filename extensions. The [language chapters](#language-specific-rules)
+define those mappings. Matching follows
+{cite}`requirements.sdk.outlines.defaults.case_insensitive`.
+:::
+
+:::{req} defaults.case_insensitive
+Filename-extension matching is case-insensitive.
+:::
+
+:::{req} defaults.fallback
 A filename without a claimed extension uses the
-[plain-text outline](sources/plain-text.md): a file root with one child per
-nonblank line.
+[plain-text outline](sources/plain-text.md). Its file root and nonblank-line
+children follow {cite}`requirements.sdk.sources.plain-text.items`.
 :::
 
 :::{req} name_for_path
@@ -764,6 +1000,8 @@ language's fingerprinting rules under
 
 ```rust,ignore
 impl OutlineContent {
+    // ...
+
     pub fn from_path_with<L: OutlineLang>(
         cache: &ValidationCache<impl Domain>,
         language: &L,
@@ -776,6 +1014,8 @@ impl OutlineContent {
         filename: impl AsRef<Path>,
         source: Arc<str>,
     ) -> Result<Self, OutlineError>;
+
+    // ...
 }
 ```
 :::
@@ -791,27 +1031,62 @@ let function = file.select("fn[check_token]")?;
 ## Fingerprint and format the selected contents
 
 :::{req} language_provider.fingerprint_scheme
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
 Each language supplies the scheme identifying its structural-hash rules and
-their version. A change to those rules uses a different scheme; an update
-preserving the calculation can retain the scheme. Loaded contents retain the
-scheme used to compute their hashes.
+their version. Scheme changes follow
+{cite}`requirements.sdk.outlines.language_provider.fingerprint_scheme.version`;
+loaded contents follow
+{cite}`requirements.sdk.outlines.language_provider.fingerprint_scheme.retention`.
+Access to the selected digest follows
+{cite}`requirements.sdk.outlines.language_provider.fingerprint_scheme.structural_hash`.
 
 ```rust,ignore
 pub trait OutlineLang: Clone + Send + Sync {
     // ...
 
-    /// Identify the structural-hash rules and their version.
     fn fingerprint_scheme(&self) -> &str;
 
     // ...
 }
+```
+:::
 
+:::{req} language_provider.fingerprint_scheme.version
+A change to the structural-hash rules uses a different scheme. An update
+preserving the calculation can retain the scheme.
+:::
+
+:::{req} language_provider.fingerprint_scheme.retention
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+Loaded contents retain the scheme used to compute their hashes.
+`OutlineContent::fingerprint_scheme()` returns that retained scheme.
+
+```rust,ignore
 impl OutlineContent {
-    /// The selected item's structural digest from this snapshot.
+    // ...
+
+    pub fn fingerprint_scheme(&self) -> &str;
+
+    // ...
+}
+```
+:::
+
+:::{req} language_provider.fingerprint_scheme.structural_hash
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`OutlineContent::structural_hash()` returns the selected item's structural
+digest from the retained snapshot.
+
+```rust,ignore
+impl OutlineContent {
+    // ...
+
     pub fn structural_hash(&self) -> &str;
 
-    /// The retained scheme identifying its hashing rules and version.
-    pub fn fingerprint_scheme(&self) -> &str;
+    // ...
 }
 ```
 :::
@@ -819,14 +1094,32 @@ impl OutlineContent {
 :::{req} node_contents
 `trust_but_verify::outline::OutlineContent` implements
 `trust_but_verify::domain::NodeContents`, making it usable directly as
-`Domain::NodeContent` under
-{cite}`requirements.sdk.graph.node_content`.
+`Domain::NodeContent` under {cite}`requirements.sdk.graph.node_content`.
+Its operations follow {cite}`requirements.sdk.outlines.node_contents.fingerprint`
+and {cite}`requirements.sdk.outlines.node_contents.format`.
+:::
 
-Its `fingerprint()` identifies the selected item's own outline-relevant contents under {cite}`requirements.sdk.graph.node_content.fingerprint`. Apply the language's fingerprinting rules to the item's own source, excluding its outline descendants and their attached source. Adding, removing, or editing a child alone preserves the parent's read fingerprint. A digest supplied through `with_own_hash` uses the language's structural scheme with the suffix `:own-v1` for read evidence.
-Its `format()` renders the item's own source, omitting descendant source and redacting recognized credentials under {cite}`requirements.sdk.sources.redaction` and
-{cite}`requirements.sdk.graph.node_content.format`.
-Both operations describe the source snapshot retained by the value.
-`text()` retains the original selected bytes for source inspection.
+:::{req} node_contents.fingerprint
+`fingerprint()` identifies the selected item's own outline-relevant contents
+from the retained snapshot under
+{cite}`requirements.sdk.graph.node_content.fingerprint`. Apply the language's
+fingerprinting rules to the item's own source, excluding its outline descendants
+and their attached source. Adding, removing, or editing a child alone preserves
+the parent's read fingerprint. Supplied own hashes follow
+{cite}`requirements.sdk.outlines.node_contents.own_hash`.
+:::
+
+:::{req} node_contents.own_hash
+A digest supplied through `with_own_hash` uses the language's structural scheme
+with the suffix `:own-v1` for read evidence.
+:::
+
+:::{req} node_contents.format
+`format()` renders the item's own source from the retained snapshot, omitting
+descendant source and redacting recognized credentials under
+{cite}`requirements.sdk.sources.redaction` and
+{cite}`requirements.sdk.graph.node_content.format`. Original selected text is
+available under {cite}`requirements.sdk.outlines.selection.text`.
 :::
 
 ```rust,ignore
@@ -862,45 +1155,88 @@ selector naming, attachments, and structural-hashing rules:
 ## Shared parsing and search
 
 :::{req} language_provider.parsing
-Every outline language supplies a Tree-sitter grammar through `grammar()`. TBV
-parses the supplied source with that grammar and passes the resulting tree and
-those same source bytes to `outline()`. The provider maps syntax nodes to outline
-items, names, attachments, and fingerprints. TBV owns parser construction and
-execution; providers do not need a second parser. The same interface applies to
-plain text and external providers. Parsing performs no macro expansion or
-elaboration. An incompatible grammar ABI or inability to produce a tree returns
-an `OutlineError` rather than falling back to another language.
+TBV constructs and runs the parser using the provider's `grammar()`.
+:::
+
+:::{req} language_provider.parsing.input
+TBV passes the resulting tree and the same source bytes used to parse it to the
+provider's `outline()`.
+:::
+
+:::{req} language_provider.parsing.syntax_only
+Parsing performs no macro expansion or elaboration.
+:::
+
+:::{req} language_provider.parsing.abi
+An incompatible grammar ABI returns an `OutlineError`.
+:::
+
+:::{req} language_provider.parsing.failure
+Inability to produce a tree returns an `OutlineError`.
+:::
+
+:::{req} language_provider.parsing.empty
+A clean empty source remains distinguishable from a failure to produce a tree.
 :::
 
 :::{req} language_provider.recovery
-TBV uses Tree-sitter's recovery rather than rejecting a file merely because the
-tree contains `ERROR` or `MISSING` nodes. It passes the recovered tree to the
-provider. On successful extraction, TBV preserves the parsing diagnostic with
-the lowest source byte position in `Outline::diagnostic`, using a one-based line
-number; if the provider also
-returns an outline diagnostic, the earlier line wins, with the parsing diagnostic
-winning a tie. A provider cannot clear a parsing diagnostic by returning `None`.
-A provider may return `Err` when it cannot construct a usable outline; such an
-error propagates. Recovered items do not certify a complete inventory or valid
-source. A clean empty source remains distinguishable from a failed parse.
+TBV passes recovered trees containing `ERROR` or `MISSING` nodes to the provider's
+`outline()`.
+:::
+
+:::{req} language_provider.recovery.diagnostic
+On successful extraction, TBV selects the parsing diagnostic with the lowest
+source byte position, using a one-based line number. It combines this diagnostic
+with the provider's diagnostic under
+{cite}`requirements.sdk.outlines.language_provider.recovery.merge`.
+:::
+
+:::{req} language_provider.recovery.merge
+If only parsing reports a diagnostic, TBV retains it. If parsing and the provider
+both report a diagnostic, TBV keeps the one on the earlier line, with the parsing
+diagnostic winning a tie.
+:::
+
+:::{req} language_provider.recovery.extraction_error
+A provider may return `Err` when it cannot construct a usable outline; TBV
+propagates that error.
+:::
+
+:::{req} language_provider.recovery.limits
+Recovered items do not certify a complete inventory or valid source.
 :::
 
 :::{req} language_provider.structural_search
 Every outline language supports structural search through TBV's shared
-Tree-sitter/ast-grep engine, using the grammar supplied by `grammar()`. Providers
-do not implement a separate `search_structure` method. The engine searches the
-recovered syntax tree without rejecting all matches merely because that tree
-contains parse errors; a match does not certify valid source. Matches use the
-byte-span and ordering contract of
-{cite}`requirements.sdk.graph.search.StructuralRule`. This applies to bundled
-languages, external providers, and the plain-text fallback.
+Tree-sitter/ast-grep engine, using the grammar supplied by `grammar()`. Matches
+follow {cite}`requirements.sdk.graph.search.StructuralRule`; recovery follows
+{cite}`requirements.sdk.outlines.language_provider.structural_search.recovery`.
+:::
+
+:::{req} language_provider.structural_search.recovery
+Structural search matches against the recovered syntax tree, including when it
+contains parse errors. A match does not certify valid source.
 :::
 
 :::{req} language_provider.metavariables
-`expando_char()` defaults to `$` and selects the character used to represent
-ast-grep metavariables while parsing source patterns. A language may override it
-with a character its grammar accepts at the start of an identifier. Rule authors
-continue to write `$NAME`, `$$NAME`, `$$$NAME`, `$_`, and `$$$`; TBV adapts these
-dollar prefixes for pattern parsing and leaves other dollar characters unchanged.
-The adaptation does not change the source being searched or returned offsets.
+`expando_char()` selects the character used to represent ast-grep metavariables
+while parsing source patterns. A language may supply a character its grammar
+accepts at the start of an identifier. Pattern notation follows
+{cite}`requirements.sdk.outlines.language_provider.metavariables.patterns`;
+literal dollars and source preservation follow
+{cite}`requirements.sdk.outlines.language_provider.metavariables.literals` and
+{cite}`requirements.sdk.outlines.language_provider.metavariables.source`.
+:::
+
+:::{req} language_provider.metavariables.patterns
+Rule authors write `$NAME`, `$$NAME`, `$$$NAME`, `$_`, and `$$$`. TBV adapts these
+dollar prefixes to the provider's expando character for pattern parsing.
+:::
+
+:::{req} language_provider.metavariables.literals
+Pattern adaptation leaves other dollar characters unchanged.
+:::
+
+:::{req} language_provider.metavariables.source
+Pattern adaptation preserves the searched source and returned offsets.
 :::

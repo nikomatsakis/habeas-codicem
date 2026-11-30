@@ -37,18 +37,37 @@ impl Copy for PlainText;
 
 :::{req} grammar
 Plain text uses a Tree-sitter grammar with named `document`, `line`, and `word`
-nodes. The document spans the complete supplied UTF-8 text. Every UTF-8 input,
-including empty input, is accepted without syntax-error diagnostics.
+nodes. Document spans and accepted inputs follow
+{cite}`requirements.sdk.sources.plain-text.grammar.document_span` and
+{cite}`requirements.sdk.sources.plain-text.grammar.acceptance`.
+:::
+
+:::{req} grammar.document_span
+The `document` node spans the complete supplied UTF-8 text.
+:::
+
+:::{req} grammar.acceptance
+Every UTF-8 input, including empty input, is accepted without syntax-error
+diagnostics.
 :::
 
 :::{req} grammar.lines
-LF and CRLF terminate physical lines; a final line needs no terminator. A lone
-CR is whitespace, not a line terminator.
-
 Each nonblank physical line yields a `line` node containing its `word` nodes in
 source order under {cite}`requirements.sdk.sources.plain-text.grammar.words`.
-The line node includes leading and trailing whitespace but excludes its LF or
-CRLF terminator. Blank lines and an empty document produce no `line` nodes.
+Blank lines and an empty document produce no `line` nodes. Physical lines and
+node spans follow
+{cite}`requirements.sdk.sources.plain-text.grammar.lines.terminators` and
+{cite}`requirements.sdk.sources.plain-text.grammar.lines.span`.
+:::
+
+:::{req} grammar.lines.terminators
+LF and CRLF terminate physical lines; a final line needs no terminator. A lone
+CR is whitespace, not a line terminator.
+:::
+
+:::{req} grammar.lines.span
+The `line` node includes leading and trailing whitespace but excludes its LF or
+CRLF terminator.
 :::
 
 :::{req} grammar.words
@@ -66,18 +85,27 @@ Remember the milk.
 Call Alice.
 ```
 
-Words provide syntax for structural matching; they are not separate outline
-items. The outline remains a file root with nonblank-line children.
+Words provide syntax for structural matching. Selectable outline items are the
+file root and nonblank lines under
+{cite}`requirements.sdk.sources.plain-text.items`.
 
 ## Select a nonblank line
 
 :::{req} items
 A plain-text outline has a root for the whole file and one anonymous `line`
 child per nonblank line, in source order. Blank lines create no child nodes.
+Line selection follows {cite}`requirements.sdk.sources.plain-text.items.selectors`
+and {cite}`requirements.sdk.sources.plain-text.items.duplicates`.
+:::
+
+:::{req} items.selectors
 Each line's selector is `line@<identity-hash-prefix>` under
-{cite}`requirements.references.outline_selectors`. The prefix derives from its
-contents rather than its line number. Identical lines are interchangeable for
-selection.
+{cite}`requirements.references.outline_selectors`. The prefix derives from the
+line's contents.
+:::
+
+:::{req} items.duplicates
+Identical lines are interchangeable for selection.
 :::
 
 For this file, the root has two children:
@@ -105,13 +133,16 @@ from another language.
 Each line's structural and identity hashes are the SHA-256 digest of its
 whitespace-separated words, using the unambiguous encoding under
 {cite}`requirements.references.structural_hash`. Whitespace within a line does
-not affect its hash; word boundaries remain significant.
+not affect its hash; word boundaries remain significant. Root hashing follows
+{cite}`requirements.sdk.sources.plain-text.fingerprints.root`. The scheme
+identifies these rules and their version under
+{cite}`requirements.sdk.outlines.language_provider.fingerprint_scheme`.
+:::
 
+:::{req} fingerprints.root
 The root hash encodes the nonblank lines in source order, including their line
 boundaries. Inserting blank lines preserves it. Reordering distinct nonblank
 lines or joining them changes the root's structural encoding.
-The scheme identifies these rules and their version under
-{cite}`requirements.sdk.outlines.language_provider.fingerprint_scheme`.
 :::
 
 ## Search the text structure
@@ -121,10 +152,12 @@ Plain text uses the shared structural-search engine under
 {cite}`requirements.sdk.outlines.language_provider.structural_search`. Rules
 can select `document`, `line`, and `word` kinds from
 {cite}`requirements.sdk.sources.plain-text.grammar`, returning ranges in the
-original text. Punctuation is matched as word content under
-{cite}`requirements.sdk.sources.plain-text.grammar.words`, not programming-language
-syntax. File discovery for a `plain-text` structural query selects files that
-would receive the plain-text fallback under
-{cite}`requirements.sdk.outlines.defaults`, within the requested scope. An empty
-claimed-extension list does not mean that no files can match.
+original text. Project file selection follows
+{cite}`requirements.sdk.sources.plain-text.structural_search.files`.
+:::
+
+:::{req} structural_search.files
+Within the requested scope, a `plain-text` structural query selects files
+assigned to the plain-text fallback under
+{cite}`requirements.sdk.outlines.defaults.fallback`.
 :::

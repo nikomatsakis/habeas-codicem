@@ -17,19 +17,13 @@ The same scope can be passed to `Sources::list`, `TextQuery`, and `StructuralQue
 :::{req} source_scope
 :test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
 
-`all()` and `Default::default()` select all visible project files. `under(path)`
-selects an existing project-relative file or directory when the operation runs.
-Paths match whole components, so `under("src")` excludes a sibling named
-`src-old`. Both constructors respect the project's visibility rules under
-{cite}`requirements.sdk.sources.local_provider`.
+`SourceScope` selects visible project files for an operation using
+{cite}`requirements.sdk.graph.search.source_scope.all` or
+{cite}`requirements.sdk.graph.search.source_scope.under`. Selection respects
+{cite}`requirements.sdk.graph.search.source_scope.visibility`.
 
 ```rust,ignore
 pub struct SourceScope { /* private fields */ }
-
-impl SourceScope {
-    pub fn all() -> Self;
-    pub fn under(path: impl Into<String>) -> Self;
-}
 ```
 
 Trait implementations
@@ -39,6 +33,49 @@ impl Clone for SourceScope;
 impl Debug for SourceScope;
 impl Default for SourceScope;
 ```
+:::
+
+:::{req} source_scope.all
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`all()` and `Default::default()` select all visible project files.
+
+```rust,ignore
+impl SourceScope {
+    // ...
+
+    pub fn all() -> Self;
+
+    // ...
+}
+```
+:::
+
+:::{req} source_scope.under
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`under(path)` selects an existing project-relative file or directory when the
+operation runs. Path matching follows {cite}`requirements.sdk.graph.search.source_scope.components`.
+
+```rust,ignore
+impl SourceScope {
+    // ...
+
+    pub fn under(path: impl Into<String>) -> Self;
+
+    // ...
+}
+```
+:::
+
+:::{req} source_scope.components
+Paths match whole components, so `under("src")` excludes a sibling named
+`src-old`.
+:::
+
+:::{req} source_scope.visibility
+Both scope constructors respect the project's visibility rules under
+{cite}`requirements.sdk.sources.local_provider`.
 :::
 
 Agent searches operate on the configured project sources.
@@ -68,9 +105,13 @@ impl Sources {
 :::{req} TextQuery
 :test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
 
-`TextQuery::new(pattern)` searches all visible files, with zero context lines and
-no match limit. `scope`, `context_lines`, and `limit` override those defaults.
-`pattern` is a regular expression. `context_lines` requests that many lines on either side of each matching line. Zero returns just the matching line. `limit` bounds matches across the scope. `None` requests all matches.
+`TextQuery` specifies a regular-expression search of project sources.
+`pattern` is the regular expression. Construction follows
+{cite}`requirements.sdk.graph.search.TextQuery.new`. Its scope, context, and
+match limit follow
+{cite}`requirements.sdk.graph.search.TextQuery.scope`,
+{cite}`requirements.sdk.graph.search.TextQuery.context_lines`, and
+{cite}`requirements.sdk.graph.search.TextQuery.limit`.
 
 ```rust,ignore
 #[non_exhaustive]
@@ -80,12 +121,72 @@ pub struct TextQuery {
     pub context_lines: usize,
     pub limit: Option<usize>,
 }
+```
+:::
 
+:::{req} TextQuery.new
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`TextQuery::new(pattern)` searches all visible files, with zero context lines
+and no match limit.
+
+```rust,ignore
 impl TextQuery {
+    // ...
+
     pub fn new(pattern: String) -> Self;
+
+    // ...
+}
+```
+:::
+
+:::{req} TextQuery.scope
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`scope` sets the query's source scope under {cite}`requirements.sdk.graph.search.source_scope`.
+
+```rust,ignore
+impl TextQuery {
+    // ...
+
     pub fn scope(self, scope: SourceScope) -> Self;
+
+    // ...
+}
+```
+:::
+
+:::{req} TextQuery.context_lines
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`context_lines` sets the requested number of lines on either side of each
+matching line. Zero returns just the matching line.
+
+```rust,ignore
+impl TextQuery {
+    // ...
+
     pub fn context_lines(self, context_lines: usize) -> Self;
+
+    // ...
+}
+```
+:::
+
+:::{req} TextQuery.limit
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`limit` sets the maximum number of matches across the scope. A query whose
+`limit` field is `None` requests all matches.
+
+```rust,ignore
+impl TextQuery {
+    // ...
+
     pub fn limit(self, limit: usize) -> Self;
+
+    // ...
 }
 ```
 :::
@@ -131,8 +232,7 @@ impl<T> SearchResults<T> {
 :test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
 
 `Sources::search_text` returns the matching lines and excerpts in `matches`. The
-[`SearchResults`](#habeas-req-requirements.sdk.graph.search.SearchResults) field
-`complete` says whether the result includes every match in scope.
+`complete` follows {cite}`requirements.sdk.graph.search.SearchResults`.
 
 ```rust,ignore
 pub type TextMatches = SearchResults<TextMatch>;
@@ -156,7 +256,7 @@ search_text({pattern: string, path?: string, window_bytes?: integer, limit?: int
 :::
 
 :::{req} search_text.behavior
-The harness groups matching occurrences under {cite}`requirements.sdk.graph.search.group_hits` and renders each excerpt under {cite}`requirements.sdk.graph.search.windows`. Each entry's `node` is a reference under {cite}`requirements.sdk.graph.validation-context.node_reference`. `complete` reports whether the search exhausted its scope.
+The harness groups matching occurrences under {cite}`requirements.sdk.graph.search.group_hits` and renders each excerpt under {cite}`requirements.sdk.graph.search.windows`. Each entry's `node` is a reference under {cite}`requirements.sdk.graph.validation-context.node_reference`. `complete` follows {cite}`requirements.sdk.graph.search.SearchResults`.
 :::
 
 :::{req} search_text.inputs
@@ -192,8 +292,11 @@ impl Sources {
 :::{req} StructuralQuery
 :test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
 
-`StructuralQuery::new(language, rule)` searches all visible files with no match
-limit. `scope` and `limit` narrow the search. `language` selects the grammar, and `rule` holds the ast-grep rule object. `limit` bounds the number of matches across files. `None` leaves the count unbounded.
+`StructuralQuery` specifies a structural search of project sources. `language`
+selects the grammar, and `rule` holds the ast-grep rule object. Construction
+follows {cite}`requirements.sdk.graph.search.StructuralQuery.new`. Its scope and
+match limit follow {cite}`requirements.sdk.graph.search.StructuralQuery.scope` and
+{cite}`requirements.sdk.graph.search.StructuralQuery.limit`.
 
 ```rust,ignore
 #[non_exhaustive]
@@ -203,60 +306,244 @@ pub struct StructuralQuery {
     pub rule: Map<String, Value>,
     pub limit: Option<usize>,
 }
+```
+:::
 
+:::{req} StructuralQuery.new
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`StructuralQuery::new(language, rule)` searches all visible files with no match
+limit.
+
+```rust,ignore
 impl StructuralQuery {
+    // ...
+
     pub fn new(language: LanguageId, rule: Map<String, Value>) -> Self;
+
+    // ...
+}
+```
+:::
+
+:::{req} StructuralQuery.scope
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`scope` sets the query's source scope under {cite}`requirements.sdk.graph.search.source_scope`.
+
+```rust,ignore
+impl StructuralQuery {
+    // ...
+
     pub fn scope(self, scope: SourceScope) -> Self;
+
+    // ...
+}
+```
+:::
+
+:::{req} StructuralQuery.limit
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`limit` sets the maximum number of matches across files in the scope. A query
+whose `limit` field is `None` leaves the count unbounded.
+
+```rust,ignore
+impl StructuralQuery {
+    // ...
+
     pub fn limit(self, limit: usize) -> Self;
+
+    // ...
 }
 ```
 :::
 
 :::{req} StructuralRule
-A `sources::StructuralRule` is a structural query compiled for repeated searches
-of text supplied by the caller. `languages` lists the bundled grammar names
-accepted by `compile`, including `plain-text`. Compilation reports an unknown
-language or an invalid
-ast-grep rule core, even when there is no source to search. `extensions` lists
-the language's claimed filename extensions without leading dots. The list is
-empty for the plain-text fallback.
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
 
-`matches` searches the supplied UTF-8 text and returns distinct half-open byte
-spans ordered by start, then end. Offsets refer to that input on each call.
-`SourceProject::search_structure` uses the same matcher for project files.
+A `sources::StructuralRule` is a structural query compiled for repeated searches
+of text supplied by the caller. Compilation and matching follow
+{cite}`requirements.sdk.graph.search.StructuralRule.compile` and
+{cite}`requirements.sdk.graph.search.StructuralRule.matches`. The bundled
+language names and claimed extensions follow
+{cite}`requirements.sdk.graph.search.StructuralRule.languages` and
+{cite}`requirements.sdk.graph.search.StructuralRule.extensions`. Project searches
+use the matcher under {cite}`requirements.sdk.graph.search.StructuralRule.project_search`.
 
 ```rust,ignore
 pub struct StructuralRule { /* private fields */ }
+```
+:::
 
+:::{req} StructuralRule.languages
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`languages()` lists the bundled grammar names accepted by `compile`, including
+`plain-text`.
+
+```rust,ignore
 impl StructuralRule {
+    // ...
+
     pub fn languages() -> Vec<&'static str>;
-    pub fn compile(
-        language: &str,
-        rule: &Map<String, Value>,
-    ) -> Result<Self, SourceError>;
-    pub fn compile_with<L: OutlineLang>(
-        language: &L,
-        rule: &Map<String, Value>,
-    ) -> Result<Self, SourceError>;
-    pub fn extensions(&self) -> &[&str];
-    pub fn matches(&self, source: &str) -> Vec<Span>;
+
+    // ...
 }
 ```
 :::
 
+:::{req} StructuralRule.compile
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`compile(language, rule)` compiles an ast-grep rule core for the named bundled
+language. Compilation errors follow {cite}`requirements.sdk.graph.search.StructuralRule.compile.errors`.
+
+```rust,ignore
+impl StructuralRule {
+    // ...
+
+    pub fn compile(
+        language: &str,
+        rule: &Map<String, Value>,
+    ) -> Result<Self, SourceError>;
+
+    // ...
+}
+```
+:::
+
+:::{req} StructuralRule.compile.errors
+Compilation reports an unknown language or an invalid ast-grep rule core, even
+when there is no source to search.
+:::
+
+:::{req} StructuralRule.extensions
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`extensions()` lists the language's claimed filename extensions without leading
+dots. The list is empty for the plain-text fallback.
+
+```rust,ignore
+impl StructuralRule {
+    // ...
+
+    pub fn extensions(&self) -> &[&str];
+
+    // ...
+}
+```
+:::
+
+:::{req} StructuralRule.matches
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`matches()` searches the supplied UTF-8 text and returns matched spans under
+{cite}`requirements.sdk.graph.search.StructuralRule.matches.spans`,
+{cite}`requirements.sdk.graph.search.StructuralRule.matches.unique`, and
+{cite}`requirements.sdk.graph.search.StructuralRule.matches.order`.
+
+```rust,ignore
+impl StructuralRule {
+    // ...
+
+    pub fn matches(&self, source: &str) -> Vec<Span>;
+
+    // ...
+}
+```
+:::
+
+:::{req} StructuralRule.matches.spans
+Each match is a half-open byte span in the input supplied to that call.
+:::
+
+:::{req} StructuralRule.matches.unique
+Returned spans are distinct.
+:::
+
+:::{req} StructuralRule.matches.order
+Returned spans are ordered by start, then end.
+:::
+
+:::{req} StructuralRule.project_search
+`SourceProject::search_structure` uses the same matcher for project files.
+:::
+
 :::{req} StructuralRule.external
-`StructuralRule::compile_with` accepts an `OutlineLang` and uses its grammar and
-metavariable configuration under
+:test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
+
+`StructuralRule::compile_with` compiles a rule using a caller-supplied
+`OutlineLang`. Provider configuration and identity follow
+{cite}`requirements.sdk.graph.search.StructuralRule.external.configuration` and
+{cite}`requirements.sdk.graph.search.StructuralRule.external.identity`.
+Retained configuration and extension lists follow
+{cite}`requirements.sdk.graph.search.StructuralRule.external.lifetime`,
+{cite}`requirements.sdk.graph.search.StructuralRule.external.extensions`, and
+{cite}`requirements.sdk.graph.search.StructuralRule.external.empty_extensions`.
+Rule syntax and compilation errors follow
+{cite}`requirements.sdk.graph.search.StructuralRule.external.rule_syntax`,
+{cite}`requirements.sdk.graph.search.StructuralRule.external.abi`, and
+{cite}`requirements.sdk.graph.search.StructuralRule.external.invalid_rule`.
+Global language state follows
+{cite}`requirements.sdk.graph.search.StructuralRule.external.registration`.
+
+```rust,ignore
+impl StructuralRule {
+    // ...
+
+    pub fn compile_with<L: OutlineLang>(
+        language: &L,
+        rule: &Map<String, Value>,
+    ) -> Result<Self, SourceError>;
+
+    // ...
+}
+```
+:::
+
+:::{req} StructuralRule.external.configuration
+`compile_with` uses the provider's grammar and metavariable configuration under
 {cite}`requirements.sdk.outlines.language_provider.structural_search` and
-{cite}`requirements.sdk.outlines.language_provider.metavariables`. It uses the
-same rule syntax and validation as `compile`, without looking up the provider's
-name in a registry. Providers sharing a name remain independent. The compiled
-rule retains the configuration needed to search after the caller drops the
-provider, and `extensions()` preserves its extension list, including order and
-duplicates. This operation does not register a language globally or change the
-names returned by `languages()`. It reports an incompatible grammar ABI or an
-invalid rule as `SourceError::Invalid` during compilation, before searching any
-source. A provider's empty extension list does not prevent supplied-text search.
+{cite}`requirements.sdk.outlines.language_provider.metavariables`.
+:::
+
+:::{req} StructuralRule.external.rule_syntax
+`compile_with` uses the same rule syntax and validation as `compile`.
+:::
+
+:::{req} StructuralRule.external.identity
+The supplied provider determines the compiled rule's language configuration.
+Providers sharing a name remain independent.
+:::
+
+:::{req} StructuralRule.external.lifetime
+The compiled rule retains the configuration needed to search after the caller
+drops the provider.
+:::
+
+:::{req} StructuralRule.external.extensions
+The compiled rule's `extensions()` preserves the provider's extension list,
+including order and duplicates.
+:::
+
+:::{req} StructuralRule.external.registration
+`compile_with` leaves global language registration and the names returned by
+`languages()` unchanged.
+:::
+
+:::{req} StructuralRule.external.abi
+`compile_with` reports an incompatible grammar ABI as `SourceError::Invalid`
+during compilation, before searching any source.
+:::
+
+:::{req} StructuralRule.external.invalid_rule
+`compile_with` reports an invalid rule as `SourceError::Invalid` during
+compilation, before searching any source.
+:::
+
+:::{req} StructuralRule.external.empty_extensions
+Supplied-text search accepts providers with empty claimed-extension lists.
 :::
 
 :::{req} StructuralMatch
@@ -281,8 +568,8 @@ impl StructuralMatch {
 :test: crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]
 
 `Sources::search_structure` returns the enclosing outline addresses and matched
-excerpts in `matches`. The [`SearchResults`](#habeas-req-requirements.sdk.graph.search.SearchResults)
-field `complete` has the same meaning as for a text search.
+excerpts in `matches`. `complete` follows
+{cite}`requirements.sdk.graph.search.SearchResults`.
 
 ```rust,ignore
 pub type StructuralMatches = SearchResults<StructuralMatch>;
@@ -304,7 +591,7 @@ search_structure({language: string, rule: object, path?: string, limit?: integer
 :::
 
 :::{req} search_structure.behavior
-For each match the agent receives an excerpt and a reference to the enclosing node under {cite}`requirements.sdk.graph.validation-context.node_reference`. The agent can pass the reference to `read_node` to inspect that item. The `complete` flag has the same meaning as in text search.
+For each match the agent receives an excerpt and a reference to the enclosing node under {cite}`requirements.sdk.graph.validation-context.node_reference`. The agent can pass the reference to `read_node` to inspect that item. `complete` follows {cite}`requirements.sdk.graph.search.SearchResults`.
 :::
 
 :::{req} search_structure.inputs
@@ -324,7 +611,14 @@ A *source search hit* is one occurrence of a query in a retained file snapshot.
 ### Address a hit
 
 :::{req} source_identity
-A domain that exposes project source uses outlines to address it. Its validation cache holds the optional `Sources` configuration. With no project source configured, the harness offers no project source tools and makes no source-to-node lookups. A graph-only domain can omit the mapping.
+A domain that exposes project source uses outlines to address it. Its validation
+cache holds the optional `Sources` configuration. Behavior without configured
+project source follows {cite}`requirements.sdk.graph.search.source_identity.unconfigured`.
+:::
+
+:::{req} source_identity.unconfigured
+With no project source configured, the harness offers no project source tools
+and makes no source-to-node lookups.
 :::
 
 :::{req} enclosing_item
@@ -386,9 +680,24 @@ Suppose the cache assigned handles `7` and `8` to `A` and `B`. The Rust caller r
 ### What the agent receives
 
 :::{req} agent_search
-Both tools accept an optional project-relative `path` selecting one visible file or a directory subtree under {cite}`requirements.sdk.graph.search.source_scope`. Omitting `path` searches all visible files. Every match identifies the enclosing item by its node ID, project-relative `file`, and outline `selector` (empty for the file root).
+The agent's `search_text` and `search_structure` tools call the corresponding
+public Rust search operation. For the same query they format the occurrences
+returned by that call, using its node IDs, match spans, and completeness flag.
+They build excerpts from the retained snapshot in which the Rust operation
+found the hits. Scope and item addresses follow
+{cite}`requirements.sdk.graph.search.agent_search.scope` and
+{cite}`requirements.sdk.graph.search.agent_search.addresses`.
+:::
 
-The agent's `search_text` and `search_structure` tools call the corresponding public Rust search operation. For the same query they format the occurrences returned by that call, using its node IDs, match spans, and completeness flag. They build excerpts from the retained snapshot in which the Rust operation found the hits.
+:::{req} agent_search.scope
+Both tools accept an optional project-relative `path` selecting one visible
+file or a directory subtree under {cite}`requirements.sdk.graph.search.source_scope`.
+Omitting `path` searches all visible files.
+:::
+
+:::{req} agent_search.addresses
+Every match identifies the enclosing item by its node ID, project-relative
+`file`, and outline `selector` (empty for the file root).
 :::
 
 :::{req} group_hits
@@ -398,6 +707,10 @@ Deliver one entry per enclosing item in a text search, even when the item has se
 :::{req} windows
 The agent's `search_text` tool accepts a nonnegative `window_bytes`, defaulting to 128. For a hit with byte span `[start, end)`, retain the hit and up to `window_bytes` of source immediately before `start` and after `end`. Clip the window to the enclosing item's span. Move a context boundary that splits a UTF-8 character inward to the nearest character boundary. With `window_bytes: 0`, only the hit spans and the available header and trailer contribute source to the excerpt.
 
+Windows for multiple hits follow {cite}`requirements.sdk.graph.search.windows.merge`.
+:::
+
+:::{req} windows.merge
 Compute windows for all hits in the item from the same snapshot. Where windows touch or overlap, emit the contiguous source once. This preserves each hit and the text between nearby hits, including whitespace and newlines.
 :::
 
@@ -420,7 +733,15 @@ For the same `hit` query, the agent receives one excerpt per declaration. After 
 :::
 
 :::{req} agent_search_accounting
-When it delivers a formatted page, the agent harness opens a [`finish_search`](#accounting-for-search-excerpts-in-an-agent-session) session for that page and associates each entry's tag with its node ID and the fingerprint from the snapshot used for the excerpt. Finishing the page records the selected dependencies using those saved observations. Direct Rust search calls return occurrences without opening a session or recording excerpt dependencies.
+The agent harness accounts for each delivered formatted page through the
+`finish_search` lifecycle under {cite}`requirements.sdk.graph.search.finish_search.behavior`
+and the saved observations under {cite}`requirements.sdk.graph.search.finish_search.inputs`.
+Direct Rust search calls follow {cite}`requirements.sdk.graph.search.agent_search_accounting.direct`.
+:::
+
+:::{req} agent_search_accounting.direct
+Direct Rust search calls return occurrences without opening a search session
+or recording excerpt dependencies.
 :::
 
 :::{example} selecting_an_excerpt
@@ -432,7 +753,22 @@ If the agent relies on the excerpt for `B`, it calls `finish_search({"search_id"
 ### Show the declaration around separated hits
 
 :::{req} declaration_spans
-An `OutlineItem` can supply a `header_span: Option<Span>` and a `trailer_span: Option<Span>` independently. Both use file-relative byte offsets within the item's span. Each language defines them for items with recognizable declaration syntax. In Rust, a function or braced `impl` header extends from the start of its declaration through the opening brace, and its trailer spans the closing brace. A `const` or `static` declaration can have a header through the `=` token. Either span can end within a line.
+An `OutlineItem` can supply a `header_span: Option<Span>` and a
+`trailer_span: Option<Span>` independently. Both use file-relative byte offsets
+within the item's span. Either span can end within a line. Each language defines
+them for items with recognizable declaration syntax; Rust follows
+{cite}`requirements.sdk.graph.search.declaration_spans.rust.braced` and
+{cite}`requirements.sdk.graph.search.declaration_spans.rust.assignment`.
+:::
+
+:::{req} declaration_spans.rust.braced
+In Rust, a function or braced `impl` header extends from the start of its
+declaration through the opening brace, and its trailer spans the closing brace.
+:::
+
+:::{req} declaration_spans.rust.assignment
+In Rust, a `const` or `static` declaration can have a header through the `=`
+token.
 :::
 
 :::{req} omissions
@@ -489,23 +825,26 @@ A file contains only `needle` and its outline consists of the file root. Searchi
 
 The MCP-style search tools give each delivered result page a `search_id`. The
 agent uses it to tell the harness which excerpts contributed to its answer.
-Direct Rust calls to `Sources::search_text` and `Sources::search_structure`
-return matches without opening a session or recording evidence inputs.
+The distinction between agent accounting and direct Rust calls is specified by
+{cite}`requirements.sdk.graph.search.agent_search_accounting`.
 
 :::{req} first_search.instructions
 The first search result delivered in each agent conversation MUST include an
 `instructions` string, even when `matches` is empty. Text and structural
 searches share this rule. Failed searches leave the instructions for the first
 successful delivery. Later searches and continuation pages omit the field.
-The instructions explain when to call `finish_search` and which tags to include
-in `used`, as described in {cite}`requirements.sdk.graph.search.finish_search.mcp.description`.
+The instruction content follows
+{cite}`requirements.sdk.graph.search.first_search.instructions.content`.
 :::
 
 :::{req} first_search.instructions.content
-The instructions supplied under {cite}`requirements.sdk.graph.search.first_search.instructions` tell the agent to call `finish_search` for every delivered
-page before submitting its answer. They explain how to select the tags of
-excerpts used as evidence and how to pass `used: []` when none contributed.
-Finishing a page records the selected inputs without fetching more source.
+The instructions supplied under
+{cite}`requirements.sdk.graph.search.first_search.instructions` explain the
+accounting procedure in {cite}`requirements.sdk.graph.search.finish_search.mcp.description`:
+call `finish_search` for every delivered page before submission, select the tags
+of excerpts used as evidence, and pass `used: []` when none contributed.
+Finishing records the selected inputs without fetching more source under
+{cite}`requirements.sdk.graph.search.finish_search.inputs`.
 :::
 
 If the excerpt tagged `a` supplies a fact used in the answer, pass `used: ["a"]`.
@@ -535,24 +874,98 @@ finish_search({search_id: UUID, used: string[]}) -> {search_id: UUID, finished: 
 
 :::{req} finish_search.behavior
 Each text or structural search page delivered to the agent opens a session-local
-`search_id` for accounting, even when there are no matches. Each match has a
-short string `tag` unique within the page. Each new page receives a fresh UUID. The agent may fetch further pages
-while earlier pages are open. Replaying a page preserves its ID, tags, and
-completion state. Failed searches and undelivered pages create no obligation.
+`search_id` for accounting, even when there are no matches. Each new page
+receives a fresh UUID. Page identities and completion follow
+{cite}`requirements.sdk.graph.search.finish_search.behavior.tags`,
+{cite}`requirements.sdk.graph.search.finish_search.behavior.continuation`,
+{cite}`requirements.sdk.graph.search.finish_search.behavior.replay`,
+{cite}`requirements.sdk.graph.search.finish_search.behavior.delivery`,
+{cite}`requirements.sdk.graph.search.finish_search.behavior.submission`, and
+{cite}`requirements.sdk.graph.search.finish_search.behavior.close`.
+:::
 
+:::{req} finish_search.behavior.tags
+Each match has a short string `tag` unique within the page.
+:::
+
+:::{req} finish_search.behavior.continuation
+The agent may fetch further pages while earlier pages are open.
+:::
+
+:::{req} finish_search.behavior.replay
+Replaying a page preserves its ID, tags, and completion state.
+:::
+
+:::{req} finish_search.behavior.delivery
+Failed searches and undelivered pages create no accounting obligation.
+:::
+
+:::{req} finish_search.behavior.submission
 Before the harness accepts a submission, the agent MUST call `finish_search`
-for every open page. `used` lists the tags of excerpts the agent relied on
-directly and may be empty. A valid call closes the page and returns its ID and
-`finished: true`. A later call for the same page can select additional tags.
-The tool accepts exactly `search_id` and `used`. An invalid call, including an unknown ID or tag, returns a correctable tool error and preserves the page's completion state. A submission with open pages returns a tool error listing every outstanding UUID so the agent can close them and resubmit in the same conversation.
+for every open page. A submission with open pages returns a tool error listing
+every outstanding UUID so the agent can close them and resubmit in the same
+conversation.
+:::
+
+:::{req} finish_search.behavior.close
+`used` lists the tags of excerpts the agent relied on directly and may be
+empty. A valid call closes the page and returns its ID and `finished: true`.
+Calls accept the arguments under
+{cite}`requirements.sdk.graph.search.finish_search.behavior.arguments`.
+Further selections and invalid calls follow
+{cite}`requirements.sdk.graph.search.finish_search.behavior.additional` and
+{cite}`requirements.sdk.graph.search.finish_search.behavior.invalid`.
+:::
+
+:::{req} finish_search.behavior.additional
+A later call for the same page can select additional tags.
+:::
+
+:::{req} finish_search.behavior.arguments
+The tool accepts exactly `search_id` and `used`.
+:::
+
+:::{req} finish_search.behavior.invalid
+An invalid call, including an unknown ID or tag, returns a correctable tool
+error and preserves the page's completion state.
 :::
 
 :::{req} finish_search.inputs
 For each selected tag, the harness records the node identity and fingerprint
-from the snapshot that produced the delivered excerpt. If the excerpt also shows source owned by other outline nodes, record those nodes’ read fingerprints as well. Selecting a tag again
-preserves the original dependency. Earlier selections survive later calls.
-An empty `used` list adds no dependency. Unselected excerpts and the match set
-add none either. An invalid call leaves all recorded inputs intact.
+from the snapshot that produced the delivered excerpt. It uses those saved
+observations without fetching more source. Additional nodes and repeated, empty,
+and invalid selections follow
+{cite}`requirements.sdk.graph.search.finish_search.inputs.additional_nodes`,
+{cite}`requirements.sdk.graph.search.finish_search.inputs.repeated`,
+{cite}`requirements.sdk.graph.search.finish_search.inputs.cumulative`,
+{cite}`requirements.sdk.graph.search.finish_search.inputs.empty`,
+{cite}`requirements.sdk.graph.search.finish_search.inputs.unselected`, and
+{cite}`requirements.sdk.graph.search.finish_search.inputs.invalid`.
+:::
+
+:::{req} finish_search.inputs.additional_nodes
+If the excerpt also shows source owned by other outline nodes, the harness
+records those nodes' read fingerprints as well.
+:::
+
+:::{req} finish_search.inputs.repeated
+Selecting a tag again preserves the original dependency.
+:::
+
+:::{req} finish_search.inputs.cumulative
+Earlier selections survive later calls.
+:::
+
+:::{req} finish_search.inputs.empty
+An empty `used` list adds no dependency.
+:::
+
+:::{req} finish_search.inputs.unselected
+Unselected excerpts and the match set add no dependency.
+:::
+
+:::{req} finish_search.inputs.invalid
+An invalid call leaves all recorded inputs intact.
 :::
 
 :::{example} recovery

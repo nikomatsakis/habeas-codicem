@@ -58,18 +58,19 @@ deterministic criteria. Awaiting an agent request requires edge labels that impl
 `DeserializeOwned`, `JsonSchema`, and `PartialEq`, and domain errors that
 implement `Display`. See [agent calls](graph/agent-calls.md).
 
-## HC integration work
+## HC integration
 
 HC uses the configured SDK agent for every review. Its criteria supply the task message, mandatory nodes, typed answer, and rationale checks. The SDK owns the conversation and collects usage. HC registers requirement lookup, named queries, and GitHub issue inspection through `AgentConfig::with_tool`.
 
-External issue nodes need HC policy for unavailable observations and offline
-freshness. That policy must reconcile `requirements.authoring.github_reads`,
+The HC contracts governing external-issue availability and offline freshness
+are `requirements.authoring.github_reads`,
 `requirements.authoring.deterministic_validation`,
 `requirements.cli.fixme_issues`, and the
 `requirements.ci.fixme_closed_issue` example. The SDK compares the snapshots
 that the domain can supply; HC decides when network access is permitted and how
 an unavailable observation affects a command.
 
-New FIXME relevance checks need a new criterion identity or review version.
+Introducing a FIXME relevance check requires a new criterion identity or review
+version.
 Evidence-format conversion preserves an existing judgment and does not perform
 a new assessment.
