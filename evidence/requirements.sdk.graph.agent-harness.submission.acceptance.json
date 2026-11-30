@@ -1,8 +1,8 @@
 {
   "requirement": "The harness checks the submission count in a complete model response before\nchecking submission arguments. An otherwise valid submission while any search\npage is open returns a tool error listing every outstanding `search_id` and\ninstructing the agent to call `finish_search` before resubmitting. The request\nstays open and retains its submission reminder. Once all delivered searches\nare accounted for under {cite}`requirements.sdk.graph.search.finish_search.behavior`,\nexactly one `submit_result` call whose arguments are an object containing only\nthe `result` field supplies that field's value for decoding and vetting under\n{cite}`requirements.sdk.graph.agent-calls.vet_answer`. Acceptance ends the\nconversation. Other tool calls in a response containing a submission are skipped.\nAssistant prose remains conversation text.",
-  "determination": true,
-  "rationale": "I found no test-adequacy gap for `requirements.sdk.graph.agent-harness.submission.acceptance`. I judged this from the supplied test source and did not request implementation source.\n\nObligations and the tests that cover them:\n\n1. **Count is checked before arguments.** `crates/trust-but-verify/src/agent/tests.rs#fn[count_is_checked_before_arguments_and_one_reminder_allows_recovery]` sends one response containing `read_node`, `submit_result {}` and `submit_result {\"other\":true}`. Both submissions have invalid arguments. The run still recovers on the next turn and accepts `{\"result\":true}`. Had arguments been checked first, the invalid arguments would have ended the run with an agent error. The test also asserts that every skipped call gets an error containing \"not run: invoke submit_result exactly once\".\n\n2. **Zero or multiple submissions.** `fn[zero_and_multiple_submissions_share_one_reminder_and_a_second_violation_ends]` covers every combination of zero or multiple submissions across two consecutive turns. It asserts a single shared reminder, an end at the second violation, and no tool execution in the violating responses.\n\n3. **Open search page with an otherwise valid submission.** In `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[configured_agent_uses_domain_source_tools_in_independent_executions]`, two no-match search pages are opened. Pages with no matches still open a `search_id`, and the two IDs differ. The agent then submits a valid `{\"result\":true}`. The test asserts the tool error contains \"Call finish_search for every open search_id\" and contains both outstanding IDs. This covers \"listing every outstanding `search_id`\" and the instruction to call `finish_search`.\n\n4. **Request stays open and retains the reminder.**\n   - In the same configured test, the conversation continues after the rejection. A prose-only turn then gets the \"Reminder: you MUST invoke submit_result exactly once\" text. So the rejection neither ended the request nor consumed the reminder. After the searches are finished, the final `submit_result` is accepted.\n   - `tests/authoring_cli.rs#fn[outstanding_search_preserves_the_prior_missing_submission_reminder]` covers the case where a reminder was already used. A prior empty reply uses the reminder. A search follows, then a submission with an outstanding page plus an extra `read_node`. The tool error mentions `finish_search`. The next empty reply ends the run in failure after exactly 4 requests. A reset reminder would have allowed another turn. The test also asserts `read_node` was never executed.\n\n5. **Exactly one `submit_result` with an object containing only `result`.** `fn[typed_submission_references_resolve_and_invalid_results_are_agent_errors]` asserts the schema has `required: [\"result\"]`, `additionalProperties: false`, and exactly one property. A valid typed value decodes. A wrong type, `{}`, `{\"other\":true}` and an extra field each produce `ValidationError::Agent`. The vet callback is never reached for them. Valid-submission vetting is cited under `requirements.sdk.graph.agent-calls.vet_answer` and was not reassessed here.\n\n6. **Acceptance ends the conversation; other calls are skipped; prose stays text.** `fn[one_submission_accepts_only_its_value_and_skips_other_calls_and_prose]` sends prose saying \"The answer is true.\", a `read_node`, and `submit_result {\"result\":false}`. It asserts the result is `false` (the prose is ignored) and that no read happened. It also asserts no dependencies were recorded and that exactly one provider request was made, so the conversation ended.\n\n7. **Supplied-backend test.** `fn[supplied_openai_backend_runs_independent_calls_against_a_local_transport]` shows end-to-end acceptance against a local transport, with the `result`-only submit schema in the tool definitions.\n\nThe `finish_search` accounting and `vet_answer` behaviors are cited context and were not reassessed. Every obligation in the subject text has a test that exercises it and asserts the outcome.",
-  "references": "0767ae87cde64f15841c7fe3efc52e1f4c256795d77dcba3461a608b4e1e1961",
+  "determination": false,
+  "rationale": "Add a test marked for requirements.sdk.graph.agent-harness.submission.acceptance that submits assistant prose alongside a submission which requires another turn, then asserts that the next request's conversation history retains that prose as assistant text. — The clause “Assistant prose remains conversation text” requires preservation, not merely exclusion from the decoded result. `crates/trust-but-verify/src/agent/tests.rs#fn[one_submission_accepts_only_its_value_and_skips_other_calls_and_prose]` verifies the submitted false value wins over prose claiming true, skipped reads, and immediate termination, but never inspects retained prose. `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_collects_corrections_and_rechecks_every_callback]` inspects history after correction but supplies no prose. `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[configured_agent_uses_domain_source_tools_in_independent_executions]` supplies “Tentative result” but does not assert its preservation. Targeted searches of agent tests and integration tests found no assertion closing this gap. A harness that discards assistant text while retaining tool calls and decoding only result would pass these checks while violating the preservation clause. The other supplied tests adequately exercise count-before-argument checking, envelope validation and value extraction, decoding and correction-based vetting, acceptance termination, skipped companion calls, outstanding-search identifiers and finish_search instructions, eventual acceptance after accounting, and retention of the prior submission reminder. No acknowledgment covers the missing preservation assertion.",
+  "references": "84aa2eb9821ca493f86e47170768821ea3fe1699959c34330718a60e85703159",
   "inputs": [
     {
       "requirements": "requirements.sdk.graph.agent-harness.submission.acceptance",
@@ -33,16 +33,14 @@
       "text": [
         ":::{req} finish_search.behavior",
         "Each text or structural search page delivered to the agent opens a session-local",
-        "`search_id` for accounting, even when there are no matches. Each match has a",
-        "short string `tag` unique within the page. Each new page receives a fresh UUID. The agent may fetch further pages",
-        "while earlier pages are open. Replaying a page preserves its ID, tags, and",
-        "completion state. Failed searches and undelivered pages create no obligation.",
-        "",
-        "Before the harness accepts a submission, the agent MUST call `finish_search`",
-        "for every open page. `used` lists the tags of excerpts the agent relied on",
-        "directly and may be empty. A valid call closes the page and returns its ID and",
-        "`finished: true`. A later call for the same page can select additional tags.",
-        "The tool accepts exactly `search_id` and `used`. An invalid call, including an unknown ID or tag, returns a correctable tool error and preserves the page's completion state. A submission with open pages returns a tool error listing every outstanding UUID so the agent can close them and resubmit in the same conversation.",
+        "`search_id` for accounting, even when there are no matches. Each new page",
+        "receives a fresh UUID. Page identities and completion follow",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.tags`,",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.continuation`,",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.replay`,",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.delivery`,",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.submission`, and",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.close`.",
         ":::"
       ]
     },
@@ -75,12 +73,17 @@
     {
       "file": "crates/trust-but-verify/src/agent/configured.rs",
       "item": "mod[tests]/fn[configured_agent_uses_domain_source_tools_in_independent_executions]",
-      "hash": "1a1a252964872efc8573135d5fb391176e8a78b08c0d975f77b8072c6591f9e8"
+      "hash": "6981acb10e8cd585dd6778e7c630cad4dee324fcc17b90d69b0381224e9a9449"
     },
     {
       "file": "crates/trust-but-verify/src/agent/tests.rs",
       "item": "fn[typed_submission_references_resolve_and_invalid_results_are_agent_errors]",
       "hash": "ddd3b03441ab9cd50df733d7f1ff28bdd5a224fa49a2ea82050a34f03a1d4f2e"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "fn[vetting_collects_corrections_and_rechecks_every_callback]",
+      "hash": "30f88cee1195dae51f3714edd10e56befa327279906ab4532bace0b71bbcf75b"
     },
     {
       "file": "crates/trust-but-verify/src/agent/tests.rs",
@@ -98,19 +101,31 @@
       "hash": "3d12ba46395d5801f20a9f347c205ad9b212bac51af2bd48d552877744b54b6c"
     },
     {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "mod[submission_tests]/fn[submission_envelopes_require_one_result_field]",
+      "hash": "8ee4e2c7190cef6201e52d12fb2fee780bb8a8953f57d14c9778a25363f4c5fc"
+    },
+    {
       "file": "tests/authoring_cli.rs",
       "item": "fn[outstanding_search_preserves_the_prior_missing_submission_reminder]",
       "hash": "ed4d48659377b7a0b68981f35c6969ca26f0766c97ea503c7ed9499bf77cd18c"
     },
     {
       "file": "crates/trust-but-verify/src/agent/tests.rs",
-      "item": "fn[vetting_collects_corrections_and_rechecks_every_callback]",
-      "hash": "30f88cee1195dae51f3714edd10e56befa327279906ab4532bace0b71bbcf75b"
+      "item": "impl[TextOnly/CompletionProvider]/fn[complete]",
+      "hash": "51758bef8aa45d51da87f256c20e321de448d18480dc7d5f1be10f48b41f9819"
     },
     {
       "file": "crates/trust-but-verify/src/agent/tests.rs",
-      "item": "fn[vetting_preserves_domain_errors_and_skips_later_callbacks]",
-      "hash": "1cc1cd808a680c101b6adac1fdae4aafdbc30efc837b75d6736e27bf31ff735a"
+      "item": "fn[generic_conversations_can_use_default_telemetry_through_retry_and_continuation]",
+      "hash": "8ed001e20faf00ba0c965b2988852bcbd7797a27f56395b308b89f1348a3beda"
+    }
+  ],
+  "corrections": [
+    {
+      "kind": "manual",
+      "instruction": "Add a test marked for requirements.sdk.graph.agent-harness.submission.acceptance that submits assistant prose alongside a submission which requires another turn, then asserts that the next request's conversation history retains that prose as assistant text.",
+      "rationale": "The clause “Assistant prose remains conversation text” requires preservation, not merely exclusion from the decoded result. `crates/trust-but-verify/src/agent/tests.rs#fn[one_submission_accepts_only_its_value_and_skips_other_calls_and_prose]` verifies the submitted false value wins over prose claiming true, skipped reads, and immediate termination, but never inspects retained prose. `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_collects_corrections_and_rechecks_every_callback]` inspects history after correction but supplies no prose. `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[configured_agent_uses_domain_source_tools_in_independent_executions]` supplies “Tentative result” but does not assert its preservation. Targeted searches of agent tests and integration tests found no assertion closing this gap. A harness that discards assistant text while retaining tool calls and decoding only result would pass these checks while violating the preservation clause. The other supplied tests adequately exercise count-before-argument checking, envelope validation and value extraction, decoding and correction-based vetting, acceptance termination, skipped companion calls, outstanding-search identifiers and finish_search instructions, eventual acceptance after accounting, and retention of the prior submission reminder. No acknowledgment covers the missing preservation assertion."
     }
   ],
   "format_version": 1,
@@ -123,7 +138,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "0767ae87cde64f15841c7fe3efc52e1f4c256795d77dcba3461a608b4e1e1961"
+          "value": "84aa2eb9821ca493f86e47170768821ea3fe1699959c34330718a60e85703159"
         }
       ]
     },
@@ -135,7 +150,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "33767dc65e6c97ece25a99670e436374f8555b4a45dca9e34270d9b9879fde69"
+          "value": "e567fd08851a995d4461852d87a5d90d1a92bf15aa777ef3d3b3b9f764b33875"
         }
       ]
     },
@@ -157,7 +172,7 @@
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "f77d3c3ecc1364014d36fab00ddceec39b88d2c18e925eccdfc976102b2b41c5"
+          "value": "cd0a12d4622ec991a4278aa6865814bb0253e41b26af7923d0fe3a4b7a5d267f"
         }
       ]
     },
@@ -202,7 +217,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "f9d8fbc31acd81ef8aa636e21fe02910790b3ec81c15b618e8fdb2b93a7a50de"
+          "value": "071207c858b3785eaaf6caea7d9d436ea20408eecc41d182a473a55e1c4f9beb"
         }
       ]
     },
@@ -220,6 +235,23 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "ddd3b03441ab9cd50df733d7f1ff28bdd5a224fa49a2ea82050a34f03a1d4f2e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "fn[vetting_collects_corrections_and_rechecks_every_callback]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ecc9d1dffa3ee4c89b0d255fefce86f1022e0720cc1a6cb2d2dc67d314489cf2"
         }
       ]
     },
@@ -280,6 +312,23 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "mod[submission_tests]/fn[submission_envelopes_require_one_result_field]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8ee4e2c7190cef6201e52d12fb2fee780bb8a8953f57d14c9778a25363f4c5fc"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "tests/authoring_cli.rs"
             },
             "selector": "fn[outstanding_search_preserves_the_prior_missing_submission_reminder]"
@@ -299,12 +348,12 @@
               "scheme": "repo",
               "location": "crates/trust-but-verify/src/agent/tests.rs"
             },
-            "selector": "fn[vetting_collects_corrections_and_rechecks_every_callback]"
+            "selector": "impl[TextOnly/CompletionProvider]/fn[complete]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "ecc9d1dffa3ee4c89b0d255fefce86f1022e0720cc1a6cb2d2dc67d314489cf2"
+          "value": "51758bef8aa45d51da87f256c20e321de448d18480dc7d5f1be10f48b41f9819"
         }
       ]
     },
@@ -316,12 +365,12 @@
               "scheme": "repo",
               "location": "crates/trust-but-verify/src/agent/tests.rs"
             },
-            "selector": "fn[vetting_preserves_domain_errors_and_skips_later_callbacks]"
+            "selector": "fn[generic_conversations_can_use_default_telemetry_through_retry_and_continuation]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "eed232332253f47c8c0b3d1c76436ef5db72ec8347c49068aa9ea3706feeadc7"
+          "value": "8ed001e20faf00ba0c965b2988852bcbd7797a27f56395b308b89f1348a3beda"
         }
       ]
     }

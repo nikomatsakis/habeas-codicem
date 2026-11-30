@@ -76,6 +76,12 @@ fn git(root: &Path, args: &[&str]) {
 // {test}`requirements.sdk.graph.search.search_text.behavior`
 // {test}`requirements.sdk.graph.search.source_scope`
 // {test}`requirements.sdk.public_api`
+// {test}`requirements.sdk.graph.search.TextQuery.new`
+// {test}`requirements.sdk.graph.search.TextQuery.scope`
+// {test}`requirements.sdk.graph.search.TextQuery.context_lines`
+// {test}`requirements.sdk.graph.search.TextQuery.limit`
+// {test}`requirements.sdk.graph.search.source_scope.all`
+// {test}`requirements.sdk.graph.search.source_scope.under`
 #[tokio::test]
 async fn scoped_text_results_keep_line_numbers_context_and_completeness() {
     let root = tempfile::tempdir().unwrap();
@@ -137,6 +143,10 @@ async fn scoped_text_results_keep_line_numbers_context_and_completeness() {
     assert!(sources.list(&scope).await.is_err(), "{scope:?}");
 }
 
+// {test}`requirements.sdk.graph.search.TextQuery.scope`
+// {test}`requirements.sdk.graph.search.source_scope.all`
+// {test}`requirements.sdk.graph.search.source_scope.components`
+// {test}`requirements.sdk.graph.search.source_scope.under`
 // {test}`requirements.sdk.sources.provider`
 // {test}`requirements.sdk.sources.provider_defaults`
 // {test}`requirements.sdk.sources.local_provider`
@@ -151,6 +161,7 @@ async fn scoped_text_results_keep_line_numbers_context_and_completeness() {
 // {test}`requirements.sdk.sources.read_file`
 #[tokio::test]
 // {test}`requirements.authoring.source_tools`
+// {test}`requirements.sdk.graph.search.source_scope.visibility`
 async fn gitignore_is_shared_by_all_operations_with_or_without_a_git_repository() {
     for repository in [false, true] {
         let root = tempfile::tempdir().unwrap();
@@ -332,6 +343,7 @@ async fn empty_sources_errors_and_retained_snapshots_remain_distinct() {
     assert!(sources.search_text(&invalid).await.is_err());
 }
 
+// {test}`requirements.sdk.graph.search.source_scope.visibility`
 // {test}`requirements.sdk.outlines.language_provider.fingerprint_scheme`
 // {test}`requirements.sdk.sources.provider_defaults`
 // {test}`requirements.sdk.sources.provider`
@@ -346,6 +358,9 @@ async fn empty_sources_errors_and_retained_snapshots_remain_distinct() {
 // {test}`requirements.sdk.sources.Sources`
 // {test}`requirements.sdk.public_api`
 // {test}`requirements.sdk.sources.language_id`
+// {test}`requirements.sdk.graph.search.StructuralQuery.new`
+// {test}`requirements.sdk.graph.search.StructuralQuery.scope`
+// {test}`requirements.sdk.graph.search.StructuralQuery.limit`
 #[tokio::test]
 async fn built_in_languages_and_structural_search_use_the_project_scope() {
     let root = tempfile::tempdir().unwrap();
@@ -450,6 +465,7 @@ async fn built_in_languages_and_structural_search_use_the_project_scope() {
     );
 }
 
+// {test}`requirements.sdk.graph.search.source_scope.visibility`
 // {test}`requirements.sdk.sources.local_provider`
 #[cfg(unix)]
 // {test}`requirements.sdk.sources.read_file`
@@ -525,6 +541,10 @@ async fn scoped_inspection_skips_unrelated_directories_and_reports_relevant_igno
     }
 }
 
+// {test}`requirements.sdk.graph.search.StructuralQuery.scope`
+// {test}`requirements.sdk.graph.search.StructuralQuery`
+// {test}`requirements.sdk.graph.search.TextQuery.scope`
+// {test}`requirements.sdk.graph.search.source_scope.visibility`
 // {test}`requirements.sdk.sources.local_provider`
 #[tokio::test]
 async fn nested_ignore_rules_and_exceptions_apply_to_outline_and_structural_search() {

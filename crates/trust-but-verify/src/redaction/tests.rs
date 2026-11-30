@@ -88,6 +88,8 @@ fn configuration_keys_do_not_add_sdk_specific_secret_rules() {
     assert_eq!(redact_text(&text), "api_key = '[REDACTED:GitHub Token]'\n");
 }
 
+// {test}`requirements.sdk.outlines.source_spans.composition`
+// {test}`requirements.sdk.outlines.source_spans.redacted`
 // {test}`requirements.authoring.redaction`
 // {test}`requirements.sdk.sources.redaction`
 #[test]
@@ -154,6 +156,8 @@ fn regions_extend_both_ways_keep_crlf_and_scan_past_a_mebibyte() {
     assert!(redact_text(&large).ends_with("\n[REDACTED:GitHub Token]\n"));
 }
 
+// {test}`requirements.sdk.outlines.source_spans.composition`
+// {test}`requirements.sdk.outlines.source_spans.redacted`
 // {test}`requirements.sdk.outlines.source_spans`
 #[test]
 fn adjacent_redacted_slices_preserve_a_split_crlf() {

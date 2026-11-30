@@ -303,6 +303,8 @@ mod tests {
     use serde_json::json;
 
     // {test}`requirements.sdk.outlines.language_provider.metavariables`
+    // {test}`requirements.sdk.outlines.language_provider.metavariables.patterns`
+    // {test}`requirements.sdk.outlines.language_provider.metavariables.literals`
     #[test]
     fn metavariable_prefixes_preserve_other_dollar_characters() {
         let python = QueryLanguage::new(tree_sitter_python::LANGUAGE, 'µ');
@@ -323,6 +325,8 @@ mod tests {
         ));
     }
 
+    // {test}`requirements.sdk.graph.search.StructuralRule.extensions`
+    // {test}`requirements.sdk.graph.search.StructuralRule.languages`
     // {test}`requirements.sdk.graph.search.StructuralRule`
     // {test}`requirements.authoring.structural_search`
     // {test}`requirements.references.distributed`

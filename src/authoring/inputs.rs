@@ -1191,6 +1191,7 @@ pub(crate) mod tests {
         assert!(error.to_string().contains("outside"), "{error}");
     }
 
+    // {test}`requirements.authoring.source_tools`
     // {test}`requirements.authoring.mandatory_inputs`
     #[test]
     fn mandatory_anchors_respect_git_metadata_and_nested_ignore_exceptions() {

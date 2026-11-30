@@ -15,6 +15,10 @@ use trust_but_verify::sources::StructuralRule;
 
 // {test}`requirements.sdk.outlines.source_spans`
 // {test}`requirements.sdk.sources.redact_text`
+// {test}`requirements.sdk.outlines.source_spans.redacted`
+// {test}`requirements.sdk.outlines.source_spans.composition`
+// {test}`requirements.sdk.outlines.source_spans.invalid`
+// {test}`requirements.sdk.outlines.source_spans.empty`
 #[test]
 fn selected_item_reads_checked_file_spans_with_snapshot_redaction() {
     let token = format!("gh{}_{}", "p", "a1b2".repeat(9));
@@ -179,6 +183,13 @@ fn outline_errors_preserve_diagnostic_and_line() {
 // {test}`requirements.sdk.outlines.HASH_DIGITS`
 // {test}`requirements.sdk.outlines.defaults`
 // {test}`requirements.sdk.outlines.Outline`
+// {test}`requirements.sdk.outlines.defaults.fallback`
+// {test}`requirements.sdk.sources.plain-text.items.selectors`
+// {test}`requirements.sdk.sources.plain-text.items.duplicates`
+// {test}`requirements.sdk.sources.plain-text.fingerprints.root`
+// {test}`requirements.sdk.outlines.selector_syntax.anonymous`
+// {test}`requirements.sdk.outlines.selector_syntax.lines`
+// {test}`requirements.sdk.outlines.selector_syntax.positions`
 #[test]
 fn unknown_extensions_keep_nonblank_lines_and_content_selectors() {
     use trust_but_verify::outline::selector::HASH_DIGITS;
@@ -251,6 +262,8 @@ fn unknown_extensions_keep_nonblank_lines_and_content_selectors() {
     assert_eq!(empty.outline().items[0].span, Span::new(0, 0));
 }
 
+// {test}`requirements.sdk.outlines.node_contents.format`
+// {test}`requirements.sdk.outlines.parser.from_id`
 // {test}`requirements.sdk.outlines.parser`
 // {test}`requirements.sdk.outlines.independent`
 // {test}`requirements.sdk.outlines.items`
@@ -259,6 +272,9 @@ fn unknown_extensions_keep_nonblank_lines_and_content_selectors() {
 // {test}`requirements.sdk.outlines.node_contents`
 // {test}`requirements.sdk.graph.NodeContents`
 // {test}`requirements.sdk.outlines.outline_file`
+// {test}`requirements.sdk.outlines.selection.id`
+// {test}`requirements.sdk.outlines.selection.text`
+// {test}`requirements.sdk.outlines.node_contents.fingerprint`
 #[test]
 fn selected_contents_outlive_handles_and_later_file_edits() {
     let directory = tempfile::tempdir().unwrap();
@@ -293,6 +309,8 @@ fn selected_contents_outlive_handles_and_later_file_edits() {
 
 // {test}`requirements.sdk.outlines.errors`
 // {test}`requirements.sdk.outlines.selection`
+// {test}`requirements.sdk.outlines.errors.file_read`
+// {test}`requirements.sdk.outlines.errors.selection`
 #[test]
 fn missing_file_and_invalid_selections_are_errors() {
     let directory = tempfile::tempdir().unwrap();
@@ -355,6 +373,8 @@ impl OutlineLang for CustomLanguage {
     }
 }
 
+// {test}`requirements.sdk.outlines.node_contents.fingerprint`
+// {test}`requirements.sdk.outlines.node_contents.own_hash`
 // {test}`requirements.sdk.outlines.node_contents`
 // {test}`requirements.sdk.outlines.language_provider`
 // {test}`requirements.sdk.outlines.language`
@@ -364,6 +384,10 @@ impl OutlineLang for CustomLanguage {
 // {test}`requirements.sdk.outlines.snapshot`
 #[test]
 // {test}`requirements.sdk.outlines.OutlineItem`
+// {test}`requirements.sdk.outlines.language_provider.clone`
+// {test}`requirements.sdk.outlines.language_provider.fingerprint_scheme.retention`
+// {test}`requirements.sdk.outlines.language_provider.fingerprint_scheme.structural_hash`
+// {test}`requirements.sdk.outlines.language_provider.fingerprint_scheme.version`
 fn explicit_languages_share_configuration_and_retain_their_scheme() {
     let scheme = Arc::new("custom-v2".to_owned());
     let language = CustomLanguage {
@@ -425,6 +449,7 @@ fn explicit_languages_share_configuration_and_retain_their_scheme() {
 }
 
 // {test}`requirements.sdk.outlines.errors`
+// {test}`requirements.sdk.outlines.language_provider.recovery.extraction_error`
 #[test]
 fn explicit_language_errors_and_invalid_spans_are_not_plain_text_successes() {
     let language = CustomLanguage {
@@ -472,6 +497,10 @@ fn explicit_language_errors_and_invalid_spans_are_not_plain_text_successes() {
 
 // {test}`requirements.sdk.outlines.errors`
 // {test}`requirements.sdk.outlines.selection`
+// {test}`requirements.sdk.outlines.errors.selection`
+// {test}`requirements.sdk.outlines.selector_syntax.ordinals`
+// {test}`requirements.sdk.outlines.selector_syntax.lines`
+// {test}`requirements.sdk.sources.plain-text.items.duplicates`
 #[test]
 fn ambiguous_items_are_errors_except_for_identical_plain_text_lines() {
     #[derive(Clone)]
@@ -560,10 +589,14 @@ fn ambiguous_items_are_errors_except_for_identical_plain_text_lines() {
     );
 }
 
+// {test}`requirements.sdk.sources.rust.language`
 // {test}`requirements.sdk.outlines.defaults`
 // {test}`requirements.sdk.outlines.parser`
 // {test}`requirements.sdk.outlines.independent`
 // {test}`requirements.sdk.outlines.outline_file`
+// {test}`requirements.sdk.outlines.defaults.extensions`
+// {test}`requirements.sdk.outlines.defaults.case_insensitive`
+// {test}`requirements.sdk.outlines.parser.from_id`
 #[test]
 fn file_constructors_infer_the_language_and_return_addressed_contents() {
     let directory = tempfile::tempdir().unwrap();
@@ -599,6 +632,7 @@ fn file_constructors_infer_the_language_and_return_addressed_contents() {
     );
 }
 
+// {test}`requirements.sdk.outlines.language_provider.expando_char`
 // {test}`requirements.sdk.outlines.language_provider.structural_search`
 // {test}`requirements.sdk.outlines.language_provider.metavariables`
 #[test]
@@ -620,6 +654,7 @@ fn every_outline_language_supports_structural_search() {
     }
 }
 
+// {test}`requirements.sdk.outlines.defaults.extensions`
 // {test}`requirements.sdk.outlines.language_provider.fingerprint_scheme`
 // {test}`requirements.sdk.outlines.defaults`
 // {test}`requirements.sdk.outlines.independent`
@@ -652,8 +687,13 @@ fn every_outline_language_supports_structural_search() {
 // {test}`requirements.sdk.sources.markdown.Markdown`
 // {test}`requirements.sdk.outlines.Outline`
 // {test}`requirements.sdk.outlines.defaults`
+// {test}`requirements.sdk.outlines.language_provider.name`
+// {test}`requirements.sdk.outlines.language_provider.extensions`
+// {test}`requirements.sdk.outlines.language_provider.grammar`
+// {test}`requirements.sdk.outlines.language_provider.outline`
 #[test]
 fn bundled_languages_claim_extensions_and_supply_the_same_public_outline() {
+    // {test}`requirements.sdk.graph.search.StructuralRule.external.rule_syntax`
     fn check<L: OutlineLang + Default + Copy>(
         language: L,
         filename: &str,
@@ -829,6 +869,8 @@ fn unicode_spans_use_bytes_and_whitespace_only_lines_create_no_items() {
     }
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.encoding`
+// {test}`requirements.sdk.outlines.selector_syntax.ordinals`
 // {test}`requirements.sdk.outlines.items`
 // {test}`requirements.sdk.outlines.selection`
 // {test}`requirements.sdk.sources.markdown.sections`
@@ -948,6 +990,7 @@ fn css_media_and_supports_preludes_collapse_whitespace() {
     );
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.ordinals`
 // {test}`requirements.sdk.sources.css.items`
 // {test}`requirements.sdk.outlines.selection`
 // {test}`requirements.sdk.sources.css.Css`
@@ -1038,6 +1081,7 @@ fn multiline_setext_sections_keep_original_source_spans_and_skip_code() {
     assert_eq!(&source[item.span], selected.text());
 }
 
+// {test}`requirements.sdk.outlines.language_provider.outline`
 // {test}`requirements.sdk.sources.markdown.sections`
 // {test}`requirements.sdk.outlines.items`
 // {test}`requirements.sdk.outlines.Span`
@@ -1095,6 +1139,7 @@ fn bundled_structural_search_returns_recovered_matches_and_rejects_bad_rules() {
     assert_eq!(compiled.matches("fn intact() {}\nfn {"), [Span::new(0, 14)]);
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.named`
 // {test}`requirements.sdk.outlines.items`
 // {test}`requirements.sdk.outlines.selection`
 // {test}`requirements.sdk.outlines.errors`
@@ -1215,6 +1260,7 @@ fn recovered_outlines_keep_the_diagnostic_and_intact_items() {
     );
 }
 
+// {test}`requirements.sdk.outlines.node_contents.format`
 // {test}`requirements.sdk.graph.structural-fingerprint`
 // {test}`requirements.sdk.graph.NodeContents`
 #[test]
@@ -1252,6 +1298,7 @@ fn structural_fingerprint_example_tracks_the_selected_function() {
     assert_eq!(changed.format(), "fn check_token() { deny(); }");
 }
 
+// {test}`requirements.sdk.outlines.language_provider.outline`
 // {test}`requirements.sdk.sources.typescript.Tsx`
 // {test}`requirements.sdk.sources.rust.fingerprints`
 // {test}`requirements.sdk.sources.python.fingerprints`
@@ -1546,6 +1593,7 @@ fn toml_preserves_written_dotted_literal_and_quoted_header_names() {
     );
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.ordinals`
 // {test}`requirements.sdk.sources.yaml.items`
 #[test]
 fn yaml_selectors_encode_written_keys_and_number_duplicate_siblings() {
@@ -1573,6 +1621,7 @@ fn yaml_selectors_encode_written_keys_and_number_duplicate_siblings() {
     );
 }
 
+// {test}`requirements.sdk.outlines.selection.text`
 // {test}`requirements.sdk.sources.yaml.items`
 // {test}`requirements.sdk.sources.yaml.Yaml`
 // {test}`requirements.sdk.outlines.attachments.item_span`
@@ -1604,6 +1653,8 @@ fn yaml_selection_includes_comments_owned_by_the_entry() {
     );
 }
 
+// {test}`requirements.sdk.outlines.selection.text`
+// {test}`requirements.sdk.outlines.selector_syntax.ordinals`
 // {test}`requirements.sdk.sources.python.items`
 // {test}`requirements.sdk.sources.python.Python`
 // {test}`requirements.sdk.outlines.attachments.item_span`
@@ -1679,6 +1730,8 @@ fn plain_line_fingerprints_use_sha256_words_without_losing_boundaries() {
 // {test}`requirements.sdk.sources.redaction`
 // {test}`requirements.sdk.outlines.node_contents`
 // {test}`requirements.sdk.outlines.selection`
+// {test}`requirements.sdk.outlines.node_contents.format`
+// {test}`requirements.sdk.outlines.selection.text`
 #[test]
 fn formatted_contents_redact_credentials_while_retaining_raw_text_and_spans() {
     let token = format!("gh{}_{}", "p", "16C7e42F292c6912E7710c838347Ae178B4a");
@@ -1749,6 +1802,7 @@ fn python_nested_definitions_use_the_nearest_outline_ancestor() {
     );
 }
 
+// {test}`requirements.sdk.outlines.language_provider.outline`
 // {test}`requirements.sdk.outlines.attachments`
 // {test}`requirements.sdk.outlines.attachments.span`
 // {test}`requirements.sdk.outlines.attachments.order`
@@ -2133,6 +2187,9 @@ fn language_name_spans_retain_original_bytes_when_selectors_are_normalized() {
 
 // {test}`requirements.sdk.graph.validation-context.reading_an_outline_parent`
 // {test}`requirements.sdk.outlines.node_contents`
+// {test}`requirements.sdk.outlines.node_contents.fingerprint`
+// {test}`requirements.sdk.outlines.node_contents.own_hash`
+// {test}`requirements.sdk.outlines.node_contents.format`
 #[test]
 fn parent_reads_cover_own_source_independently_of_children() {
     let parse = |source: &str| {
@@ -2161,6 +2218,9 @@ fn parent_reads_cover_own_source_independently_of_children() {
 
 // {test}`requirements.sdk.outlines.selection`
 // {test}`requirements.sdk.outlines.selector_syntax`
+// {test}`requirements.sdk.outlines.selector_syntax.named`
+// {test}`requirements.sdk.outlines.selector_syntax.multipart`
+// {test}`requirements.sdk.outlines.selector_syntax.encoding`
 #[test]
 fn selecting_multipart_impls_and_literal_slashes_preserves_label_boundaries() {
     let cache = ValidationCache::new();
@@ -2195,6 +2255,7 @@ fn selecting_multipart_impls_and_literal_slashes_preserves_label_boundaries() {
     assert!(markdown.select("section[A/B]").is_err());
 }
 
+// {test}`requirements.sdk.outlines.source_spans`
 // {test}`requirements.references.outlines`
 // {test}`requirements.sdk.outlines.items`
 #[test]
@@ -2385,6 +2446,7 @@ fn typescript_text_pieces_normalize_whitespace_and_ignore_all_comment_forms() {
 }
 
 // {test}`requirements.sdk.outlines.node_contents`
+// {test}`requirements.sdk.outlines.node_contents.format`
 #[test]
 fn parent_format_excludes_a_childs_attached_decorator() {
     let source = "class C:\n    @decorator\n    def m(self):\n        pass\n";
@@ -2515,6 +2577,7 @@ fn bundled_hashes_match_independent_sha256_encoding_fixtures() {
     }
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.ordinals`
 // {test}`requirements.sdk.sources.typescript.items`
 #[test]
 fn typescript_selectors_encode_names_and_distinguish_duplicate_items() {

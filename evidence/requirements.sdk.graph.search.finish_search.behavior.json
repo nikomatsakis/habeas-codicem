@@ -1,7 +1,7 @@
 {
-  "requirement": "Each text or structural search page delivered to the agent opens a session-local\n`search_id` for accounting, even when there are no matches. Each match has a\nshort string `tag` unique within the page. Each new page receives a fresh UUID. The agent may fetch further pages\nwhile earlier pages are open. Replaying a page preserves its ID, tags, and\ncompletion state. Failed searches and undelivered pages create no obligation.\n\nBefore the harness accepts a submission, the agent MUST call `finish_search`\nfor every open page. `used` lists the tags of excerpts the agent relied on\ndirectly and may be empty. A valid call closes the page and returns its ID and\n`finished: true`. A later call for the same page can select additional tags.\nThe tool accepts exactly `search_id` and `used`. An invalid call, including an unknown ID or tag, returns a correctable tool error and preserves the page's completion state. A submission with open pages returns a tool error listing every outstanding UUID so the agent can close them and resubmit in the same conversation.",
+  "requirement": "Each text or structural search page delivered to the agent opens a session-local\n`search_id` for accounting, even when there are no matches. Each new page\nreceives a fresh UUID. Page identities and completion follow\n{cite}`requirements.sdk.graph.search.finish_search.behavior.tags`,\n{cite}`requirements.sdk.graph.search.finish_search.behavior.continuation`,\n{cite}`requirements.sdk.graph.search.finish_search.behavior.replay`,\n{cite}`requirements.sdk.graph.search.finish_search.behavior.delivery`,\n{cite}`requirements.sdk.graph.search.finish_search.behavior.submission`, and\n{cite}`requirements.sdk.graph.search.finish_search.behavior.close`.",
   "determination": true,
-  "rationale": "The two reviewed tests cover the obligations of `requirements.sdk.graph.search.finish_search.behavior`.\n\n**Tests reviewed**\n- `crates/trust-but-verify/src/agent/project_sources.rs#mod[tests]/fn[search_obligations_follow_delivery_and_keep_the_original_snapshot]` (unit level, session tools)\n- `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[configured_agent_uses_domain_source_tools_in_independent_executions]` (end to end through a mock model)\n\n**Page opening and tags**\n- An empty `search_text` page and an empty `search_structure` page each open an obligation. `outstanding_searches()` is asserted after each.\n- Tags are unique within a page: the tag set size equals the match count, and there is more than one match.\n- A page fetched with `get_next_page` has an ID different from the first page (`assert_ne!`).\n- A later page fetched by `get_next_page` can be finished while the earlier page is still open.\n\n**Replay**\n- Replaying `get_next_page` after the page was finished returns text identical to the first delivery, so the ID and tags are preserved.\n- `outstanding_searches()` is empty afterwards, so the replay did not reopen the page.\n\n**Failed and undelivered pages create no obligation**\n- An invalid regex `(` returns an error, and the later outstanding count of 2 excludes it.\n- `finish_search` with the undelivered `next` UUID returns an error.\n- A peer session cannot finish or fetch another session's page.\n\n**Closing and `used`**\n- `finish_search` returns exactly `{search_id, finished:true}` for `used:[]`, a single tag, and a repeat of the same call.\n- Dependencies are asserted for each selection.\n- Additional tags on a later call are covered in the end-to-end test. Alpha is selected first and beta later, and the final dependencies include both.\n\n**Invalid calls**\n- An unknown ID returns an error.\n- `[\"1\",\"unknown\"]` returns an error, and 2 pages are still outstanding afterwards.\n- The malformed argument sets `{}`, a missing `used`, a non-array `used`, a bad UUID and an unexpected extra field all return non-empty errors.\n- In the end-to-end test, `[unused, \"invalid\"]` returns \"unknown search tag\". The unused tag never appears in the final dependencies, which shows the invalid call left the page's state untouched.\n\n**Submission with open pages**\n- With two open empty searches, `submit_result` is rejected. The retry output contains \"Call finish_search for every open search_id\" and both distinct UUIDs.\n- After all pages are finished, the final `submit_result` is accepted.\n\n**Minor weakness, not a gap**\n- No test sends a submission after finishing only one of two pages. That is the `requirements.sdk.graph.search.recovery` example.\n- The submit code reads `outstanding_searches()` and lists exactly its result. The unit test asserts that helper's output after partial finishing: the capped page is closed and only the other page is listed. The partial case is therefore covered by composition.",
+  "rationale": "The tests adequately check `requirements.sdk.graph.search.finish_search.behavior`, including application of its cited page-accounting rules.\n\n- `crates/trust-but-verify/src/agent/project_sources.rs#mod[tests]/fn[search_obligations_follow_delivery_and_keep_the_original_snapshot]` checks accounting for delivered text pages and an empty structural page, session isolation, and distinct IDs for successive pages. It checks that a failed text search creates no residual outstanding obligation and that a continuation token cannot be finished before its page is delivered. Fetching a continuation while the first page remains open succeeds and leaves two outstanding pages.\n- That test asserts string tags are unique within a populated page. It closes empty pages with `used: []`, verifies the exact returned ID and `finished: true`, and verifies removal of closed pages from outstanding accounting. Selected tags produce the expected original-snapshot dependencies. Invalid calls leave accounting unchanged. Replaying a delivered continuation returns identical text (including ID and tags) after closure and leaves no outstanding pages, checking preservation of completion state.\n- `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[configured_agent_uses_domain_source_tools_in_independent_executions]` exercises the submission boundary in two independent executions. Two empty searches receive different IDs; submission is rejected with both outstanding IDs. Closing those searches permits progress to an otherwise valid submission in the same conversation, whose accepted result is asserted. This applies the cited submission and close rules to the subject's empty-page accounting case.\n\nThese tests cover populated and empty deliveries, continuation delivery, replay, failed and undelivered searches, and session-local accounting with outcome assertions rather than execution alone. No testing exemption or implementation-source assumption is needed.",
   "references": "5de9ac95a98d6a5db5a7fe2e9e81bcb496d8dc140560a832fee9364ba0db3abb",
   "inputs": [
     {
@@ -12,28 +12,101 @@
       "text": [
         ":::{req} finish_search.behavior",
         "Each text or structural search page delivered to the agent opens a session-local",
-        "`search_id` for accounting, even when there are no matches. Each match has a",
-        "short string `tag` unique within the page. Each new page receives a fresh UUID. The agent may fetch further pages",
-        "while earlier pages are open. Replaying a page preserves its ID, tags, and",
-        "completion state. Failed searches and undelivered pages create no obligation.",
-        "",
+        "`search_id` for accounting, even when there are no matches. Each new page",
+        "receives a fresh UUID. Page identities and completion follow",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.tags`,",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.continuation`,",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.replay`,",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.delivery`,",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.submission`, and",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.close`.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.sdk.graph.search.finish_search.behavior.tags",
+      "matches": [
+        "requirements.sdk.graph.search.finish_search.behavior.tags"
+      ],
+      "text": [
+        ":::{req} finish_search.behavior.tags",
+        "Each match has a short string `tag` unique within the page.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.sdk.graph.search.finish_search.behavior.continuation",
+      "matches": [
+        "requirements.sdk.graph.search.finish_search.behavior.continuation"
+      ],
+      "text": [
+        ":::{req} finish_search.behavior.continuation",
+        "The agent may fetch further pages while earlier pages are open.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.sdk.graph.search.finish_search.behavior.replay",
+      "matches": [
+        "requirements.sdk.graph.search.finish_search.behavior.replay"
+      ],
+      "text": [
+        ":::{req} finish_search.behavior.replay",
+        "Replaying a page preserves its ID, tags, and completion state.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.sdk.graph.search.finish_search.behavior.delivery",
+      "matches": [
+        "requirements.sdk.graph.search.finish_search.behavior.delivery"
+      ],
+      "text": [
+        ":::{req} finish_search.behavior.delivery",
+        "Failed searches and undelivered pages create no accounting obligation.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.sdk.graph.search.finish_search.behavior.submission",
+      "matches": [
+        "requirements.sdk.graph.search.finish_search.behavior.submission"
+      ],
+      "text": [
+        ":::{req} finish_search.behavior.submission",
         "Before the harness accepts a submission, the agent MUST call `finish_search`",
-        "for every open page. `used` lists the tags of excerpts the agent relied on",
-        "directly and may be empty. A valid call closes the page and returns its ID and",
-        "`finished: true`. A later call for the same page can select additional tags.",
-        "The tool accepts exactly `search_id` and `used`. An invalid call, including an unknown ID or tag, returns a correctable tool error and preserves the page's completion state. A submission with open pages returns a tool error listing every outstanding UUID so the agent can close them and resubmit in the same conversation.",
+        "for every open page. A submission with open pages returns a tool error listing",
+        "every outstanding UUID so the agent can close them and resubmit in the same",
+        "conversation.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.sdk.graph.search.finish_search.behavior.close",
+      "matches": [
+        "requirements.sdk.graph.search.finish_search.behavior.close"
+      ],
+      "text": [
+        ":::{req} finish_search.behavior.close",
+        "`used` lists the tags of excerpts the agent relied on directly and may be",
+        "empty. A valid call closes the page and returns its ID and `finished: true`.",
+        "Calls accept the arguments under",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.arguments`.",
+        "Further selections and invalid calls follow",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.additional` and",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.invalid`.",
         ":::"
       ]
     },
     {
       "file": "crates/trust-but-verify/src/agent/configured.rs",
       "item": "mod[tests]/fn[configured_agent_uses_domain_source_tools_in_independent_executions]",
-      "hash": "1a1a252964872efc8573135d5fb391176e8a78b08c0d975f77b8072c6591f9e8"
+      "hash": "6981acb10e8cd585dd6778e7c630cad4dee324fcc17b90d69b0381224e9a9449"
     },
     {
       "file": "crates/trust-but-verify/src/agent/project_sources.rs",
       "item": "mod[tests]/fn[search_obligations_follow_delivery_and_keep_the_original_snapshot]",
-      "hash": "d50fc16c3dbbf946e0b67d84304739d14998f92261ecab2f9a492b0c4fd9dcbe"
+      "hash": "157134b76aa803a298346a57dcffb64ea0ab9d1a38d1e84d52a89d32ec01c938"
     },
     {
       "requirements": "requirements.sdk.graph.search.recovery",
@@ -51,14 +124,9 @@
       ]
     },
     {
-      "file": "crates/trust-but-verify/src/agent/tools.rs",
-      "item": "impl[SessionTools<'a,%20D>]/fn[outstanding_searches]",
-      "hash": "fc29617c91ff1c26ccab8235eb9dcd93fbc85937e01b1f0fd0ca8eed1365e2cd"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/tools.rs",
-      "item": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[submit]",
-      "hash": "6be2e73d8b2560e2efa6af25790bb67d021a8ea434976896e26e4e88259aaed6"
+      "file": "crates/trust-but-verify/src/agent/project_sources.rs",
+      "item": "mod[tests]/fn[structural_tags_select_only_the_original_enclosing_item]",
+      "hash": "7c5c47da4894c93f557159128efb6f51c7b93ec3f5fc3388db59707c5b79c944"
     }
   ],
   "format_version": 1,
@@ -83,7 +151,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "e713338996edcc0fb160204d18b1ef8d13c7d7cc6efdf83b5e1e4c2fcdb47f5b"
+          "value": "0b7d036f762c84fce4d9ce9759db418e858e84efe7fe0aa0b46dc9587057eee6"
         }
       ]
     },
@@ -94,7 +162,73 @@
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "f77d3c3ecc1364014d36fab00ddceec39b88d2c18e925eccdfc976102b2b41c5"
+          "value": "cd0a12d4622ec991a4278aa6865814bb0253e41b26af7923d0fe3a4b7a5d267f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.search.finish_search.behavior.tags"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "4f425f52b1214182cde8efb4fb9bae6cf8136928ec4e8ab14198dfbbbdba62e2"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.search.finish_search.behavior.continuation"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "78df3807d1631dcf10e7a9a1454471bd166c32526c6d0cdbfa18afc6335b3075"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.search.finish_search.behavior.replay"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "a23fc305379f953b4b9ad71753843035f5a3cceed12386fac320b3fb7aa525f4"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.search.finish_search.behavior.delivery"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "55198624421cc2f60f6061090f58d35332ab53fa086660b9eae3f6bf275275a0"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.search.finish_search.behavior.submission"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "979d4274fd85fb8e6c34ee4bf4b33ec6d3bc41f6eb987cfbc1e516ebea464273"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.search.finish_search.behavior.close"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "7c4269c2a987b659a7d14899d3de9f82fb99026282bdd2393f7245da867141e6"
         }
       ]
     },
@@ -111,7 +245,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "f9d8fbc31acd81ef8aa636e21fe02910790b3ec81c15b618e8fdb2b93a7a50de"
+          "value": "071207c858b3785eaaf6caea7d9d436ea20408eecc41d182a473a55e1c4f9beb"
         }
       ]
     },
@@ -128,7 +262,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "d50fc16c3dbbf946e0b67d84304739d14998f92261ecab2f9a492b0c4fd9dcbe"
+          "value": "157134b76aa803a298346a57dcffb64ea0ab9d1a38d1e84d52a89d32ec01c938"
         }
       ]
     },
@@ -149,31 +283,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/tools.rs"
+              "location": "crates/trust-but-verify/src/agent/project_sources.rs"
             },
-            "selector": "impl[SessionTools<'a,%20D>]/fn[outstanding_searches]"
+            "selector": "mod[tests]/fn[structural_tags_select_only_the_original_enclosing_item]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "fc29617c91ff1c26ccab8235eb9dcd93fbc85937e01b1f0fd0ca8eed1365e2cd"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/tools.rs"
-            },
-            "selector": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[submit]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "6be2e73d8b2560e2efa6af25790bb67d021a8ea434976896e26e4e88259aaed6"
+          "value": "7c5c47da4894c93f557159128efb6f51c7b93ec3f5fc3388db59707c5b79c944"
         }
       ]
     }

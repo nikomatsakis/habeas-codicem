@@ -27,6 +27,7 @@ fn callers_can_construct_complete_and_partial_search_results() {
     assert_eq!(complete.matches[0].excerpt, "example");
 }
 
+// {test}`requirements.sdk.outlines.address_identity`
 // {test}`requirements.sdk.sources.source_addresses`
 // {test}`requirements.references.outline_selectors`
 #[test]
@@ -47,6 +48,13 @@ fn outline_addresses_validate_selectors_without_reading_paths() {
 
 // {test}`requirements.sdk.outlines.language_provider.structural_search`
 // {test}`requirements.sdk.graph.search.StructuralRule`
+// {test}`requirements.sdk.graph.search.StructuralRule.languages`
+// {test}`requirements.sdk.graph.search.StructuralRule.compile`
+// {test}`requirements.sdk.graph.search.StructuralRule.compile.errors`
+// {test}`requirements.sdk.graph.search.StructuralRule.extensions`
+// {test}`requirements.sdk.graph.search.StructuralRule.matches`
+// {test}`requirements.sdk.graph.search.StructuralRule.matches.spans`
+// {test}`requirements.sdk.graph.search.StructuralRule.matches.order`
 #[test]
 fn compile_once_and_search_supplied_source() {
     use trust_but_verify::sources::{SourceError, StructuralRule};
@@ -80,6 +88,7 @@ fn compile_once_and_search_supplied_source() {
 
 // {test}`requirements.sdk.outlines.language_provider.structural_search`
 // {test}`requirements.sdk.graph.search.StructuralRule`
+// {test}`requirements.sdk.graph.search.StructuralRule.matches.unique`
 #[test]
 fn nodes_covering_the_same_source_produce_one_span() {
     use trust_but_verify::outline::Span;

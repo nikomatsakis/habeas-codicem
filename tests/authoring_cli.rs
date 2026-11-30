@@ -1097,6 +1097,7 @@ fn explicit_ignored_reads_return_an_error_and_the_assessment_continues() {
     assert_eq!(usage["provider_usage"]["attempts"], 4, "{tool}: {usage}");
 }
 
+// {test}`requirements.authoring.source_tools`
 // {test}`requirements.authoring.read_denial`
 #[test]
 fn explicit_source_addresses_report_exclusion_reasons_across_agent_tools() {
@@ -2651,6 +2652,7 @@ fn listing_charges_result_bytes_while_only_the_explicit_read_adds_an_input() {
     assert_eq!(counts[2], (counts[0].0 + 1, counts[0].1 + 1));
 }
 
+// {test}`requirements.authoring.source_tools`
 // {test}`requirements.authoring.usage_inputs`
 #[test]
 fn paged_reads_and_searches_charge_only_the_delivered_pages_and_excerpts() {

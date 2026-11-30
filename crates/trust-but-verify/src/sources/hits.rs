@@ -75,6 +75,7 @@ impl<D: Domain> SourceProject<D> {
     }
 
     // {impl}`requirements.sdk.graph.search.StructuralRule`
+    // {impl}`requirements.sdk.sources.plain-text.structural_search.files`
     pub async fn search_structure(
         &self,
         query: &StructuralQuery,
@@ -104,8 +105,8 @@ impl<D: Domain> SourceProject<D> {
                     .analysis
                     .languages
                     .for_path(&path)
-                    .map(|p| p.profile().name)
-                    != Some(lang)
+                    .map_or("plain-text", |p| p.profile().name)
+                    != lang
             {
                 continue;
             }

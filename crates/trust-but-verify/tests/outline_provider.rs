@@ -41,6 +41,23 @@ impl OutlineLang for External<'_> {
         }
         let root = tree.root_node();
         assert_eq!(root.utf8_text(source.as_bytes()).unwrap(), source);
+        // Observe the exact recovered syntax delivered to the external provider.
+        let mut direct = tree_sitter::Parser::new();
+        direct.set_language(&self.grammar.into()).unwrap();
+        let expected = direct.parse(source, None).unwrap();
+        assert_eq!(root.to_sexp(), expected.root_node().to_sexp());
+        fn diagnostics(tree: &tree_sitter::Tree) -> Vec<(bool, usize, usize)> {
+            let mut pending = vec![tree.root_node()];
+            let mut found = Vec::new();
+            while let Some(node) = pending.pop() {
+                if node.is_error() || node.is_missing() {
+                    found.push((node.is_missing(), node.start_byte(), node.end_byte()));
+                }
+                pending.extend(node.children(&mut node.walk()));
+            }
+            found
+        }
+        assert_eq!(diagnostics(tree), diagnostics(&expected));
         let mut items = vec![
             OutlineItem::new(
                 "".into(),
@@ -105,9 +122,16 @@ fn tree(source: &str) -> tree_sitter::Tree {
     parser.parse(source, None).unwrap()
 }
 
+// {test}`requirements.sdk.graph.search.StructuralRule.extensions`
+// {test}`requirements.sdk.outlines.errors`
 // {test}`requirements.sdk.graph.search.StructuralRule.external`
 // {test}`requirements.sdk.outlines.language_provider.parsing`
 // {test}`requirements.sdk.outlines.language_provider.structural_search`
+// {test}`requirements.sdk.graph.search.StructuralRule.external.configuration`
+// {test}`requirements.sdk.graph.search.StructuralRule.external.lifetime`
+// {test}`requirements.sdk.graph.search.StructuralRule.external.extensions`
+// {test}`requirements.sdk.graph.search.StructuralRule.external.registration`
+// {test}`requirements.sdk.outlines.language_provider.parsing.input`
 #[test]
 fn external_grammar_and_borrowed_configuration_outlive_provider_without_registration() {
     let names = StructuralRule::languages();
@@ -132,9 +156,17 @@ fn external_grammar_and_borrowed_configuration_outlive_provider_without_registra
     assert!(StructuralRule::compile("same-name", &core(json!({"regex": "."}))).is_err());
 }
 
+// {test}`requirements.sdk.graph.search.StructuralRule.external.rule_syntax`
+// {test}`requirements.sdk.outlines.language_provider.grammar`
 // {test}`requirements.sdk.outlines.language_provider.structural_search`
 // {test}`requirements.sdk.graph.search.StructuralRule.external`
 // {test}`requirements.sdk.outlines.language_provider.metavariables`
+// {test}`requirements.sdk.graph.search.StructuralRule.external.identity`
+// {test}`requirements.sdk.graph.search.StructuralRule.external.configuration`
+// {test}`requirements.sdk.graph.search.StructuralRule.external.empty_extensions`
+// {test}`requirements.sdk.outlines.language_provider.metavariables.patterns`
+// {test}`requirements.sdk.outlines.language_provider.metavariables.source`
+// {test}`requirements.sdk.outlines.language_provider.metavariables.literals`
 #[test]
 fn same_name_providers_keep_grammars_and_metavariables_independent() {
     let json = external(tree_sitter_json::LANGUAGE);
@@ -180,6 +212,8 @@ fn same_name_providers_keep_grammars_and_metavariables_independent() {
 }
 
 // {test}`requirements.sdk.graph.search.StructuralRule.external`
+// {test}`requirements.sdk.graph.search.StructuralRule.external.rule_syntax`
+// {test}`requirements.sdk.graph.search.StructuralRule.external.invalid_rule`
 #[test]
 fn external_rules_validate_before_any_source_is_searched() {
     let provider = external(tree_sitter_json::LANGUAGE);
@@ -203,8 +237,11 @@ fn external_rules_validate_before_any_source_is_searched() {
 unsafe extern "C" {
     fn tree_sitter_tbv_incompatible() -> *const ();
 }
+// {test}`requirements.sdk.outlines.errors`
 // {test}`requirements.sdk.graph.search.StructuralRule.external`
 // {test}`requirements.sdk.outlines.language_provider.parsing`
+// {test}`requirements.sdk.graph.search.StructuralRule.external.abi`
+// {test}`requirements.sdk.outlines.language_provider.parsing.abi`
 #[test]
 fn incompatible_grammar_abi_is_an_error_for_outlining_and_rule_compilation() {
     // SAFETY: the build script generates this fixture from the bundled grammar,
@@ -221,10 +258,16 @@ fn incompatible_grammar_abi_is_an_error_for_outlining_and_rule_compilation() {
     assert!(OutlineContent::from_source_with(&Cache::new(), &provider, "bad", "".into()).is_err());
 }
 
+// {test}`requirements.sdk.outlines.errors`
+// {test}`requirements.sdk.outlines.language_provider.recovery.diagnostic`
 // {test}`requirements.sdk.outlines.Outline`
 // {test}`requirements.sdk.graph.search.StructuralRule.external`
 // {test}`requirements.sdk.outlines.language_provider.recovery`
 // {test}`requirements.sdk.outlines.language_provider.structural_search`
+// {test}`requirements.sdk.outlines.language_provider.recovery.merge`
+// {test}`requirements.sdk.outlines.language_provider.recovery.extraction_error`
+// {test}`requirements.sdk.outlines.language_provider.parsing.empty`
+// {test}`requirements.sdk.outlines.language_provider.structural_search.recovery`
 #[test]
 fn recovered_trees_reach_providers_and_diagnostics_merge_by_line() {
     let source = "fn intact() {}\n\nfn broken(\n";
@@ -263,6 +306,7 @@ fn recovered_trees_reach_providers_and_diagnostics_merge_by_line() {
 
 // {test}`requirements.sdk.outlines.Outline`
 // {test}`requirements.sdk.outlines.language_provider.recovery`
+// {test}`requirements.sdk.outlines.language_provider.recovery.diagnostic`
 #[test]
 fn missing_nodes_and_multiple_errors_preserve_earliest_byte_diagnostic() {
     for source in [
@@ -297,6 +341,10 @@ fn missing_nodes_and_multiple_errors_preserve_earliest_byte_diagnostic() {
 // {test}`requirements.sdk.sources.plain-text.grammar.words`
 // {test}`requirements.sdk.sources.plain-text.items`
 // {test}`requirements.sdk.sources.plain-text.structural_search`
+// {test}`requirements.sdk.sources.plain-text.grammar.document_span`
+// {test}`requirements.sdk.sources.plain-text.grammar.acceptance`
+// {test}`requirements.sdk.sources.plain-text.grammar.lines.terminators`
+// {test}`requirements.sdk.sources.plain-text.grammar.lines.span`
 #[test]
 fn plain_grammar_preserves_boundaries_and_unicode_words() {
     for source in [
@@ -381,6 +429,8 @@ fn plain_grammar_whitespace_classification_matches_rust() {
 // {test}`requirements.sdk.sources.plain-text.fingerprints`
 // {test}`requirements.sdk.outlines.independent`
 // {test}`requirements.sdk.outlines.node_contents`
+// {test}`requirements.sdk.outlines.node_contents.fingerprint`
+// {test}`requirements.sdk.outlines.node_contents.own_hash`
 #[test]
 fn selected_fingerprints_ignore_unrelated_items() {
     let provider = external(tree_sitter_json::LANGUAGE);
@@ -410,6 +460,9 @@ fn selected_fingerprints_ignore_unrelated_items() {
 // {test}`requirements.sdk.graph.search.StructuralQuery`
 // {test}`requirements.sdk.sources.provider_defaults`
 // {test}`requirements.sdk.sources.plain-text.structural_search`
+// {test}`requirements.sdk.sources.plain-text.structural_search.files`
+// {test}`requirements.sdk.graph.search.StructuralQuery.scope`
+// {test}`requirements.sdk.graph.search.StructuralRule.project_search`
 #[tokio::test]
 async fn plain_project_search_selects_fallback_files_within_scope() {
     let dir = tempfile::tempdir().unwrap();
@@ -445,6 +498,8 @@ async fn plain_project_search_selects_fallback_files_within_scope() {
 }
 
 // {test}`requirements.sdk.outlines.language_provider.parsing`
+// {test}`requirements.sdk.outlines.language_provider.parsing.syntax_only`
+// {test}`requirements.sdk.outlines.language_provider.parsing.input`
 #[test]
 fn providers_receive_unexpanded_syntax_without_elaboration() {
     const SOURCE: &str = "macro_rules! make { () => { fn generated() {} } }\nmake!();";

@@ -1101,6 +1101,8 @@ mod tests {
                         Err(error) => panic!("cannot accept local request: {error}"),
                     }
                 };
+                // Accepted sockets can inherit the listener's nonblocking mode.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(10)))
                     .unwrap();
@@ -1291,6 +1293,8 @@ mod tests {
                         Err(error) => panic!("cannot accept Ollama request: {error}"),
                     }
                 };
+                // Accepted sockets can inherit the listener's nonblocking mode.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(10)))
                     .unwrap();
@@ -1406,6 +1410,14 @@ mod tests {
         }
     }
 
+    // {test}`requirements.sdk.graph.search.finish_search.inputs.invalid`
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.invalid`
+    // {test}`requirements.sdk.graph.search.first_search.instructions`
+    // {test}`requirements.sdk.graph.search.agent_search_accounting`
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.additional`
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.close`
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.submission`
+    // {test}`requirements.sdk.graph.search.finish_search.inputs.cumulative`
     // {test}`requirements.sdk.graph.search.finish_search.behavior`
     // {test}`requirements.sdk.graph.search.finish_search.inputs`
     // {test}`requirements.sdk.graph.agent-harness.submission.acceptance`
@@ -1492,6 +1504,8 @@ mod tests {
                         Err(error) => panic!("cannot accept attached-tools request: {error}"),
                     }
                 };
+                // Accepted sockets can inherit the listener's nonblocking mode.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(10)))
                     .unwrap();

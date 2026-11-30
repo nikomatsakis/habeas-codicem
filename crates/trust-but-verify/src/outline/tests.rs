@@ -902,6 +902,7 @@ fn toml_and_yaml_profiles_name_keys() {
     );
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.anonymous`
 // {test}`requirements.references.outline_selectors`
 // {test}`requirements.sdk.outlines.selector_syntax`
 #[test]
@@ -1179,6 +1180,7 @@ fn a_comment_after_another_comment_on_its_line_forms_its_own_run() {
     assert_eq!(comment_owner(&outline, source, "second"), "");
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.positions`
 // {test}`requirements.references.selector_duplicate_names`
 // {test}`requirements.references.outlines`
 // {test}`requirements.sdk.outlines.selector_syntax`
@@ -1449,6 +1451,7 @@ fn inner_and_outer_doc_comments_hash_in_separate_groups() {
     );
 }
 
+// {test}`requirements.sdk.graph.search.StructuralRule.extensions`
 // {test}`requirements.sdk.outlines.language_provider`
 #[test]
 fn custom_provider_handles_generated_content_and_structural_search() {

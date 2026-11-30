@@ -215,9 +215,13 @@ pub enum AttachmentKind {
 /// parsing rules or copy configuration in proportion to its size.
 // {impl}`requirements.sdk.outlines.language_provider`
 pub trait OutlineLang: Clone + Send + Sync {
+    // {impl}`requirements.sdk.outlines.language_provider.name`
     fn name(&self) -> &str;
+    // {impl}`requirements.sdk.outlines.language_provider.extensions`
     fn extensions(&self) -> &[&str];
+    // {impl}`requirements.sdk.outlines.language_provider.grammar`
     fn grammar(&self) -> tree_sitter_language::LanguageFn;
+    // {impl}`requirements.sdk.outlines.language_provider.outline`
     fn outline(&self, source: &str, tree: &tree_sitter::Tree) -> Result<Outline, OutlineError>;
 
     /// The structural-hash rules and version used by this language.
@@ -226,6 +230,7 @@ pub trait OutlineLang: Clone + Send + Sync {
 
     /// Character used to parse dollar-prefixed ast-grep metavariables.
     // {impl}`requirements.sdk.outlines.language_provider.metavariables`
+    // {impl}`requirements.sdk.outlines.language_provider.expando_char`
     fn expando_char(&self) -> char {
         '$'
     }
@@ -891,7 +896,10 @@ mod tests {
 mod parsing_tests {
     use super::*;
 
+    // {test}`requirements.sdk.outlines.errors`
+    // {test}`requirements.sdk.outlines.language_provider.parsing.empty`
     // {test}`requirements.sdk.outlines.language_provider.parsing`
+    // {test}`requirements.sdk.outlines.language_provider.parsing.failure`
     #[test]
     fn parser_failure_propagates_without_extraction_or_fallback() {
         #[derive(Clone)]

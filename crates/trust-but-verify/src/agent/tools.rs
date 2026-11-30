@@ -446,6 +446,7 @@ pub(super) fn submitted_value(arguments: &Value) -> io::Result<Value> {
 mod submission_tests {
     use super::*;
 
+    // {test}`requirements.sdk.graph.agent-harness.submission.acceptance`
     // {test}`requirements.sdk.graph.agent-harness.submission.invalid`
     #[test]
     fn submission_envelopes_require_one_result_field() {

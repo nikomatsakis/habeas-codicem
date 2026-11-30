@@ -1,8 +1,8 @@
 {
   "requirement": "`OutlineData` identifies a file and an item within it. Its path and selector\nalone determine its identity; equivalent addresses compare equally when\nreconstructed in another process. Constructing an address performs no file read. `root(path)` selects the whole\nfile. Both `new(path, selector)` and the `selector` builder validate the selector\nand return an error for invalid syntax.\nSelectors follow {cite}`requirements.sdk.outlines.selector_syntax`.\n\n```rust,ignore\n#[non_exhaustive]\npub struct OutlineData {\n    pub path: PathBuf,\n    pub selector: String,\n}\n\nimpl OutlineData {\n    pub fn root(path: impl Into<PathBuf>) -> Self;\n    pub fn selector(self, selector: String) -> Result<Self, OutlineError>;\n    pub fn new(\n        path: impl Into<PathBuf>,\n        selector: String,\n    ) -> Result<Self, OutlineError>;\n}\n```\n\nTrait implementations\n\n```rust,ignore\nimpl Clone for OutlineData;\nimpl Debug for OutlineData;\nimpl<'de> Deserialize<'de> for OutlineData;\nimpl PartialEq for OutlineData;\nimpl Serialize for OutlineData;\nimpl Eq for OutlineData;\nimpl Hash for OutlineData;\n```",
   "determination": true,
-  "rationale": "The subject is adequately tested by `crates/trust-but-verify/tests/outline_content.rs#fn[addresses_reconstruct_without_reading_the_file]`. I did not read any implementation source.\n\nObligations and the scenarios that cover them:\n- **No file read on construction.** Every address uses `not-present.rs`, which does not exist. `new`, `root` and `selector` all succeed on it.\n- **`root(path)` selects the whole file.** The test asserts `root.selector.is_empty()`.\n- **`new` and the `selector` builder agree.** For each valid selector, `new(path, valid)` equals `root.selector(valid)`. The selectors are the empty one, `fn[one%20two]#2`, `use@0123456789ab`, `impl[Thing/Trait]/fn[run]` and `fn[Thing%2FTrait]`.\n- **Both reject invalid syntax.** Each invalid selector is rejected by both `new` and `selector(...)`. The invalid cases map to `selector_syntax` clauses:\n  - Segment shape: `fn` and `12`. The latter also covers \"line numbers must not form part of a selector\".\n  - `#N` suffix: `#0` and a bare `#`.\n  - Unencoded special characters: whitespace, `@`, `#`, nested `[`, and a stray `]`.\n  - Anonymous hash length: `use@123`.\n  - Empty segments: `mod[m]//fn[f]`.\n  - Bad percent-escapes: `fn[%xx]`.\n- **Selector syntax in the subject's case.** The valid cases show the percent-encoding, `#N`, `kind@hash` (12 hex digits) and multipart `impl[Thing/Trait]` rules. `%2F` inside a name part is accepted, and a bare `/` separates segments and name parts.\n- **Identity from path and selector alone.** The test does the following:\n  - It asserts that equal paths and selectors compare equal.\n  - It asserts that changing the path gives `assert_ne`.\n  - It asserts that changing the selector gives `assert_ne`.\n  - It asserts that the public `path` and `selector` fields hold the given values.\n- **Hash and Eq.** A `HashSet` insert of a reconstructed equal address returns false, and the set length stays 2.\n- **Serialize and Deserialize.** A JSON round trip yields an equal value. This is the available check of equivalence when reconstructed in another process.\n- **Clone and PartialEq.** `clone()` is used throughout.\n\nThe Debug trait implementation is a plain derive with no conditional behaviour, so it needs no test of its own. `public_exports_match_the_appendix` in `public_api.rs` separately checks the exported paths and item kinds. The subject does not require `Deserialize` to validate selectors. I found no unaddressed obligation, and the selector-syntax clauses the subject cites are applied by the test.",
-  "references": "93f5894e9b3d438580ab7942474b9428f5015d78bae7b08c28841ce06708a653",
+  "rationale": "The tests adequately check `requirements.sdk.outlines.address_identity`. In `crates/trust-but-verify/tests/outline_content.rs#fn[addresses_reconstruct_without_reading_the_file]`, construction using a nonexistent path succeeds, `root` has the empty (whole-file) selector, and rebuilding via the selector builder compares equal. HashSet insertion checks matching equality/hash behavior for reconstructed addresses; changing either the path or selector makes addresses unequal. Serialization followed by deserialization checks reconstruction from portable data rather than retained object identity. Together these cover address identity, including the reconstruction property, without requiring a separate process merely to repeat the same reconstruction.\n\nThe same test checks both constructors against valid empty, named, ordinal, anonymous, multipart, and encoded selectors, and asserts errors from both APIs for malformed syntax. `crates/trust-but-verify/tests/search.rs#fn[outline_addresses_validate_selectors_without_reading_paths]` additionally asserts exact preservation of an opaque path and valid selectors, and rejection of malformed brackets, encoding, and a leading separator. These exercise application of `requirements.sdk.outlines.selector_syntax` to addresses, rather than reassessing the selector subsystem.\n\nI inspected `crates/trust-but-verify/src/outline/contents.rs#struct[OutlineData]` and `crates/trust-but-verify/src/outline/contents.rs#impl[OutlineData]/fn[new]` specifically to clarify whether reconstruction depends on extra process-local identity state or path transformation. The declared data consists only of the two serialized fields, with derived equality and hashing, and construction passes the path through after selector validation. The tests directly assert preservation rather than relying on a pass-through exemption. No additional untested obligation or acknowledgment requiring correction was found.",
+  "references": "cbc7adafc8622d318dce571ab7341768c0b7179e4d2595ccaac0c215d69943f8",
   "inputs": [
     {
       "requirements": "requirements.sdk.outlines.address_identity",
@@ -58,18 +58,13 @@
       "text": [
         ":::{req} selector_syntax",
         "An outline selector MUST be a `/`-separated path of segments from the file's",
-        "root node to an outline node; the empty selector MUST select the root node. A",
-        "named node's segment MUST be `kind[name]`. An anonymous node's segment MUST be",
-        "`kind@hash`, where `hash` is the first twelve hexadecimal digits of its identity",
-        "hash under {cite}`requirements.references.structural_hash`. Siblings whose",
-        "segments would otherwise be identical MUST be disambiguated by `#N`, their",
-        "one-based position among those siblings in source order, except `line` nodes:",
-        "identical lines are interchangeable, so a `line` selector MUST resolve when any",
-        "line with that content exists in the file. In names, `%`, `[`, `]`, `/`, `#`,",
-        "`@`, and whitespace MUST be percent-encoded as UTF-8 bytes, so selectors are",
-        "reversible. In a multipart label such as `impl[Thing/Trait]`, `/` separates",
-        "name parts. A slash within one part is encoded as `%2F`. Line numbers MUST NOT",
-        "form part of a selector.",
+        "root node to an outline node; the empty selector MUST select the root node.",
+        "Segments follow {cite}`requirements.sdk.outlines.selector_syntax.named`,",
+        "{cite}`requirements.sdk.outlines.selector_syntax.anonymous`, and",
+        "{cite}`requirements.sdk.outlines.selector_syntax.ordinals`. Names follow",
+        "{cite}`requirements.sdk.outlines.selector_syntax.encoding` and",
+        "{cite}`requirements.sdk.outlines.selector_syntax.multipart`. Position independence",
+        "follows {cite}`requirements.sdk.outlines.selector_syntax.positions`.",
         ":::"
       ]
     },
@@ -79,9 +74,24 @@
       "hash": "3027c579f8936ce4fae585f5b69f11c4db638919d6d1cde82d0241f09776bd98"
     },
     {
+      "file": "crates/trust-but-verify/tests/search.rs",
+      "item": "fn[outline_addresses_validate_selectors_without_reading_paths]",
+      "hash": "0b4d58445a2039d7f4e81dd1bdab354b5eece0fa6aa11217dae7f86388e93c85"
+    },
+    {
       "file": "crates/trust-but-verify/tests/public_api.rs",
       "item": "fn[public_exports_match_the_appendix]",
       "hash": "7576dea08ee618ebb4ab58c7f1b057c556811667c761079237866edf2fa38145"
+    },
+    {
+      "file": "crates/trust-but-verify/src/outline/contents.rs",
+      "item": "impl[OutlineData]/fn[new]",
+      "hash": "cf04a56092fe81cc94a3f900c1f5d5a1290264c596c34b6aef94e0efc6bde9ef"
+    },
+    {
+      "file": "crates/trust-but-verify/src/outline/contents.rs",
+      "item": "struct[OutlineData]",
+      "hash": "7cce184f25a4611ec1721d50cc16029ef92506cc3642246a25c2c7988b5b6b4b"
     }
   ],
   "format_version": 1,
@@ -94,7 +104,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "93f5894e9b3d438580ab7942474b9428f5015d78bae7b08c28841ce06708a653"
+          "value": "cbc7adafc8622d318dce571ab7341768c0b7179e4d2595ccaac0c215d69943f8"
         }
       ]
     },
@@ -106,7 +116,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "ab909e5fe3331c0226ff78f275ae9d31a0ca3ba27d5d81f0be2932fa14a8d93d"
+          "value": "c062257ee70f85d6ce8f1454a91aedbe66584eb2a9ba3fab247ffac5b0d48c7c"
         }
       ]
     },
@@ -128,7 +138,7 @@
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "d4f491f21a4d8156e1bebdc0bea781fbcc9e94634745d15ac6567b710da16d3e"
+          "value": "61225554f53492b311d1fa8dbdada5cefbd5e61a9b0c89a2467a0556f1591815"
         }
       ]
     },
@@ -155,6 +165,23 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/search.rs"
+            },
+            "selector": "fn[outline_addresses_validate_selectors_without_reading_paths]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "0b4d58445a2039d7f4e81dd1bdab354b5eece0fa6aa11217dae7f86388e93c85"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "crates/trust-but-verify/tests/public_api.rs"
             },
             "selector": "fn[public_exports_match_the_appendix]"
@@ -163,6 +190,52 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "7576dea08ee618ebb4ab58c7f1b057c556811667c761079237866edf2fa38145"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.sdk.outlines.address_identity"
+        },
+        "Implements",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "b57c4c1c980d9b48d75ab050e211bb572ab7650e6dd30e47be8b736d37730dd1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/outline/contents.rs"
+            },
+            "selector": "impl[OutlineData]/fn[new]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cf04a56092fe81cc94a3f900c1f5d5a1290264c596c34b6aef94e0efc6bde9ef"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/outline/contents.rs"
+            },
+            "selector": "struct[OutlineData]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7cce184f25a4611ec1721d50cc16029ef92506cc3642246a25c2c7988b5b6b4b"
         }
       ]
     }

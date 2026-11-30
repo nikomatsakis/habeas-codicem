@@ -159,15 +159,17 @@ fn normalize(part: &str) -> String {
     while let Some(node) = pending.pop() {
         if node.kind() == "function_item" {
             if let Some(body) = node.child_by_field_name("body") {
-                bodies.push(body.byte_range());
+                bodies.push((body.byte_range(), "{ ... }"));
             }
+        } else if matches!(node.kind(), "line_comment" | "block_comment") {
+            bodies.push((node.byte_range(), ""));
         } else {
             pending.extend(node.named_children(&mut node.walk()));
         }
     }
-    bodies.sort_by_key(|range| range.start);
-    for body in bodies.into_iter().rev() {
-        part.replace_range(body, "{ ... }");
+    bodies.sort_by_key(|(range, _)| range.start);
+    for (body, replacement) in bodies.into_iter().rev() {
+        part.replace_range(body, replacement);
     }
     let part = COMMA.replace_all(&part, "$1");
     TOKEN
@@ -177,36 +179,51 @@ fn normalize(part: &str) -> String {
         .join(" ")
 }
 
-/// Compare Rustdoc's item declaration and each inherent member against its
-/// owning requirement. Keying members by their impl bounds permits regrouping
-/// or reordering methods without changing the requirement.
+/// Compare declarations and members independently so requirements may introduce
+/// trait or inherent members in separate partial declarations. Container bounds
+/// remain part of each member's identity.
 fn signature_parts(text: &str) -> BTreeSet<(String, String)> {
-    let member =
-        Regex::new(r"(?m)^\s*pub (?:async |unsafe |const |extern )*(?:fn |const |type )").unwrap();
-    let mut blocks = text.split("\nimpl");
-    let mut signatures = BTreeSet::from([(String::new(), normalize(blocks.next().unwrap()))]);
-    for block in blocks {
-        let (bounds, body) = block.split_once('{').expect("inherent impl body");
-        let body = body
-            .trim_end()
-            .strip_suffix('}')
-            .expect("impl closing brace");
-        let starts: Vec<_> = member
-            .find_iter(body)
-            .map(|m| m.start())
-            .chain([body.len()])
-            .collect();
-        assert!(
-            starts.len() > 1,
-            "empty or unrecognized inherent impl: {block}"
-        );
-        for span in starts.windows(2) {
-            signatures.insert((
-                normalize(bounds.trim_end().trim_end_matches(',')),
-                normalize(&body[span[0]..span[1]]),
-            ));
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_rust::LANGUAGE.into())
+        .unwrap();
+    let tree = parser.parse(text, None).unwrap();
+    let mut signatures = BTreeSet::new();
+    let mut attributes = String::new();
+    for item in tree.root_node().named_children(&mut tree.walk()) {
+        match item.kind() {
+            "line_comment" | "block_comment" => continue,
+            "attribute_item" => {
+                attributes.push_str(&text[item.byte_range()]);
+                continue;
+            }
+            "impl_item" | "trait_item" => {
+                let body = item.child_by_field_name("body").expect("declaration body");
+                let header = format!(
+                    "{}{}",
+                    attributes,
+                    &text[item.start_byte()..body.start_byte()]
+                );
+                let header = normalize(header.trim_end().trim_end_matches(','));
+                if item.kind() == "trait_item" {
+                    signatures.insert((String::new(), format!("{header} {{ }}")));
+                }
+                for member in body.named_children(&mut tree.walk()) {
+                    if !matches!(member.kind(), "line_comment" | "block_comment") {
+                        signatures.insert((header.clone(), normalize(&text[member.byte_range()])));
+                    }
+                }
+            }
+            _ => {
+                signatures.insert((
+                    String::new(),
+                    normalize(&format!("{}{}", attributes, &text[item.byte_range()])),
+                ));
+            }
         }
+        attributes.clear();
     }
+    assert!(attributes.is_empty(), "attribute without a declaration");
     signatures
 }
 
@@ -244,6 +261,31 @@ fn member_order_is_free_but_field_and_method_types_are_committed() {
         normalize("fn outline(tree: &tree_sitter::Tree);"),
         normalize("fn outline(tree: &other::Tree);")
     );
+}
+
+// {test}`requirements.sdk.public-api.exports`
+#[test]
+fn partial_trait_declarations_preserve_members_bounds_and_defaults() {
+    let whole = "pub trait Language: Clone + Send { fn grammar(&self) -> Grammar; fn expando(&self) -> char { '$' } }";
+    let split = "pub trait Language: Clone + Send { // ...\n }\npub trait Language: Clone + Send { // ...\n fn expando(&self) -> char { '$' } // ...\n }\npub trait Language: Clone + Send { fn grammar(&self) -> Grammar; }";
+    assert_eq!(signature_parts(whole), signature_parts(split));
+    for (before, after) in [
+        ("Clone + Send", "Clone"),
+        ("-> Grammar", "-> Other"),
+        ("fn grammar(&self) -> Grammar;", ""),
+        (
+            "fn expando(&self) -> char { '$' }",
+            "fn expando(&self) -> char;",
+        ),
+    ] {
+        assert_ne!(
+            signature_parts(whole),
+            signature_parts(&split.replace(before, after))
+        );
+    }
+    let mixed_bounds =
+        format!("{split}\npub trait Language: Clone {{ fn grammar(&self) -> Grammar; }}");
+    assert_ne!(signature_parts(whole), signature_parts(&mixed_bounds));
 }
 
 struct RustdocSignatures {
@@ -442,7 +484,9 @@ fn check_declaration(
         );
         if link.members.contains(&format!("{method}()")) {
             assert!(
-                signature.starts_with("impl") && signature.contains(&format!("pub fn {method}"))
+                (signature.starts_with("impl") && signature.contains(&format!("pub fn {method}")))
+                    || (signature.starts_with("pub trait")
+                        && signature.contains(&format!("fn {method}")))
             );
         } else {
             let prefix = format!("type {method}:");
@@ -606,6 +650,8 @@ fn documented_exports(
 
 // {test}`requirements.sdk.public-api.exports`
 // {test}`requirements.sdk.public_api`
+// {test}`requirements.sdk.public-api.exports.features`
+// {test}`requirements.sdk.public-api.exports.habeas_usage`
 #[test]
 fn public_exports_match_the_appendix() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))

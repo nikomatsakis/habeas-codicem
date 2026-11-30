@@ -962,6 +962,7 @@ async fn typed_submission_references_resolve_and_invalid_results_are_agent_error
     }
 }
 
+// {test}`requirements.sdk.graph.agent-harness.submission.acceptance`
 // {test}`requirements.sdk.graph.agent-calls.vet_answer`
 // {test}`requirements.sdk.graph.agent-calls.vet_answer.ok`
 // {test}`requirements.sdk.graph.agent-calls.vet_answer.corrections`
@@ -1084,6 +1085,7 @@ async fn read_node_accepts_a_domain_id_first_supplied_by_the_agent() {
         [Dependency::Node(observed, _)] if *observed == graph.cache().intern_node(Node(2))));
 }
 
+// {test}`requirements.authoring.source_tools`
 // {test}`requirements.sdk.graph.validation-context.tracked_inspection`
 // {test}`requirements.sdk.graph.agent-calls.author_procedure`
 // {test}`requirements.sdk.graph.evidence.node_inputs`
@@ -2804,6 +2806,7 @@ async fn a_complete_node_read_has_text_and_no_continuation() {
     assert_eq!(ctx.dependencies().len(), 1);
 }
 
+// {test}`requirements.authoring.source_tools`
 // {test}`requirements.sdk.graph.validation-context.pages.behavior`
 // {test}`requirements.sdk.graph.validation-context.pages.inputs`
 // {test}`requirements.sdk.graph.validation-context.read_node.inputs`
