@@ -61,7 +61,7 @@ The TypeScript and TSX outlines expose the following items beneath their file ro
 
 | Construct | Kind | Name |
 | --- | --- | --- |
-| Functions, generators, and function signatures | `function` | Declared name |
+| Non-arrow functions, generators, and function signatures | `function` | Declared name |
 | Classes and abstract classes | `class` | Declared name |
 | Methods and method signatures | `method` | Declared name |
 | Interfaces | `interface` | Declared name |
@@ -74,6 +74,14 @@ their nearest enclosing outline item.
 
 Item selectors, percent encoding, anonymous identities, and duplicate-name
 suffixes follow {cite}`requirements.references.outline_selectors`.
+:::
+
+:::{req} items.arrows
+Arrow functions are transparent under
+{cite}`requirements.references.outlines`; they introduce no outline item.
+Their source follows the enclosing-item fingerprint rules under
+{cite}`requirements.sdk.outlines.node_contents.fingerprint` and
+{cite}`requirements.sdk.sources.typescript.fingerprints`.
 :::
 
 This source contains `function[checkToken]`:
