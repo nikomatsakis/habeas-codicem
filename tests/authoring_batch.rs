@@ -1315,12 +1315,17 @@ fn assert_interruption_stops_the_batch(overlap: bool, concurrency: usize) {
             .count(),
         1
     );
-    let finished = fs::read_dir(fixture.project.join("evidence"))
+    let written: Vec<_> = fs::read_dir(fixture.project.join("evidence"))
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap();
-    let record: Value = serde_json::from_slice(&fs::read(finished.path()).unwrap()).unwrap();
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_type().unwrap().is_file())
+        .collect();
+    assert_eq!(
+        written.len(),
+        1,
+        "only the finished assessment wrote evidence"
+    );
+    let record: Value = serde_json::from_slice(&fs::read(written[0].path()).unwrap()).unwrap();
     assert_eq!(record["corrections"][0]["kind"], "add_reference");
     // The assessment running at the interruption is cancelled without writing.
     assert!(
@@ -1348,11 +1353,6 @@ fn assert_interruption_stops_the_batch(overlap: bool, concurrency: usize) {
         assert!(screen.contains(&expected), "missing {expected}: {screen}");
     }
     assert!(!screen.contains("100%"), "{screen}");
-    let written = fs::read_dir(fixture.project.join("evidence"))
-        .unwrap()
-        .filter(|entry| entry.as_ref().unwrap().file_type().unwrap().is_file())
-        .count();
-    assert_eq!(written, 1, "only the finished assessment wrote evidence");
 }
 
 // {test}`requirements.authoring.batch`
