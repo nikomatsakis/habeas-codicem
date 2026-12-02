@@ -34,6 +34,7 @@ pub struct RigProvider {
 }
 
 impl RigProvider {
+    // {impl}`requirements.authoring.provider_backoff`
     // {impl}`requirements.authoring.provider`
     // {impl}`requirements.authoring.rig_configuration_mapping`
     // {impl}`requirements.sdk.graph.agent-harness.tool_agent`

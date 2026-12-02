@@ -253,6 +253,7 @@ mod tests {
         assert!(!user.contains("old task"));
     }
 
+    // {test}`requirements.sdk.graph.validation-context.ValidationContext`
     // {test}`requirements.sdk.graph.validation-context.shared_context`
     #[tokio::test]
     // {test}`requirements.sdk.graph.validation-context.ValidationContext.ask`
@@ -716,6 +717,48 @@ mod tests {
     }
 
     // {test}`requirements.sdk.validation-cache.set_agent`
+    // {test}`requirements.sdk.graph.search.source_identity.unconfigured`
+    #[tokio::test]
+    async fn unconfigured_sources_leave_graph_reads_available_without_source_lookups() {
+        let mut domain = TestDomain::default();
+        let node = domain.cache().intern_node(TestNode { id: 9 });
+        let (backend, server) = local_backend(vec![
+            ("read_node", serde_json::json!({"node": node})),
+            ("submit_result", serde_json::json!({"result": true})),
+        ]);
+        domain.2.set_agent(backend);
+        let record = validation::Validator::new(&domain)
+            .verify(Question(true, node))
+            .await
+            .unwrap();
+        assert!(*record.output());
+        assert!(domain.1.lock().unwrap().is_empty());
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        let names: Vec<_> = requests[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"read_node"));
+        for name in [
+            "list_sources",
+            "outline_source",
+            "search_text",
+            "search_structure",
+            "finish_search",
+        ] {
+            assert!(!names.contains(&name));
+        }
+        assert!(
+            requests[1]["input"]
+                .to_string()
+                .contains("a source snapshot")
+        );
+    }
+
+    // {test}`requirements.sdk.validation-cache.set_agent`
     #[tokio::test]
     async fn installing_an_agent_after_discovery_preserves_the_cache() {
         let mut domain = TestDomain::default();
@@ -1099,6 +1142,8 @@ mod tests {
                         Err(error) => panic!("cannot accept local request: {error}"),
                     }
                 };
+                // Accepted sockets can inherit the listener's nonblocking mode.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(10)))
                     .unwrap();
@@ -1289,6 +1334,8 @@ mod tests {
                         Err(error) => panic!("cannot accept Ollama request: {error}"),
                     }
                 };
+                // Accepted sockets can inherit the listener's nonblocking mode.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(10)))
                     .unwrap();
@@ -1404,6 +1451,11 @@ mod tests {
         }
     }
 
+    // {test}`requirements.sdk.graph.search.finish_search.inputs.empty`
+    // {test}`requirements.sdk.graph.search.finish_search.inputs.cumulative`
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.submission`
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.invalid`
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.additional`
     // {test}`requirements.sdk.graph.validation-context.read_source.inputs`
     // {test}`requirements.sdk.graph.search.finish_search.behavior`
     // {test}`requirements.sdk.graph.search.finish_search.inputs`
@@ -1426,6 +1478,7 @@ mod tests {
     // {test}`requirements.sdk.graph.validation-context.shared_context`
     // {test}`requirements.sdk.graph.running-criteria.UsageStats`
     // {test}`requirements.sdk.graph.agent-harness.submission_count`
+    // {test}`requirements.sdk.graph.validation-context.outline_source.mcp.description`
     async fn configured_agent_uses_domain_source_tools_in_independent_executions() {
         use std::{
             io::{Read, Write},
@@ -1480,7 +1533,7 @@ mod tests {
                     .as_str()
                     .unwrap()
             }
-            for turn in 0..32 {
+            for turn in 0..36 {
                 let (mut stream, _) = loop {
                     match listener.accept() {
                         Ok(stream) => break stream,
@@ -1491,6 +1544,8 @@ mod tests {
                         Err(error) => panic!("cannot accept attached-tools request: {error}"),
                     }
                 };
+                // Accepted sockets can inherit the listener's nonblocking mode.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(10)))
                     .unwrap();
@@ -1524,7 +1579,7 @@ mod tests {
                     serde_json::from_slice::<Value>(&bytes[header_end..header_end + length])
                         .unwrap(),
                 );
-                let (name, arguments) = match turn % 16 {
+                let (name, arguments) = match turn % 18 {
                     0 => ("list_sources", serde_json::json!({})),
                     1 => ("read_node", serde_json::json!({"node":"unknown"})),
                     2 => {
@@ -1593,7 +1648,20 @@ mod tests {
                             serde_json::json!({"search_id":page["search_id"], "used":used}),
                         )
                     }
-                    14 => {
+                    14 => (
+                        "search_text",
+                        serde_json::json!({"pattern":"^excerpt beta"}),
+                    ),
+                    15 => {
+                        let other: Value =
+                            serde_json::from_str(last_output(&requests[turn])).unwrap();
+                        assert_ne!(other["search_id"], page["search_id"]);
+                        (
+                            "finish_search",
+                            serde_json::json!({"search_id":other["search_id"], "used":[other["matches"][0]["tag"]]}),
+                        )
+                    }
+                    16 => {
                         let hit = page["matches"]
                             .as_array()
                             .unwrap()
@@ -1645,10 +1713,10 @@ mod tests {
                 .await
                 .unwrap();
             assert!(*answer.output());
-            // One opening node, two node reads and three search excerpts. Listings,
+            // One opening node, two node reads and four search excerpts. Listings,
             // rejected calls and repeated search finalization supply no inputs.
             let stats = validator.usage();
-            assert_eq!((stats.prepared_inputs, stats.delivered_inputs), (6, 6));
+            assert_eq!((stats.prepared_inputs, stats.delivered_inputs), (7, 7));
             assert_eq!(
                 answer.dependencies(),
                 &[
@@ -1704,9 +1772,16 @@ mod tests {
             );
         }
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 32);
-        for first in [0, 16] {
+        assert_eq!(requests.len(), 36);
+        for first in [0, 18] {
             let tools = requests[first]["tools"].as_array().unwrap();
+            assert_eq!(
+                tools
+                    .iter()
+                    .find(|tool| tool["name"] == "outline_source")
+                    .unwrap()["description"],
+                "Inspect the outline of a file node."
+            );
             assert_eq!(
                 tools
                     .iter()

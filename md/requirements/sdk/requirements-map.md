@@ -28,7 +28,8 @@ page and select the excerpts it relied on under
 The [language chapters](outlines.md#language-specific-rules) define each
 language's selectable items, selectors, comment rules, and hashing algorithms.
 The shared outline interface introduces `OutlineData`, `OutlineContent`, and
-`OutlineLang` without exposing parser grammars.
+`OutlineLang`, whose required Tree-sitter grammar drives shared parsing and
+structural search.
 
 ## Habeas Codicem application contracts
 
@@ -49,7 +50,7 @@ conversation, provider, filesystem, and search machinery private.
 | File inspection | `Sources::new` selects the project directory for inspection and respects `.gitignore`. | Selecting project sources for reference discovery and applying configured exclusions. |
 | Source-node mapping | Interning the data supplied by `Domain::source_node` and tracking reads through `Domain`; every delivered source read records its node snapshot. | Source addresses, node identities, and reference relationships. |
 | Source outlines | Filename-based language selection, cheaply cloneable `OutlineLang`, and owned `OutlineContent` implementing `NodeContents`. | Choosing the source nodes needed for a review. |
-| Structural search | Optional `OutlineLang::search_structure`; outline-only languages return an unsupported-language error. | Choosing search rules for the question under review. |
+| Structural search | Shared Tree-sitter/ast-grep search using every `OutlineLang` implementation’s required grammar. | Choosing search rules for the question under review. |
 | Redaction | Fixed credential recognition in model-visible text and bundled structural hashes. | Reporting explicit credentials in tracked Habeas configuration files. |
 
 Domains without source-node mapping can still use graph inspection and
@@ -57,18 +58,19 @@ deterministic criteria. Awaiting an agent request requires edge labels that impl
 `DeserializeOwned`, `JsonSchema`, and `PartialEq`, and domain errors that
 implement `Display`. See [agent calls](graph/agent-calls.md).
 
-## HC integration work
+## HC integration
 
 HC uses the configured SDK agent for every review. Its criteria supply the task message, mandatory nodes, typed answer, and rationale checks. The SDK owns the conversation and collects usage. HC registers requirement lookup, named queries, and GitHub issue inspection through `AgentConfig::with_tool`.
 
-External issue nodes need HC policy for unavailable observations and offline
-freshness. That policy must reconcile `requirements.authoring.github_reads`,
+The HC contracts governing external-issue availability and offline freshness
+are `requirements.authoring.github_reads`,
 `requirements.authoring.deterministic_validation`,
 `requirements.cli.fixme_issues`, and the
 `requirements.ci.fixme_closed_issue` example. The SDK compares the snapshots
 that the domain can supply; HC decides when network access is permitted and how
 an unavailable observation affects a command.
 
-New FIXME relevance checks need a new criterion identity or review version.
+Introducing a FIXME relevance check requires a new criterion identity or review
+version.
 Evidence-format conversion preserves an existing judgment and does not perform
 a new assessment.

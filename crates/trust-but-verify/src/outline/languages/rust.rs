@@ -147,12 +147,14 @@ const KINDS: &[KindRule] = &[
 ];
 
 // {impl}`requirements.references.outlines`
+// {impl}`requirements.references.structural_hash`
+// {impl}`requirements.references.outline_comments`
 pub static PROFILE: Profile = Profile {
     name: "rust",
     fingerprint_scheme: "rust-structural-v1",
     expando_char: 'µ',
     extensions: &["rs"],
-    language: Some(|| tree_sitter_rust::LANGUAGE.into()),
+    language: tree_sitter_rust::LANGUAGE,
     kinds: KINDS,
     is_comment,
     hashes_comment: is_doc_comment,
@@ -172,7 +174,7 @@ impl crate::outline_engine::language::LanguageProvider for Provider {
         &PROFILE
     }
     // {cite}`habeas:util`
-    fn grammar(&self) -> fn() -> tree_sitter::Language {
-        PROFILE.language.expect("language grammar")
+    fn grammar(&self) -> tree_sitter_language::LanguageFn {
+        PROFILE.language
     }
 }

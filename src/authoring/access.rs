@@ -24,6 +24,8 @@ pub(crate) fn load_policy(root: &Path) -> io::Result<PathPolicy> {
     ))
 }
 
+// Shared by repository evidence validation and coverage checks as well as authoring.
+// Discovery errors accumulate in the caller's validation errors without stopping other checks.
 pub(crate) fn discovery_files(root: &Path, errors: &mut Vec<String>) -> Vec<PathBuf> {
     policy::discover_files(root, load_policy(root).unwrap_or_default(), errors)
 }

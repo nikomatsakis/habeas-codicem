@@ -99,6 +99,8 @@ impl SourceAccess {
     }
 }
 
+// Shared by repository evidence validation and coverage checks as well as authoring.
+// Discovery errors accumulate in the caller's validation errors without stopping other checks.
 pub(super) fn discover_files(
     root: &Path,
     policy: PathPolicy,

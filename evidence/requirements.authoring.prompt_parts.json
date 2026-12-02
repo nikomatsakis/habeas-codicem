@@ -1,8 +1,8 @@
 {
   "requirement": "Each assessment conversation MUST send its prompt as a system prompt followed by\none user message, the subject message, filled from the first and second text\nblocks of the prompt requirement for the assessment's kind. The kinds are\nstructural requirement review, behavioral requirement review, distributed\nrequirement review, example, citation review, and site review. A system prompt MUST be the same for\nevery assessment of its kind, so every placeholder whose value depends on the\nsubject MUST be in the subject message.",
-  "determination": true,
-  "rationale": "structural: Structural obligations in `requirements.authoring.prompt_parts`: (1) 'send its prompt as a system prompt followed by one user message, the subject message' — an alternative that sent one concatenated message, or several messages, would violate this. (2) 'filled from the first and second text blocks of the prompt requirement for the assessment's kind' — an alternative that took the text from somewhere other than the book's blocks, or swapped the two blocks, would violate this. (3) The system prompt 'MUST be the same for every assessment of its kind' and subject-dependent placeholders 'MUST be in the subject message' — an alternative that filled subject-dependent placeholders into the system block would violate this.\n\nThese are all supported. `src/authoring/mod.rs#fn[initial_prompt_with_inputs]` selects the template for each kind: `structural_prompt` for structural reviews, `initial_prompt` for behavioral, standard and example reviews, `citation_prompt` for citation reviews and `site_prompt` for site reviews. It builds the values, including the subject-dependent ones such as `subject_name`, `mandatory_inputs`, `acknowledgments`, `review_roots`, `citations`, `matches` and the site and item fields. It then calls `Prompt::filled` (`src/authoring/mod.rs#impl[Prompt]/fn[filled]`). That function fills `approved_text(name, 0)` into `system` and `approved_text(name, 1)` into `subject`. `approved_text` (`src/authoring/mod.rs#fn[approved_text]`) reads the nth ```text block of the named requirement in `md/requirements/authoring.md`. The `Prompt` struct has exactly the two fields `system` and `subject`.\n\nIn the book, the system blocks hold only shared placeholders. For `structural_prompt`, `citation_prompt` and `site_prompt` these are `habeas_background`, `reference_roles`, `distributed_background` and `judgment_rules`. The `initial_prompt` system block uses `subject_kind` and `subject_task`, which depend on the kind of review and not on the individual subject. `subject_name`, `acknowledgments`, `mandatory_inputs`, `distributed_task`, `review_roots`, `citations` and `matches` appear only in the subject blocks. The code and the book therefore together keep the system prompt per-kind constant.\n\n`src/authoring/sdk.rs#impl[Review<'_>]/fn[ask]` sends the prompt with `.context(prompt.system)` and `.message(prompt.subject)`, which is one system prompt followed by one subject message. The reachable helpers `Prompt::filled`, `approved_text` and `Prompt` need no marker of their own.\n\nbehavioral: I found no gap. The tests cover each obligation in `requirements.authoring.prompt_parts`.\n\n**Obligations**\n1. The conversation is a system prompt followed by one subject message, filled from the first and second text blocks of the kind's prompt requirement.\n2. This holds for each kind: structural, behavioral, distributed, example, citation and site.\n3. The system prompt is identical for every assessment of a kind.\n4. Every subject-dependent placeholder is in the subject message.\n\n**Coverage**\n- **Block filling and message order, behavioral requirement and example:** `tests/authoring_cli.rs#fn[initial_prompt_substitutes_subject_and_mandatory_inputs_into_the_template]` runs the CLI for a requirement (behavioral) and for an example. It reads the request through the `opening` helper, which takes the leading system message and the user message, and asserts the roles on the Ollama and OpenAI paths. It asserts that the system text equals the first approved block with only the declared placeholders substituted. It asserts that the system text does not contain the subject name. It asserts that the subject message starts with the second block filled with `Subject: <kind> <name>`, review roots, acknowledgments and mandatory inputs, and ends with the block's tail. It also asserts that no `{{` remains.\n- **Same system prompt per kind, other kinds:** `src/authoring/mod.rs#mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]` builds prompts for two different subjects of each of these kinds: structural requirements, examples, citation reviews and site reviews. For each pair it asserts `one.system == two.system`. It asserts that the subject message differs and starts with `# Subject`. It asserts that the system prompt lacks the subject name. Its `assert_opening` helper checks every literal segment of both approved blocks, so the system and subject text come from blocks 0 and 1.\n- **Distributed kind:** `a_distributed_requirement_task_continues_with_the_filled_distributed_task` asserts that the distributed task sits in the subject message after the subject line. It asserts that the system prompt does not contain that task. It asserts that two distributed subjects share an identical system prompt, and that the second subject appears only in the subject message.\n- **Structural and behavioral split:** `removing_either_root_changes_the_evidence_but_keeps_both_checks` asserts that the structural and behavioral prompts differ only in the system text and that each kind's system prompt is stable across varying inputs. Its set of systems has size 2.\n- **Joining helper:** `joined` and `prompt_and_tools` are helpers that expose the system and subject parts. They support the tests above and need no separate assertions.\n- **Cache tests:** `claude_requests_carry_cache_checkpoints_and_record_cache_usage` and `requirements_share_a_cache_across_edge_combinations` check that the system prompt is the part checkpointed and shared, which is consistent with the requirement. They are incidental to it.\n\n**Residual concern**\nOnly the behavioral requirement and example kinds are exercised through the real CLI send path. The other kinds are checked at prompt construction, but the same `Prompt` system and subject parts feed the sender. I do not treat that as a gap.",
-  "references": "06df4e4f1503952869cf0147b691d494a778b1d9f033ebb13aec77d96686e67e",
+  "determination": false,
+  "rationale": "Add `{impl}` to `src/authoring/sdk.rs#impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]` — `requirements.authoring.prompt_parts` requires: “Each assessment conversation MUST send its prompt as a system prompt followed by one user message, the subject message, filled from the first and second text blocks of the prompt requirement for the assessment's kind.” It also requires that “A system prompt MUST be the same for every assessment of its kind, so every placeholder whose value depends on the subject MUST be in the subject message.” The supplied builder root, `src/authoring/mod.rs#fn[initial_prompt_with_inputs]`, selects the prompt declaration for the assessment type; `src/authoring/mod.rs#impl[Prompt]/fn[filled]` uses block 0 as `system` and block 1 as `subject`, with `src/authoring/mod.rs#fn[approved_text]` extracting the approved text blocks. The supplied sending root, `src/authoring/sdk.rs#impl[Review<'_>]/fn[ask]`, passes those fields through `.context(...)` then `.message(...)`; the SDK request path retains the context as the prefix and constructs a user message from the subject. The supplied roots thus cover block construction and message roles. Subject-instance values are in the subject blocks; initial-prompt system values such as `subject_kind` and `subject_task` are fixed for each assessment kind, so they do not make that kind's system prompt vary. Behavior-preserving alternatives that violate the clauses include using byte-identical hard-coded copies instead of filling the prompt requirement's first and second blocks, or combining the two blocks into one user message while retaining the same prompt text. `src/authoring/sdk.rs#fn[run]` creates a validator and verifies `Review` criteria; under the validator definition, that caller chooses the operation's scope. The missing root is the criterion callback that actually connects each selected kind to the prompt and conversation: `src/authoring/sdk.rs#impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]` calls `initial_prompt_with_inputs` with the current kind and passes that returned `prompt` to `self.ask` in each branch. A behavior-preserving alternative here could instead create an identical `Prompt` from copied literals and send it, yielding the same visible text while not filling it from the prescribed blocks. Neither supplied root reaches this callback, so they do not establish that the per-kind prompt it constructs is the one sent for each assessment conversation. Marking this root lets the reviewer verify that handoff, in addition to the block selection and role assignment already covered by the supplied roots.\n\nAdd a test that creates two distinct ordinary behavioral requirement assessments, then asserts their system prompts are byte-identical while subject-dependent requirement information is supplied in each subject message and not in the system prompt. — `requirements.authoring.prompt_parts` requires a system prompt that is the same for every assessment of its kind and puts subject-dependent placeholders in the subject message. The existing coverage checks the behavioral requirement template for a single requirement in `tests/authoring_cli.rs#fn[initial_prompt_substitutes_subject_and_mandatory_inputs_into_the_template]`, but does not compare system prompts for two ordinary behavioral requirements. `src/authoring/mod.rs#mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]` makes same-system comparisons for structural requirements, examples, citations, and site reviews; `src/authoring/mod.rs#mod[tests]/fn[a_distributed_requirement_task_continues_with_the_filled_distributed_task]` compares two distributed-requirement prompts. Neither supplies the missing ordinary behavioral comparison. Thus a prompt that varies its system text according to a second ordinary behavioral requirement could violate the same-system MUST while passing these tests. Other relevant obligations have coverage: the CLI test checks requirement/example template placement; the distributed test checks its task in the user message and system invariance; `src/authoring/mod.rs#mod[tests]/fn[citation_reviews_use_their_prompt_and_record_the_item_and_citations]` checks an actual two-message request with system then user, and `src/authoring/sdk.rs#impl[Review<'_>]/fn[ask]` shows that message construction is shared across review kinds; structural, citation, and site prompt template checks are also present in `src/authoring/mod.rs#mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]` and `src/authoring/mod.rs#mod[tests]/fn[site_reviews_use_their_prompt_and_record_applies_and_the_site]`.",
+  "references": "d42acb138f96ca9c8c96b2153a0161ccf03fa45ddb79536183b420991ccf5f8f",
   "inputs": [
     {
       "requirements": "requirements.authoring.prompt_parts",
@@ -33,8 +33,58 @@
     },
     {
       "file": "src/authoring/mod.rs",
+      "item": "struct[Prompt]",
+      "hash": "26992fd599d0736e233b62c0fd40f5dadf4499391aead30f3a9d837bb5dd7f07"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "impl[Prompt]",
+      "hash": "0540b1106f338db65bfc016e96337df911b3bec79d9e1e81a5c301ca86ce50fe"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[shared_blocks]",
+      "hash": "71fcecf8a1071b6ac8af350021b205b64e3e45137a67a3547c3f89f7fcde9644"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[subject_task]",
+      "hash": "209d9cc6c0f3241b6db6ad0e3a1290ededd9c57123d314d4b162b980e77a31c5"
+    },
+    {
+      "file": "md/requirements/authoring.md",
+      "item": "",
+      "hash": "028272c0379fd6efa2951b321a1622605104dc3862e822f99e555e787d0d771d"
+    },
+    {
+      "file": "src/authoring/mod.rs",
       "item": "impl[Prompt]/fn[filled]",
       "hash": "206fa7fa4e239307c5c77808717c22494e936dd2bdef12e8a2a8479a1a852c56"
+    },
+    {
+      "file": "md/requirements/authoring.md",
+      "item": "section[Authoring%20evidence]",
+      "hash": "a56c312aedfde28801319e664c8605f230b6263f0bca0aeb4e125932a8a4e2bc"
+    },
+    {
+      "file": "md/requirements/authoring.md",
+      "item": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50",
+      "hash": "e861ada34dd3c393a93101a260ac3163626149008684080a41a55e951d512a30"
+    },
+    {
+      "file": "md/requirements/authoring.md",
+      "item": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a",
+      "hash": "90993dca9f95ccc1615655287aea3dd8cea0c9dbd45ad06b875e096c2842ed03"
+    },
+    {
+      "file": "md/requirements/authoring.md",
+      "item": "section[Authoring%20evidence]/block@4762e90c8d2b",
+      "hash": "ab6ca106ed0d1e2ed72bea8009ecd401948079c26f07905e2fdfea71c127348b"
+    },
+    {
+      "file": "md/requirements/authoring.md",
+      "item": "section[Authoring%20evidence]/block@dc75184663b9",
+      "hash": "f4af2a687922a00d5c28bda4190f2049b4267bbc2ff06ffec4d4e7ab4b5ddc38"
     },
     {
       "file": "src/authoring/mod.rs",
@@ -43,13 +93,43 @@
     },
     {
       "file": "src/authoring/mod.rs",
-      "item": "struct[Prompt]",
-      "hash": "26992fd599d0736e233b62c0fd40f5dadf4499391aead30f3a9d837bb5dd7f07"
+      "item": "fn[fill]",
+      "hash": "ddb9f7d8b975538facb755c7201d6c9905843f3894eb87415c8e1dda649b1118"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "impl[Prompt]/fn[joined]",
+      "hash": "f2a86b8af60b81e3a7a1d1b9cdcbfdfef105be5cb60cfef599d882e7f54ad0bc"
     },
     {
       "file": "md/requirements/authoring.md",
-      "item": "section[Authoring%20evidence]/block@8ad403f5608a/paragraph@4fe6c92ea392",
-      "hash": "4fe6c92ea392c79b8522dbefdecbe0beffbf6e8b84200486cbe6610e6c2ee35e"
+      "item": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/paragraph@767e7bfb0a8d",
+      "hash": "767e7bfb0a8d6e84206ebeed18219561f8b6cdab325834e94e8ed7c4260aaf28"
+    },
+    {
+      "file": "md/requirements/authoring.md",
+      "item": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/block@ffd55cc6f8a6",
+      "hash": "ffd55cc6f8a6ad6cdb989f40f63a3964e3b9588468bed48fdb92281d52876a8a"
+    },
+    {
+      "file": "md/requirements/authoring.md",
+      "item": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/block@ec9e1a40d9ed",
+      "hash": "ec9e1a40d9ed078e3f08a86f7d4a91920536424693bdd60972d0f0c868cfa450"
+    },
+    {
+      "file": "md/requirements/authoring.md",
+      "item": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a/paragraph@543f8b9e6ac8",
+      "hash": "543f8b9e6ac8ebb5ef2dad4af2a8619b6c861511b94f9f92e400cf3e81137e78"
+    },
+    {
+      "file": "md/requirements/authoring.md",
+      "item": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a/block@8079029012b9",
+      "hash": "8079029012b9c62df8fc98ad1572c44df35b3f2fae14e778426725dd4c31a86e"
+    },
+    {
+      "file": "md/requirements/authoring.md",
+      "item": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a/block@51c45f52dd01",
+      "hash": "51c45f52dd0176a50698dcb443e70d1dd174618f2639a6bc5d7e3f86fd00e4a8"
     },
     {
       "file": "md/requirements/authoring.md",
@@ -82,29 +162,121 @@
       "hash": "6ccb99458970a0421f3cfc24bcc2c6fd29878c487c36faffcda2df0bcb902689"
     },
     {
-      "file": "md/requirements/authoring.md",
-      "item": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a/block@8079029012b9",
-      "hash": "8079029012b9c62df8fc98ad1572c44df35b3f2fae14e778426725dd4c31a86e"
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20ContextPhase>]/fn[context]",
+      "hash": "40ee4435e784f834abea244c54a5bcb4d17de21f805197b5532e500d619b7876"
     },
     {
-      "file": "md/requirements/authoring.md",
-      "item": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a/block@51c45f52dd01",
-      "hash": "51c45f52dd0176a50698dcb443e70d1dd174618f2639a6bc5d7e3f86fd00e4a8"
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[message]",
+      "hash": "d10563706c13b762836e6aa6ee765f77e6cdeffb71d93857cb45c8b3c8e2e883"
     },
     {
-      "file": "md/requirements/authoring.md",
-      "item": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/paragraph@767e7bfb0a8d",
-      "hash": "767e7bfb0a8d6e84206ebeed18219561f8b6cdab325834e94e8ed7c4260aaf28"
+      "file": "src/authoring/inputs.rs",
+      "item": "enum[AssessmentKind]",
+      "hash": "aed056d39dce0a26b5b482f07241209ab66628988e83830866d7f9422f0c28c4"
     },
     {
-      "file": "md/requirements/authoring.md",
-      "item": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/block@ffd55cc6f8a6",
-      "hash": "ffd55cc6f8a6ad6cdb989f40f63a3964e3b9588468bed48fdb92281d52876a8a"
+      "file": "src/authoring/inputs.rs",
+      "item": "impl[AssessmentKind]/fn[noun]",
+      "hash": "356a144d1c200ed2d0f0dbafa7affd1f513692b72b986c8059e4ee97122b8c06"
     },
     {
-      "file": "md/requirements/authoring.md",
-      "item": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/block@ec9e1a40d9ed",
-      "hash": "ec9e1a40d9ed078e3f08a86f7d4a91920536424693bdd60972d0f0c868cfa450"
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]",
+      "hash": "13819c4675914551da6e0dde0cc498d09495c2f2124f3f03e353ca0cdfef866a"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "struct[AgentRequest]",
+      "hash": "de177dfa339a07177205ff4d4f1ea0c90be27d8f167779365566996dde6b85b6"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[ToolAgent<P,%20T>]#2/fn[run_with_domain_tools]",
+      "hash": "cd6aad6d404e03666cd233feca81d302ccb7bce0dc053f4fe66ea3fc5f7ef79f"
+    },
+    {
+      "requirements": "requirements.sdk.graph.agent-calls.agent_context",
+      "matches": [
+        "requirements.sdk.graph.agent-calls.agent_context"
+      ],
+      "text": [
+        ":::{req} agent_context",
+        "",
+        "Supplies reusable prompt text for an agent request. `contents` may borrow or own the string.",
+        "",
+        "The SDK implements this trait for the following combinations:",
+        "",
+        "| Value | Rendering |",
+        "| --- | --- |",
+        "| `String` | Use its text directly. |",
+        "| `str` | Use its text directly; `&str` works through the reference implementation. |",
+        "| `&C`, where `C: Context + ?Sized` | Forward to the referenced value. |",
+        "| `[C]` and `Vec<C>`, where `C: Context` | Render elements in order, separated by two newlines. An empty collection renders an empty string. |",
+        "| Heterogeneous tuples of 2 through 12 `Context` values | Render elements in order, separated by two newlines. |",
+        "",
+        "Combinations can nest and preserve repeated elements. Each `.context(value)`",
+        "call obtains the text once and retains it for both the prefix and its hash,",
+        "without retaining a borrow of `value`. The value needs no `Hash`, `Serialize`,",
+        "`Send`, or `Sync` implementation. Repeated calls use the same two-newline",
+        "separator as combinations. No context calls give the empty prefix and the",
+        "same fingerprint as an explicitly empty rendered prefix.",
+        "",
+        "The cache fingerprint hashes the exact UTF-8 prefix delivered to the agent,",
+        "using a versioned scheme. It preserves order and repetition and uses neither",
+        "object addresses nor type identities. It identifies this prefix, including the",
+        "question; node inputs, the result schema, and the rest of the request are outside",
+        "that fingerprint.",
+        "",
+        "```rust,ignore",
+        "pub trait Context {",
+        "    fn contents(&self) -> Cow<'_, String>;",
+        "}",
+        "```",
+        "",
+        "Trait implementations",
+        "",
+        "```rust,ignore",
+        "impl Context for str;",
+        "impl Context for String;",
+        "impl<A: Context, B: Context> Context for (A, B);",
+        "impl<A: Context, B: Context, C: Context> Context for (A, B, C);",
+        "impl<A: Context, B: Context, C: Context, D: Context> Context for (A, B, C, D);",
+        "impl<A: Context, B: Context, C: Context, D: Context, E: Context> Context for (A, B, C, D, E);",
+        "impl<A: Context, B: Context, C: Context, D: Context, E: Context, F: Context> Context for (A, B, C, D, E, F);",
+        "impl<A: Context, B: Context, C: Context, D: Context, E: Context, F: Context, G: Context> Context for (A, B, C, D, E, F, G);",
+        "impl<A: Context, B: Context, C: Context, D: Context, E: Context, F: Context, G: Context, H: Context> Context for (A, B, C, D, E, F, G, H);",
+        "impl<A: Context, B: Context, C: Context, D: Context, E: Context, F: Context, G: Context, H: Context, I: Context> Context for (A, B, C, D, E, F, G, H, I);",
+        "impl<A: Context, B: Context, C: Context, D: Context, E: Context, F: Context, G: Context, H: Context, I: Context, J: Context> Context for (A, B, C, D, E, F, G, H, I, J);",
+        "impl<A: Context, B: Context, C: Context, D: Context, E: Context, F: Context, G: Context, H: Context, I: Context, J: Context, K: Context> Context for (A, B, C, D, E, F, G, H, I, J, K);",
+        "impl<A: Context, B: Context, C: Context, D: Context, E: Context, F: Context, G: Context, H: Context, I: Context, J: Context, K: Context, L: Context> Context for (A, B, C, D, E, F, G, H, I, J, K, L);",
+        "impl<C: Context + ?Sized> Context for &C;",
+        "impl<C: Context> Context for [C];",
+        "impl<C: Context> Context for Vec<C>;",
+        "```",
+        ":::"
+      ]
+    },
+    {
+      "file": "src/authoring/sdk.rs",
+      "item": "impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]",
+      "hash": "21dc2ac6543b2ee6e645b10655b5ea9342afb0ab9b4011b957bcdca88f7f0838"
+    },
+    {
+      "file": "src/authoring/sdk.rs",
+      "item": "fn[run]",
+      "hash": "3dc06c6dba13aac42ec7add468b17ea903f8d0ef1d00660174374edb509cd75d"
+    },
+    {
+      "definition": "requirements.sdk.graph.running-criteria.validator",
+      "text": [
+        ":::{definition} validator",
+        ":phrase: validator",
+        "",
+        "A *validator* runs criteria against one borrowed domain and accumulates agent usage for the caller's operation. The caller chooses the operation's scope by creating a validator and using it for one or more criteria.",
+        ":::"
+      ]
     },
     {
       "file": "src/authoring/batch.rs",
@@ -113,8 +285,8 @@
     },
     {
       "file": "src/authoring/mod.rs",
-      "item": "impl[Prompt]/fn[joined]",
-      "hash": "f2a86b8af60b81e3a7a1d1b9cdcbfdfef105be5cb60cfef599d882e7f54ad0bc"
+      "item": "mod[tests]/fn[citation_reviews_use_their_prompt_and_record_the_item_and_citations]",
+      "hash": "c2ca3f5709addc8e3e0663ef18cf6b6a0eecaf4571465dfd6251d47211164537"
     },
     {
       "file": "src/authoring/mod.rs",
@@ -123,13 +295,8 @@
     },
     {
       "file": "src/authoring/mod.rs",
-      "item": "mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]",
-      "hash": "58f27e9e18c3d2e07c3fbc2856b468eb9b3f38cfc163a742c5b7b80182042e1c"
-    },
-    {
-      "file": "src/authoring/mod.rs",
-      "item": "mod[tests]/fn[removing_either_root_changes_the_evidence_but_keeps_both_checks]",
-      "hash": "8d15132f942ef80379ce33124cd1d76be0dd7e10a08e7510a2b3510ae8210982"
+      "item": "mod[tests]/fn[structural_roots_select_inputs_and_version_the_reference_digest]",
+      "hash": "9632a155f8509a75aeca90eedf012810b69d8a0264fe77bc0479e253de5a2526"
     },
     {
       "file": "tests/authoring_cli.rs",
@@ -148,18 +315,28 @@
     },
     {
       "file": "src/authoring/mod.rs",
-      "item": "fn[initial_prompt]",
-      "hash": "68d7c4931dcb0b85a390494e78e73eb2e183b79b003ca7a022b59dc74585b025"
+      "item": "mod[tests]/fn[removing_either_root_changes_the_evidence_but_keeps_both_checks]",
+      "hash": "8d15132f942ef80379ce33124cd1d76be0dd7e10a08e7510a2b3510ae8210982"
     },
     {
       "file": "src/authoring/mod.rs",
-      "item": "fn[criterion_prompt]",
-      "hash": "b0accde5cdb646a7e29faf95e446b5a229bbaafd930a1fbb2c9436eec66a072e"
+      "item": "mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]",
+      "hash": "58f27e9e18c3d2e07c3fbc2856b468eb9b3f38cfc163a742c5b7b80182042e1c"
     },
     {
       "file": "src/authoring/mod.rs",
       "item": "mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]/fn[assert_opening]",
       "hash": "e7b933e7079f26768eff59b9e33c51ab039110f392175cf1e26bb12d35d784d6"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "mod[tests]/fn[structural_assessments_and_confirmation_use_the_same_structural_contract]",
+      "hash": "7a61ceecd0abd1f8bfc81ca8a38022a4d0b8111afa390ba0f6a04a7d0d41f170"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "mod[tests]/fn[site_reviews_use_their_prompt_and_record_applies_and_the_site]",
+      "hash": "4c3083c2146dbb4dc265a6d7bdf0720f71f59c3038baaf322bd8acef368864ff"
     },
     {
       "file": "tests/authoring_cli.rs",
@@ -168,33 +345,8 @@
     },
     {
       "file": "src/authoring/mod.rs",
-      "item": "fn[shared_blocks]",
-      "hash": "71fcecf8a1071b6ac8af350021b205b64e3e45137a67a3547c3f89f7fcde9644"
-    },
-    {
-      "file": "src/authoring/mod.rs",
-      "item": "fn[subject_task]",
-      "hash": "209d9cc6c0f3241b6db6ad0e3a1290ededd9c57123d314d4b162b980e77a31c5"
-    },
-    {
-      "file": "src/authoring/mod.rs",
-      "item": "fn[distributed_task]",
-      "hash": "7f0686d3f19b00d9518ce440e8a345617da601a9f1148c287786de4ad13ddf59"
-    },
-    {
-      "file": "src/authoring/mod.rs",
-      "item": "fn[fill]",
-      "hash": "ddb9f7d8b975538facb755c7201d6c9905843f3894eb87415c8e1dda649b1118"
-    },
-    {
-      "file": "src/authoring/mod.rs",
-      "item": "fn[distributed_background]",
-      "hash": "12a24d35782f3834520db5077e587fda47011ff840e3e9848b498b5750156e48"
-    },
-    {
-      "file": "src/authoring/sdk.rs",
-      "item": "impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]",
-      "hash": "21dc2ac6543b2ee6e645b10655b5ea9342afb0ab9b4011b957bcdca88f7f0838"
+      "item": "fn[initial_prompt]",
+      "hash": "68d7c4931dcb0b85a390494e78e73eb2e183b79b003ca7a022b59dc74585b025"
     }
   ],
   "criteria": {
@@ -208,7 +360,7 @@
             },
             {
               "scheme": "habeas-reference-set-v1",
-              "value": "06df4e4f1503952869cf0147b691d494a778b1d9f033ebb13aec77d96686e67e"
+              "value": "d42acb138f96ca9c8c96b2153a0161ccf03fa45ddb79536183b420991ccf5f8f"
             }
           ]
         },
@@ -258,6 +410,145 @@
           ]
         },
         {
+          "OutgoingEdges": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "fn[initial_prompt_with_inputs]"
+              }
+            },
+            "Cites",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "fn[initial_prompt_with_inputs]"
+              }
+            },
+            "Implements",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "struct[Prompt]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "26992fd599d0736e233b62c0fd40f5dadf4499391aead30f3a9d837bb5dd7f07"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "impl[Prompt]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "e2523f23e991cf72a5571a9ac03bfca111126dc58bbae87423d5ee957a237352"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "fn[shared_blocks]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "71fcecf8a1071b6ac8af350021b205b64e3e45137a67a3547c3f89f7fcde9644"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "fn[subject_task]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "209d9cc6c0f3241b6db6ad0e3a1290ededd9c57123d314d4b162b980e77a31c5"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "md/requirements/authoring.md"
+                },
+                "selector": ""
+              }
+            },
+            {
+              "scheme": "markdown-structural-v1:own-v1",
+              "value": "0493fa3b0a8da636d4c0b5258d6e8c0d0ac4654dabd96b25e5825c0e3faf3ab3"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/sdk.rs"
+                },
+                "selector": "impl[Review<'_>]/fn[ask]"
+              }
+            },
+            "Implements",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+            }
+          ]
+        },
+        {
           "Node": [
             {
               "Source": {
@@ -271,6 +562,91 @@
             {
               "scheme": "rust-structural-v1:own-v1",
               "value": "206fa7fa4e239307c5c77808717c22494e936dd2bdef12e8a2a8479a1a852c56"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "md/requirements/authoring.md"
+                },
+                "selector": "section[Authoring%20evidence]"
+              }
+            },
+            {
+              "scheme": "markdown-structural-v1:own-v1",
+              "value": "8aa3afa24e8686427a7d90ab0583b9a104e87c38f19fcb435f9bc8639d2de1c4"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "md/requirements/authoring.md"
+                },
+                "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50"
+              }
+            },
+            {
+              "scheme": "markdown-structural-v1:own-v1",
+              "value": "b0c513412b5034d9d4b586a4166a140337d8528e4a65f7df3ac2aa4c7ac38180"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "md/requirements/authoring.md"
+                },
+                "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a"
+              }
+            },
+            {
+              "scheme": "markdown-structural-v1:own-v1",
+              "value": "9df483682c3a45669eb743ae634c5397fe9ed4da4f4e19a1bd60802ef91cf319"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "md/requirements/authoring.md"
+                },
+                "selector": "section[Authoring%20evidence]/block@4762e90c8d2b"
+              }
+            },
+            {
+              "scheme": "markdown-structural-v1:own-v1",
+              "value": "4762e90c8d2b1bda231eef251407034c94c85d05b7b4fa7e050e0bbee7094597"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "md/requirements/authoring.md"
+                },
+                "selector": "section[Authoring%20evidence]/block@dc75184663b9"
+              }
+            },
+            {
+              "scheme": "markdown-structural-v1:own-v1",
+              "value": "dc75184663b9b0c29a763894342e9a004d10ed86782c46c0a160137cf60105fc"
             }
           ]
         },
@@ -299,12 +675,29 @@
                   "scheme": "repo",
                   "location": "src/authoring/mod.rs"
                 },
-                "selector": "struct[Prompt]"
+                "selector": "fn[fill]"
               }
             },
             {
               "scheme": "rust-structural-v1:own-v1",
-              "value": "26992fd599d0736e233b62c0fd40f5dadf4499391aead30f3a9d837bb5dd7f07"
+              "value": "ddb9f7d8b975538facb755c7201d6c9905843f3894eb87415c8e1dda649b1118"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "impl[Prompt]/fn[joined]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "f2a86b8af60b81e3a7a1d1b9cdcbfdfef105be5cb60cfef599d882e7f54ad0bc"
             }
           ]
         },
@@ -316,12 +709,97 @@
                   "scheme": "repo",
                   "location": "md/requirements/authoring.md"
                 },
-                "selector": "section[Authoring%20evidence]/block@8ad403f5608a/paragraph@4fe6c92ea392"
+                "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/paragraph@767e7bfb0a8d"
               }
             },
             {
               "scheme": "markdown-structural-v1:own-v1",
-              "value": "4fe6c92ea392c79b8522dbefdecbe0beffbf6e8b84200486cbe6610e6c2ee35e"
+              "value": "767e7bfb0a8d6e84206ebeed18219561f8b6cdab325834e94e8ed7c4260aaf28"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "md/requirements/authoring.md"
+                },
+                "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/block@ffd55cc6f8a6"
+              }
+            },
+            {
+              "scheme": "markdown-structural-v1:own-v1",
+              "value": "ffd55cc6f8a6ad6cdb989f40f63a3964e3b9588468bed48fdb92281d52876a8a"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "md/requirements/authoring.md"
+                },
+                "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/block@ec9e1a40d9ed"
+              }
+            },
+            {
+              "scheme": "markdown-structural-v1:own-v1",
+              "value": "ec9e1a40d9ed078e3f08a86f7d4a91920536424693bdd60972d0f0c868cfa450"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "md/requirements/authoring.md"
+                },
+                "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a/paragraph@543f8b9e6ac8"
+              }
+            },
+            {
+              "scheme": "markdown-structural-v1:own-v1",
+              "value": "543f8b9e6ac8ebb5ef2dad4af2a8619b6c861511b94f9f92e400cf3e81137e78"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "md/requirements/authoring.md"
+                },
+                "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a/block@8079029012b9"
+              }
+            },
+            {
+              "scheme": "markdown-structural-v1:own-v1",
+              "value": "8079029012b9c62df8fc98ad1572c44df35b3f2fae14e778426725dd4c31a86e"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "md/requirements/authoring.md"
+                },
+                "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a/block@51c45f52dd01"
+              }
+            },
+            {
+              "scheme": "markdown-structural-v1:own-v1",
+              "value": "51c45f52dd0176a50698dcb443e70d1dd174618f2639a6bc5d7e3f86fd00e4a8"
             }
           ]
         },
@@ -433,14 +911,14 @@
               "Source": {
                 "resource": {
                   "scheme": "repo",
-                  "location": "md/requirements/authoring.md"
+                  "location": "crates/trust-but-verify/src/procedure.rs"
                 },
-                "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a/block@8079029012b9"
+                "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20ContextPhase>]/fn[context]"
               }
             },
             {
-              "scheme": "markdown-structural-v1:own-v1",
-              "value": "8079029012b9c62df8fc98ad1572c44df35b3f2fae14e778426725dd4c31a86e"
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "40ee4435e784f834abea244c54a5bcb4d17de21f805197b5532e500d619b7876"
             }
           ]
         },
@@ -450,14 +928,14 @@
               "Source": {
                 "resource": {
                   "scheme": "repo",
-                  "location": "md/requirements/authoring.md"
+                  "location": "crates/trust-but-verify/src/procedure.rs"
                 },
-                "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a/block@51c45f52dd01"
+                "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[message]"
               }
             },
             {
-              "scheme": "markdown-structural-v1:own-v1",
-              "value": "51c45f52dd0176a50698dcb443e70d1dd174618f2639a6bc5d7e3f86fd00e4a8"
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "d10563706c13b762836e6aa6ee765f77e6cdeffb71d93857cb45c8b3c8e2e883"
             }
           ]
         },
@@ -467,14 +945,14 @@
               "Source": {
                 "resource": {
                   "scheme": "repo",
-                  "location": "md/requirements/authoring.md"
+                  "location": "src/authoring/inputs.rs"
                 },
-                "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/paragraph@767e7bfb0a8d"
+                "selector": "enum[AssessmentKind]"
               }
             },
             {
-              "scheme": "markdown-structural-v1:own-v1",
-              "value": "767e7bfb0a8d6e84206ebeed18219561f8b6cdab325834e94e8ed7c4260aaf28"
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "aed056d39dce0a26b5b482f07241209ab66628988e83830866d7f9422f0c28c4"
             }
           ]
         },
@@ -484,14 +962,50 @@
               "Source": {
                 "resource": {
                   "scheme": "repo",
-                  "location": "md/requirements/authoring.md"
+                  "location": "src/authoring/inputs.rs"
                 },
-                "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/block@ffd55cc6f8a6"
+                "selector": "impl[AssessmentKind]/fn[noun]"
               }
             },
             {
-              "scheme": "markdown-structural-v1:own-v1",
-              "value": "ffd55cc6f8a6ad6cdb989f40f63a3964e3b9588468bed48fdb92281d52876a8a"
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "356a144d1c200ed2d0f0dbafa7affd1f513692b72b986c8059e4ee97122b8c06"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/inputs.rs"
+                },
+                "selector": "enum[AssessmentKind]"
+              }
+            },
+            "Cites",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/inputs.rs"
+                },
+                "selector": "impl[AssessmentKind]/fn[noun]"
+              }
+            },
+            "Implements",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
             }
           ]
         },
@@ -501,21 +1015,119 @@
               "Source": {
                 "resource": {
                   "scheme": "repo",
-                  "location": "md/requirements/authoring.md"
+                  "location": "crates/trust-but-verify/src/procedure.rs"
                 },
-                "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/block@ec9e1a40d9ed"
+                "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]"
               }
             },
             {
-              "scheme": "markdown-structural-v1:own-v1",
-              "value": "ec9e1a40d9ed078e3f08a86f7d4a91920536424693bdd60972d0f0c868cfa450"
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "13819c4675914551da6e0dde0cc498d09495c2f2124f3f03e353ca0cdfef866a"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/procedure.rs"
+                },
+                "selector": "struct[AgentRequest]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "de177dfa339a07177205ff4d4f1ea0c90be27d8f167779365566996dde6b85b6"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/tools.rs"
+                },
+                "selector": "impl[ToolAgent<P,%20T>]#2/fn[run_with_domain_tools]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "cd6aad6d404e03666cd233feca81d302ccb7bce0dc053f4fe66ea3fc5f7ef79f"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Requirement": "requirements.sdk.graph.agent-calls.agent_context"
+            },
+            {
+              "scheme": "habeas-input-v1",
+              "value": "970f3374a7e4dd2add862da561bd7e7b87ed1c45f808e7ec3c2eb4d347eefb96"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/sdk.rs"
+                },
+                "selector": "impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "21dc2ac6543b2ee6e645b10655b5ea9342afb0ab9b4011b957bcdca88f7f0838"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/sdk.rs"
+                },
+                "selector": "fn[run]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "3dc06c6dba13aac42ec7add468b17ea903f8d0ef1d00660174374edb509cd75d"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Definition": "requirements.sdk.graph.running-criteria.validator"
+            },
+            {
+              "scheme": "habeas-input-v1",
+              "value": "fccf7e4f4b7ad677067e7080c8396e547eb9e4b73d0a9455f6c5df4648d200a6"
             }
           ]
         }
       ],
       "output": {
-        "status": "success",
-        "rationale": "Structural obligations in `requirements.authoring.prompt_parts`: (1) 'send its prompt as a system prompt followed by one user message, the subject message' — an alternative that sent one concatenated message, or several messages, would violate this. (2) 'filled from the first and second text blocks of the prompt requirement for the assessment's kind' — an alternative that took the text from somewhere other than the book's blocks, or swapped the two blocks, would violate this. (3) The system prompt 'MUST be the same for every assessment of its kind' and subject-dependent placeholders 'MUST be in the subject message' — an alternative that filled subject-dependent placeholders into the system block would violate this.\n\nThese are all supported. `src/authoring/mod.rs#fn[initial_prompt_with_inputs]` selects the template for each kind: `structural_prompt` for structural reviews, `initial_prompt` for behavioral, standard and example reviews, `citation_prompt` for citation reviews and `site_prompt` for site reviews. It builds the values, including the subject-dependent ones such as `subject_name`, `mandatory_inputs`, `acknowledgments`, `review_roots`, `citations`, `matches` and the site and item fields. It then calls `Prompt::filled` (`src/authoring/mod.rs#impl[Prompt]/fn[filled]`). That function fills `approved_text(name, 0)` into `system` and `approved_text(name, 1)` into `subject`. `approved_text` (`src/authoring/mod.rs#fn[approved_text]`) reads the nth ```text block of the named requirement in `md/requirements/authoring.md`. The `Prompt` struct has exactly the two fields `system` and `subject`.\n\nIn the book, the system blocks hold only shared placeholders. For `structural_prompt`, `citation_prompt` and `site_prompt` these are `habeas_background`, `reference_roles`, `distributed_background` and `judgment_rules`. The `initial_prompt` system block uses `subject_kind` and `subject_task`, which depend on the kind of review and not on the individual subject. `subject_name`, `acknowledgments`, `mandatory_inputs`, `distributed_task`, `review_roots`, `citations` and `matches` appear only in the subject blocks. The code and the book therefore together keep the system prompt per-kind constant.\n\n`src/authoring/sdk.rs#impl[Review<'_>]/fn[ask]` sends the prompt with `.context(prompt.system)` and `.message(prompt.subject)`, which is one system prompt followed by one subject message. The reachable helpers `Prompt::filled`, `approved_text` and `Prompt` need no marker of their own."
+        "status": "failed",
+        "corrections": [
+          {
+            "kind": "add_reference",
+            "role": "impl",
+            "file": "src/authoring/sdk.rs",
+            "selector": "impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]",
+            "rationale": "`requirements.authoring.prompt_parts` requires: “Each assessment conversation MUST send its prompt as a system prompt followed by one user message, the subject message, filled from the first and second text blocks of the prompt requirement for the assessment's kind.” It also requires that “A system prompt MUST be the same for every assessment of its kind, so every placeholder whose value depends on the subject MUST be in the subject message.” The supplied builder root, `src/authoring/mod.rs#fn[initial_prompt_with_inputs]`, selects the prompt declaration for the assessment type; `src/authoring/mod.rs#impl[Prompt]/fn[filled]` uses block 0 as `system` and block 1 as `subject`, with `src/authoring/mod.rs#fn[approved_text]` extracting the approved text blocks. The supplied sending root, `src/authoring/sdk.rs#impl[Review<'_>]/fn[ask]`, passes those fields through `.context(...)` then `.message(...)`; the SDK request path retains the context as the prefix and constructs a user message from the subject. The supplied roots thus cover block construction and message roles. Subject-instance values are in the subject blocks; initial-prompt system values such as `subject_kind` and `subject_task` are fixed for each assessment kind, so they do not make that kind's system prompt vary. Behavior-preserving alternatives that violate the clauses include using byte-identical hard-coded copies instead of filling the prompt requirement's first and second blocks, or combining the two blocks into one user message while retaining the same prompt text. `src/authoring/sdk.rs#fn[run]` creates a validator and verifies `Review` criteria; under the validator definition, that caller chooses the operation's scope. The missing root is the criterion callback that actually connects each selected kind to the prompt and conversation: `src/authoring/sdk.rs#impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]` calls `initial_prompt_with_inputs` with the current kind and passes that returned `prompt` to `self.ask` in each branch. A behavior-preserving alternative here could instead create an identical `Prompt` from copied literals and send it, yielding the same visible text while not filling it from the prescribed blocks. Neither supplied root reaches this callback, so they do not establish that the per-kind prompt it constructs is the one sent for each assessment conversation. Marking this root lets the reviewer verify that handoff, in addition to the block selection and role assignment already covered by the supplied roots."
+          }
+        ]
       }
     },
     "behavioral": {
@@ -528,7 +1140,7 @@
             },
             {
               "scheme": "habeas-reference-set-v1",
-              "value": "06df4e4f1503952869cf0147b691d494a778b1d9f033ebb13aec77d96686e67e"
+              "value": "d42acb138f96ca9c8c96b2153a0161ccf03fa45ddb79536183b420991ccf5f8f"
             }
           ]
         },
@@ -585,6 +1197,23 @@
                   "scheme": "repo",
                   "location": "src/authoring/mod.rs"
                 },
+                "selector": "mod[tests]/fn[citation_reviews_use_their_prompt_and_record_the_item_and_citations]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "c2ca3f5709addc8e3e0663ef18cf6b6a0eecaf4571465dfd6251d47211164537"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
                 "selector": "mod[tests]/fn[a_distributed_requirement_task_continues_with_the_filled_distributed_task]"
               }
             },
@@ -602,29 +1231,12 @@
                   "scheme": "repo",
                   "location": "src/authoring/mod.rs"
                 },
-                "selector": "mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]"
+                "selector": "mod[tests]/fn[structural_roots_select_inputs_and_version_the_reference_digest]"
               }
             },
             {
               "scheme": "rust-structural-v1:own-v1",
-              "value": "0887725d2e64cf0cb4ded64ac7d6509d8e5d2523df7105ff1d95f629b9b37731"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Source": {
-                "resource": {
-                  "scheme": "repo",
-                  "location": "src/authoring/mod.rs"
-                },
-                "selector": "mod[tests]/fn[removing_either_root_changes_the_evidence_but_keeps_both_checks]"
-              }
-            },
-            {
-              "scheme": "rust-structural-v1:own-v1",
-              "value": "8d15132f942ef80379ce33124cd1d76be0dd7e10a08e7510a2b3510ae8210982"
+              "value": "48a999f44debd2d532c05f3f4243cf4d9e508b3a08218c663a9d11a26d457f96"
             }
           ]
         },
@@ -680,19 +1292,14 @@
           ]
         },
         {
-          "Node": [
+          "OutgoingEdges": [
             {
-              "Source": {
-                "resource": {
-                  "scheme": "repo",
-                  "location": "src/authoring/mod.rs"
-                },
-                "selector": "fn[initial_prompt]"
-              }
+              "Requirement": "requirements.authoring.prompt_parts"
             },
+            "Tests",
             {
-              "scheme": "rust-structural-v1:own-v1",
-              "value": "68d7c4931dcb0b85a390494e78e73eb2e183b79b003ca7a022b59dc74585b025"
+              "scheme": "node-path-set-sha256-v1",
+              "value": "8ab6b7875dcdc9088081ebd928b47f86b0b0543b44938958e3d379399a9cb3fc"
             }
           ]
         },
@@ -704,12 +1311,29 @@
                   "scheme": "repo",
                   "location": "src/authoring/mod.rs"
                 },
-                "selector": "fn[criterion_prompt]"
+                "selector": "mod[tests]/fn[removing_either_root_changes_the_evidence_but_keeps_both_checks]"
               }
             },
             {
               "scheme": "rust-structural-v1:own-v1",
-              "value": "b0accde5cdb646a7e29faf95e446b5a229bbaafd930a1fbb2c9436eec66a072e"
+              "value": "8d15132f942ef80379ce33124cd1d76be0dd7e10a08e7510a2b3510ae8210982"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "0887725d2e64cf0cb4ded64ac7d6509d8e5d2523df7105ff1d95f629b9b37731"
             }
           ]
         },
@@ -736,6 +1360,40 @@
               "Source": {
                 "resource": {
                   "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "mod[tests]/fn[structural_assessments_and_confirmation_use_the_same_structural_contract]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "f14d6912dfced8a00a13cf6a4e4856afb247a196f0419cfd07ae08da93606029"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "mod[tests]/fn[site_reviews_use_their_prompt_and_record_applies_and_the_site]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "4c3083c2146dbb4dc265a6d7bdf0720f71f59c3038baaf322bd8acef368864ff"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
                   "location": "tests/authoring_cli.rs"
                 },
                 "selector": "fn[opening]"
@@ -746,14 +1404,85 @@
               "value": "feee250650434c76690bdb37aef6a0815b02344c82dc751d90bb1a06a22fe94e"
             }
           ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "fn[initial_prompt_with_inputs]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "3ecb0d6e8db6cf141178bb26e39437434a5168a17c06c6f0aab641396f45db66"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/sdk.rs"
+                },
+                "selector": "impl[Review<'_>]/fn[ask]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "32507915bbdf34cceed6158eed7a7c886345541c1bd82e7c4ffba9f4019ab471"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "fn[initial_prompt]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "68d7c4931dcb0b85a390494e78e73eb2e183b79b003ca7a022b59dc74585b025"
+            }
+          ]
         }
       ],
       "output": {
-        "status": "success",
-        "rationale": "I found no gap. The tests cover each obligation in `requirements.authoring.prompt_parts`.\n\n**Obligations**\n1. The conversation is a system prompt followed by one subject message, filled from the first and second text blocks of the kind's prompt requirement.\n2. This holds for each kind: structural, behavioral, distributed, example, citation and site.\n3. The system prompt is identical for every assessment of a kind.\n4. Every subject-dependent placeholder is in the subject message.\n\n**Coverage**\n- **Block filling and message order, behavioral requirement and example:** `tests/authoring_cli.rs#fn[initial_prompt_substitutes_subject_and_mandatory_inputs_into_the_template]` runs the CLI for a requirement (behavioral) and for an example. It reads the request through the `opening` helper, which takes the leading system message and the user message, and asserts the roles on the Ollama and OpenAI paths. It asserts that the system text equals the first approved block with only the declared placeholders substituted. It asserts that the system text does not contain the subject name. It asserts that the subject message starts with the second block filled with `Subject: <kind> <name>`, review roots, acknowledgments and mandatory inputs, and ends with the block's tail. It also asserts that no `{{` remains.\n- **Same system prompt per kind, other kinds:** `src/authoring/mod.rs#mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]` builds prompts for two different subjects of each of these kinds: structural requirements, examples, citation reviews and site reviews. For each pair it asserts `one.system == two.system`. It asserts that the subject message differs and starts with `# Subject`. It asserts that the system prompt lacks the subject name. Its `assert_opening` helper checks every literal segment of both approved blocks, so the system and subject text come from blocks 0 and 1.\n- **Distributed kind:** `a_distributed_requirement_task_continues_with_the_filled_distributed_task` asserts that the distributed task sits in the subject message after the subject line. It asserts that the system prompt does not contain that task. It asserts that two distributed subjects share an identical system prompt, and that the second subject appears only in the subject message.\n- **Structural and behavioral split:** `removing_either_root_changes_the_evidence_but_keeps_both_checks` asserts that the structural and behavioral prompts differ only in the system text and that each kind's system prompt is stable across varying inputs. Its set of systems has size 2.\n- **Joining helper:** `joined` and `prompt_and_tools` are helpers that expose the system and subject parts. They support the tests above and need no separate assertions.\n- **Cache tests:** `claude_requests_carry_cache_checkpoints_and_record_cache_usage` and `requirements_share_a_cache_across_edge_combinations` check that the system prompt is the part checkpointed and shared, which is consistent with the requirement. They are incidental to it.\n\n**Residual concern**\nOnly the behavioral requirement and example kinds are exercised through the real CLI send path. The other kinds are checked at prompt construction, but the same `Prompt` system and subject parts feed the sender. I do not treat that as a gap."
+        "status": "failed",
+        "corrections": [
+          {
+            "kind": "manual",
+            "instruction": "Add a test that creates two distinct ordinary behavioral requirement assessments, then asserts their system prompts are byte-identical while subject-dependent requirement information is supplied in each subject message and not in the system prompt.",
+            "rationale": "`requirements.authoring.prompt_parts` requires a system prompt that is the same for every assessment of its kind and puts subject-dependent placeholders in the subject message. The existing coverage checks the behavioral requirement template for a single requirement in `tests/authoring_cli.rs#fn[initial_prompt_substitutes_subject_and_mandatory_inputs_into_the_template]`, but does not compare system prompts for two ordinary behavioral requirements. `src/authoring/mod.rs#mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]` makes same-system comparisons for structural requirements, examples, citations, and site reviews; `src/authoring/mod.rs#mod[tests]/fn[a_distributed_requirement_task_continues_with_the_filled_distributed_task]` compares two distributed-requirement prompts. Neither supplies the missing ordinary behavioral comparison. Thus a prompt that varies its system text according to a second ordinary behavioral requirement could violate the same-system MUST while passing these tests. Other relevant obligations have coverage: the CLI test checks requirement/example template placement; the distributed test checks its task in the user message and system invariance; `src/authoring/mod.rs#mod[tests]/fn[citation_reviews_use_their_prompt_and_record_the_item_and_citations]` checks an actual two-message request with system then user, and `src/authoring/sdk.rs#impl[Review<'_>]/fn[ask]` shows that message construction is shared across review kinds; structural, citation, and site prompt template checks are also present in `src/authoring/mod.rs#mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]` and `src/authoring/mod.rs#mod[tests]/fn[site_reviews_use_their_prompt_and_record_applies_and_the_site]`."
+          }
+        ]
       }
     }
   },
+  "corrections": [
+    {
+      "kind": "add_reference",
+      "role": "impl",
+      "file": "src/authoring/sdk.rs",
+      "selector": "impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]",
+      "rationale": "`requirements.authoring.prompt_parts` requires: “Each assessment conversation MUST send its prompt as a system prompt followed by one user message, the subject message, filled from the first and second text blocks of the prompt requirement for the assessment's kind.” It also requires that “A system prompt MUST be the same for every assessment of its kind, so every placeholder whose value depends on the subject MUST be in the subject message.” The supplied builder root, `src/authoring/mod.rs#fn[initial_prompt_with_inputs]`, selects the prompt declaration for the assessment type; `src/authoring/mod.rs#impl[Prompt]/fn[filled]` uses block 0 as `system` and block 1 as `subject`, with `src/authoring/mod.rs#fn[approved_text]` extracting the approved text blocks. The supplied sending root, `src/authoring/sdk.rs#impl[Review<'_>]/fn[ask]`, passes those fields through `.context(...)` then `.message(...)`; the SDK request path retains the context as the prefix and constructs a user message from the subject. The supplied roots thus cover block construction and message roles. Subject-instance values are in the subject blocks; initial-prompt system values such as `subject_kind` and `subject_task` are fixed for each assessment kind, so they do not make that kind's system prompt vary. Behavior-preserving alternatives that violate the clauses include using byte-identical hard-coded copies instead of filling the prompt requirement's first and second blocks, or combining the two blocks into one user message while retaining the same prompt text. `src/authoring/sdk.rs#fn[run]` creates a validator and verifies `Review` criteria; under the validator definition, that caller chooses the operation's scope. The missing root is the criterion callback that actually connects each selected kind to the prompt and conversation: `src/authoring/sdk.rs#impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]` calls `initial_prompt_with_inputs` with the current kind and passes that returned `prompt` to `self.ask` in each branch. A behavior-preserving alternative here could instead create an identical `Prompt` from copied literals and send it, yielding the same visible text while not filling it from the prescribed blocks. Neither supplied root reaches this callback, so they do not establish that the per-kind prompt it constructs is the one sent for each assessment conversation. Marking this root lets the reviewer verify that handoff, in addition to the block selection and role assignment already covered by the supplied roots."
+    },
+    {
+      "kind": "manual",
+      "instruction": "Add a test that creates two distinct ordinary behavioral requirement assessments, then asserts their system prompts are byte-identical while subject-dependent requirement information is supplied in each subject message and not in the system prompt.",
+      "rationale": "`requirements.authoring.prompt_parts` requires a system prompt that is the same for every assessment of its kind and puts subject-dependent placeholders in the subject message. The existing coverage checks the behavioral requirement template for a single requirement in `tests/authoring_cli.rs#fn[initial_prompt_substitutes_subject_and_mandatory_inputs_into_the_template]`, but does not compare system prompts for two ordinary behavioral requirements. `src/authoring/mod.rs#mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]` makes same-system comparisons for structural requirements, examples, citations, and site reviews; `src/authoring/mod.rs#mod[tests]/fn[a_distributed_requirement_task_continues_with_the_filled_distributed_task]` compares two distributed-requirement prompts. Neither supplies the missing ordinary behavioral comparison. Thus a prompt that varies its system text according to a second ordinary behavioral requirement could violate the same-system MUST while passing these tests. Other relevant obligations have coverage: the CLI test checks requirement/example template placement; the distributed test checks its task in the user message and system invariance; `src/authoring/mod.rs#mod[tests]/fn[citation_reviews_use_their_prompt_and_record_the_item_and_citations]` checks an actual two-message request with system then user, and `src/authoring/sdk.rs#impl[Review<'_>]/fn[ask]` shows that message construction is shared across review kinds; structural, citation, and site prompt template checks are also present in `src/authoring/mod.rs#mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]` and `src/authoring/mod.rs#mod[tests]/fn[site_reviews_use_their_prompt_and_record_applies_and_the_site]`."
+    }
+  ],
   "format_version": 2,
   "review_version": "habeas-review-v1",
   "dependencies": [
@@ -764,7 +1493,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "06df4e4f1503952869cf0147b691d494a778b1d9f033ebb13aec77d96686e67e"
+          "value": "d42acb138f96ca9c8c96b2153a0161ccf03fa45ddb79536183b420991ccf5f8f"
         }
       ]
     },
@@ -814,6 +1543,145 @@
       ]
     },
     {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[initial_prompt_with_inputs]"
+          }
+        },
+        "Cites",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[initial_prompt_with_inputs]"
+          }
+        },
+        "Implements",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "struct[Prompt]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "26992fd599d0736e233b62c0fd40f5dadf4499391aead30f3a9d837bb5dd7f07"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "impl[Prompt]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e2523f23e991cf72a5571a9ac03bfca111126dc58bbae87423d5ee957a237352"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[shared_blocks]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "71fcecf8a1071b6ac8af350021b205b64e3e45137a67a3547c3f89f7fcde9644"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[subject_task]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "209d9cc6c0f3241b6db6ad0e3a1290ededd9c57123d314d4b162b980e77a31c5"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/authoring.md"
+            },
+            "selector": ""
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "0493fa3b0a8da636d4c0b5258d6e8c0d0ac4654dabd96b25e5825c0e3faf3ab3"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "impl[Review<'_>]/fn[ask]"
+          }
+        },
+        "Implements",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
       "Node": [
         {
           "Source": {
@@ -827,6 +1695,91 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "206fa7fa4e239307c5c77808717c22494e936dd2bdef12e8a2a8479a1a852c56"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/authoring.md"
+            },
+            "selector": "section[Authoring%20evidence]"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "8aa3afa24e8686427a7d90ab0583b9a104e87c38f19fcb435f9bc8639d2de1c4"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/authoring.md"
+            },
+            "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "b0c513412b5034d9d4b586a4166a140337d8528e4a65f7df3ac2aa4c7ac38180"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/authoring.md"
+            },
+            "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "9df483682c3a45669eb743ae634c5397fe9ed4da4f4e19a1bd60802ef91cf319"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/authoring.md"
+            },
+            "selector": "section[Authoring%20evidence]/block@4762e90c8d2b"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "4762e90c8d2b1bda231eef251407034c94c85d05b7b4fa7e050e0bbee7094597"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/authoring.md"
+            },
+            "selector": "section[Authoring%20evidence]/block@dc75184663b9"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "dc75184663b9b0c29a763894342e9a004d10ed86782c46c0a160137cf60105fc"
         }
       ]
     },
@@ -855,12 +1808,29 @@
               "scheme": "repo",
               "location": "src/authoring/mod.rs"
             },
-            "selector": "struct[Prompt]"
+            "selector": "fn[fill]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "26992fd599d0736e233b62c0fd40f5dadf4499391aead30f3a9d837bb5dd7f07"
+          "value": "ddb9f7d8b975538facb755c7201d6c9905843f3894eb87415c8e1dda649b1118"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "impl[Prompt]/fn[joined]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f2a86b8af60b81e3a7a1d1b9cdcbfdfef105be5cb60cfef599d882e7f54ad0bc"
         }
       ]
     },
@@ -872,12 +1842,97 @@
               "scheme": "repo",
               "location": "md/requirements/authoring.md"
             },
-            "selector": "section[Authoring%20evidence]/block@8ad403f5608a/paragraph@4fe6c92ea392"
+            "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/paragraph@767e7bfb0a8d"
           }
         },
         {
           "scheme": "markdown-structural-v1:own-v1",
-          "value": "4fe6c92ea392c79b8522dbefdecbe0beffbf6e8b84200486cbe6610e6c2ee35e"
+          "value": "767e7bfb0a8d6e84206ebeed18219561f8b6cdab325834e94e8ed7c4260aaf28"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/authoring.md"
+            },
+            "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/block@ffd55cc6f8a6"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "ffd55cc6f8a6ad6cdb989f40f63a3964e3b9588468bed48fdb92281d52876a8a"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/authoring.md"
+            },
+            "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/block@ec9e1a40d9ed"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "ec9e1a40d9ed078e3f08a86f7d4a91920536424693bdd60972d0f0c868cfa450"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/authoring.md"
+            },
+            "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a/paragraph@543f8b9e6ac8"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "543f8b9e6ac8ebb5ef2dad4af2a8619b6c861511b94f9f92e400cf3e81137e78"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/authoring.md"
+            },
+            "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a/block@8079029012b9"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "8079029012b9c62df8fc98ad1572c44df35b3f2fae14e778426725dd4c31a86e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/authoring.md"
+            },
+            "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a/block@51c45f52dd01"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "51c45f52dd0176a50698dcb443e70d1dd174618f2639a6bc5d7e3f86fd00e4a8"
         }
       ]
     },
@@ -989,14 +2044,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "md/requirements/authoring.md"
+              "location": "crates/trust-but-verify/src/procedure.rs"
             },
-            "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a/block@8079029012b9"
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20ContextPhase>]/fn[context]"
           }
         },
         {
-          "scheme": "markdown-structural-v1:own-v1",
-          "value": "8079029012b9c62df8fc98ad1572c44df35b3f2fae14e778426725dd4c31a86e"
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "40ee4435e784f834abea244c54a5bcb4d17de21f805197b5532e500d619b7876"
         }
       ]
     },
@@ -1006,14 +2061,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "md/requirements/authoring.md"
+              "location": "crates/trust-but-verify/src/procedure.rs"
             },
-            "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Structural%20assessment]/block@9df483682c3a/block@51c45f52dd01"
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[message]"
           }
         },
         {
-          "scheme": "markdown-structural-v1:own-v1",
-          "value": "51c45f52dd0176a50698dcb443e70d1dd174618f2639a6bc5d7e3f86fd00e4a8"
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d10563706c13b762836e6aa6ee765f77e6cdeffb71d93857cb45c8b3c8e2e883"
         }
       ]
     },
@@ -1023,14 +2078,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "md/requirements/authoring.md"
+              "location": "src/authoring/inputs.rs"
             },
-            "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/paragraph@767e7bfb0a8d"
+            "selector": "enum[AssessmentKind]"
           }
         },
         {
-          "scheme": "markdown-structural-v1:own-v1",
-          "value": "767e7bfb0a8d6e84206ebeed18219561f8b6cdab325834e94e8ed7c4260aaf28"
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "aed056d39dce0a26b5b482f07241209ab66628988e83830866d7f9422f0c28c4"
         }
       ]
     },
@@ -1040,14 +2095,50 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "md/requirements/authoring.md"
+              "location": "src/authoring/inputs.rs"
             },
-            "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/block@ffd55cc6f8a6"
+            "selector": "impl[AssessmentKind]/fn[noun]"
           }
         },
         {
-          "scheme": "markdown-structural-v1:own-v1",
-          "value": "ffd55cc6f8a6ad6cdb989f40f63a3964e3b9588468bed48fdb92281d52876a8a"
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "356a144d1c200ed2d0f0dbafa7affd1f513692b72b986c8059e4ee97122b8c06"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/inputs.rs"
+            },
+            "selector": "enum[AssessmentKind]"
+          }
+        },
+        "Cites",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/inputs.rs"
+            },
+            "selector": "impl[AssessmentKind]/fn[noun]"
+          }
+        },
+        "Implements",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
         }
       ]
     },
@@ -1057,14 +2148,104 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "md/requirements/authoring.md"
+              "location": "crates/trust-but-verify/src/procedure.rs"
             },
-            "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/block@ec9e1a40d9ed"
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]"
           }
         },
         {
-          "scheme": "markdown-structural-v1:own-v1",
-          "value": "ec9e1a40d9ed078e3f08a86f7d4a91920536424693bdd60972d0f0c868cfa450"
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "13819c4675914551da6e0dde0cc498d09495c2f2124f3f03e353ca0cdfef866a"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "struct[AgentRequest]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "de177dfa339a07177205ff4d4f1ea0c90be27d8f167779365566996dde6b85b6"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[ToolAgent<P,%20T>]#2/fn[run_with_domain_tools]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cd6aad6d404e03666cd233feca81d302ccb7bce0dc053f4fe66ea3fc5f7ef79f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.agent-calls.agent_context"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "970f3374a7e4dd2add862da561bd7e7b87ed1c45f808e7ec3c2eb4d347eefb96"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "21dc2ac6543b2ee6e645b10655b5ea9342afb0ab9b4011b957bcdca88f7f0838"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "fn[run]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "3dc06c6dba13aac42ec7add468b17ea903f8d0ef1d00660174374edb509cd75d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Definition": "requirements.sdk.graph.running-criteria.validator"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "fccf7e4f4b7ad677067e7080c8396e547eb9e4b73d0a9455f6c5df4648d200a6"
         }
       ]
     },
@@ -1093,12 +2274,12 @@
               "scheme": "repo",
               "location": "src/authoring/mod.rs"
             },
-            "selector": "impl[Prompt]/fn[joined]"
+            "selector": "mod[tests]/fn[citation_reviews_use_their_prompt_and_record_the_item_and_citations]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "f2a86b8af60b81e3a7a1d1b9cdcbfdfef105be5cb60cfef599d882e7f54ad0bc"
+          "value": "c2ca3f5709addc8e3e0663ef18cf6b6a0eecaf4571465dfd6251d47211164537"
         }
       ]
     },
@@ -1127,29 +2308,12 @@
               "scheme": "repo",
               "location": "src/authoring/mod.rs"
             },
-            "selector": "mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]"
+            "selector": "mod[tests]/fn[structural_roots_select_inputs_and_version_the_reference_digest]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "0887725d2e64cf0cb4ded64ac7d6509d8e5d2523df7105ff1d95f629b9b37731"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/authoring/mod.rs"
-            },
-            "selector": "mod[tests]/fn[removing_either_root_changes_the_evidence_but_keeps_both_checks]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "8d15132f942ef80379ce33124cd1d76be0dd7e10a08e7510a2b3510ae8210982"
+          "value": "48a999f44debd2d532c05f3f4243cf4d9e508b3a08218c663a9d11a26d457f96"
         }
       ]
     },
@@ -1205,19 +2369,14 @@
       ]
     },
     {
-      "Node": [
+      "OutgoingEdges": [
         {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/authoring/mod.rs"
-            },
-            "selector": "fn[initial_prompt]"
-          }
+          "Requirement": "requirements.authoring.prompt_parts"
         },
+        "Tests",
         {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "68d7c4931dcb0b85a390494e78e73eb2e183b79b003ca7a022b59dc74585b025"
+          "scheme": "node-path-set-sha256-v1",
+          "value": "8ab6b7875dcdc9088081ebd928b47f86b0b0543b44938958e3d379399a9cb3fc"
         }
       ]
     },
@@ -1229,12 +2388,29 @@
               "scheme": "repo",
               "location": "src/authoring/mod.rs"
             },
-            "selector": "fn[criterion_prompt]"
+            "selector": "mod[tests]/fn[removing_either_root_changes_the_evidence_but_keeps_both_checks]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "b0accde5cdb646a7e29faf95e446b5a229bbaafd930a1fbb2c9436eec66a072e"
+          "value": "8d15132f942ef80379ce33124cd1d76be0dd7e10a08e7510a2b3510ae8210982"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "0887725d2e64cf0cb4ded64ac7d6509d8e5d2523df7105ff1d95f629b9b37731"
         }
       ]
     },
@@ -1252,6 +2428,40 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "e7b933e7079f26768eff59b9e33c51ab039110f392175cf1e26bb12d35d784d6"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "mod[tests]/fn[structural_assessments_and_confirmation_use_the_same_structural_contract]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f14d6912dfced8a00a13cf6a4e4856afb247a196f0419cfd07ae08da93606029"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "mod[tests]/fn[site_reviews_use_their_prompt_and_record_applies_and_the_site]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4c3083c2146dbb4dc265a6d7bdf0720f71f59c3038baaf322bd8acef368864ff"
         }
       ]
     },
@@ -1280,97 +2490,12 @@
               "scheme": "repo",
               "location": "src/authoring/mod.rs"
             },
-            "selector": "fn[shared_blocks]"
+            "selector": "fn[initial_prompt]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "71fcecf8a1071b6ac8af350021b205b64e3e45137a67a3547c3f89f7fcde9644"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/authoring/mod.rs"
-            },
-            "selector": "fn[subject_task]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "209d9cc6c0f3241b6db6ad0e3a1290ededd9c57123d314d4b162b980e77a31c5"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/authoring/mod.rs"
-            },
-            "selector": "fn[distributed_task]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "7f0686d3f19b00d9518ce440e8a345617da601a9f1148c287786de4ad13ddf59"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/authoring/mod.rs"
-            },
-            "selector": "fn[fill]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "ddb9f7d8b975538facb755c7201d6c9905843f3894eb87415c8e1dda649b1118"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/authoring/mod.rs"
-            },
-            "selector": "fn[distributed_background]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "12a24d35782f3834520db5077e587fda47011ff840e3e9848b498b5750156e48"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/authoring/sdk.rs"
-            },
-            "selector": "impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "21dc2ac6543b2ee6e645b10655b5ea9342afb0ab9b4011b957bcdca88f7f0838"
+          "value": "68d7c4931dcb0b85a390494e78e73eb2e183b79b003ca7a022b59dc74585b025"
         }
       ]
     }

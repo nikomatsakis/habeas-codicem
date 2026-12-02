@@ -1,6 +1,7 @@
 //! Outline profile tables: how a grammar's node kinds map onto outline nodes.
 
-use tree_sitter::{Language, Node};
+use tree_sitter::Node;
+use tree_sitter_language::LanguageFn;
 
 /// A profile-specific naming rule: the selector's name parts and the source to highlight.
 pub type CustomName = fn(Node<'_>, &str) -> Option<(Vec<String>, std::ops::Range<usize>)>;
@@ -87,8 +88,8 @@ pub struct Profile {
     pub fingerprint_scheme: &'static str,
     /// File extensions selecting this profile, without the dot.
     pub extensions: &'static [&'static str],
-    /// Grammar; `None` for the plain-text profile.
-    pub language: Option<fn() -> Language>,
+    /// Grammar used by the shared parser and search engine.
+    pub language: LanguageFn,
     /// Kind table.
     pub kinds: &'static [KindRule],
     /// Whether a grammar node is a comment.
@@ -162,7 +163,7 @@ pub fn normalized(text: &str) -> String {
 // ANCHOR: language-provider
 pub trait LanguageProvider: Sync {
     fn profile(&'static self) -> &'static Profile;
-    fn grammar(&self) -> fn() -> Language;
+    fn grammar(&self) -> LanguageFn;
 }
 // ANCHOR_END: language-provider
 

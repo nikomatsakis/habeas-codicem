@@ -14,46 +14,59 @@ use ast_grep_core::tree_sitter::{LanguageExt, StrDoc, TSLanguage};
 use ast_grep_core::{Language, Pattern, PatternError};
 use serde_json::{Map, Value};
 
+use crate::outline::OutlineLang;
 use crate::outline_engine::LegacyOutline;
-use crate::outline_engine::Profile;
+use tree_sitter_language::LanguageFn;
 
 // {cite}`habeas:util`
-/// An outline profile with a grammar, as an ast-grep language.
-#[derive(Clone, Copy, Debug)]
+/// Immutable grammar configuration, independent of provider names and lifetimes.
+#[derive(Clone)]
 pub struct QueryLanguage {
-    profile: &'static Profile,
-    grammar: fn() -> tree_sitter::Language,
+    grammar: tree_sitter::Language,
+    expando: char,
 }
 
 impl QueryLanguage {
-    /// The language named by an outline profile with a grammar.
-    pub fn named(name: &str) -> Result<Self, String> {
-        crate::outline_engine::profile::profiles()
-            .into_iter()
-            .find(|profile| profile.name == name)
-            .and_then(|profile| profile.language.map(|grammar| Self { profile, grammar }))
-            .ok_or_else(|| {
-                format!(
-                    "unknown structural search language {name:?}; expected one of {}",
-                    Self::names().join(", ")
-                )
-            })
-    }
-
-    // {cite}`habeas:util`
-    /// The names of the outline profiles with a grammar.
+    // {impl}`requirements.sdk.graph.search.StructuralRule`
     pub fn names() -> Vec<&'static str> {
         crate::outline_engine::profile::profiles()
             .into_iter()
-            .filter(|profile| profile.language.is_some())
-            .map(|profile| profile.name)
+            .map(|p| p.name)
             .collect()
     }
 
-    /// Extensions accepted by this rule's language.
-    pub fn extensions(&self) -> &[&str] {
-        self.profile.extensions
+    fn new(grammar: LanguageFn, expando: char) -> Self {
+        Self {
+            grammar: grammar.into(),
+            expando,
+        }
     }
+}
+
+// Fault injection is thread-local and consumed once, so parallel tests cannot
+// affect another parse. Production always calls ast-grep directly.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_NEXT_PARSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+// {impl}`requirements.sdk.outlines.language_provider.parsing`
+pub(crate) fn parse_tree(
+    grammar: LanguageFn,
+    source: &str,
+) -> Result<tree_sitter::Tree, crate::outline::OutlineError> {
+    let parse = || StrDoc::try_new(source, QueryLanguage::new(grammar, '$'));
+    #[cfg(test)]
+    let parse = || {
+        if FAIL_NEXT_PARSE.replace(false) {
+            Err("parser produced no tree".to_owned())
+        } else {
+            parse()
+        }
+    };
+    parse()
+        .map(|document| document.tree)
+        .map_err(|message| crate::outline::OutlineError { line: 1, message })
 }
 
 impl Language for QueryLanguage {
@@ -71,9 +84,11 @@ impl Language for QueryLanguage {
     /// Grammars where `$` cannot start an identifier parse metavariables
     /// under another character, as ast-grep's own language table does.
     fn expando_char(&self) -> char {
-        self.profile.expando_char
+        self.expando
     }
 
+    // {impl}`requirements.authoring.structural_search`
+    // {impl}`requirements.sdk.outlines.language_provider.metavariables`
     fn pre_process_pattern<'q>(&self, query: &'q str) -> Cow<'q, str> {
         let expando = self.expando_char();
         if expando == '$' {
@@ -82,32 +97,51 @@ impl Language for QueryLanguage {
         // Replace the `$` of `$A`, `$$A`, `$$$A`, `$_`, and `$$$`, keeping
         // other dollars as written.
         let mut processed = String::with_capacity(query.len());
-        let mut dollars = 0;
-        for character in query.chars() {
-            if character == '$' {
-                dollars += 1;
+        let mut characters = query.chars().peekable();
+        while let Some(character) = characters.next() {
+            if character != '$' {
+                processed.push(character);
                 continue;
             }
-            let replace = matches!(character, 'A'..='Z' | '_') || dollars == 3;
+            let mut dollars = 1;
+            while characters.next_if_eq(&'$').is_some() {
+                dollars += 1;
+            }
+            let mut name = String::new();
+            while let Some(character) = characters.next_if(|c| c.is_alphanumeric() || *c == '_') {
+                name.push(character);
+            }
+            let valid_name = name.starts_with(|c| matches!(c, 'A'..='Z' | '_'))
+                && name
+                    .chars()
+                    .all(|c| matches!(c, 'A'..='Z' | '0'..='9' | '_'));
+            let replace =
+                (1..=3).contains(&dollars) && (valid_name || (dollars == 3 && name.is_empty()));
             let sigil = if replace { expando } else { '$' };
             processed.extend(std::iter::repeat_n(sigil, dollars));
-            dollars = 0;
-            processed.push(character);
+            processed.push_str(&name);
         }
-        let sigil = if dollars == 3 { expando } else { '$' };
-        processed.extend(std::iter::repeat_n(sigil, dollars));
         Cow::Owned(processed)
     }
 
     fn build_pattern(&self, builder: &PatternBuilder) -> Result<Pattern, PatternError> {
-        builder.build(|source| StrDoc::try_new(source, *self))
+        builder.build(|source| StrDoc::try_new(source, self.clone()))
     }
 }
 
 impl LanguageExt for QueryLanguage {
     // {cite}`habeas:util`
     fn get_ts_language(&self) -> TSLanguage {
-        (self.grammar)()
+        self.grammar.clone()
+    }
+}
+
+type ExtensionRefs<'a> = Vec<&'a str>;
+self_cell::self_cell! {
+    struct Extensions {
+        owner: Vec<String>,
+        #[covariant]
+        dependent: ExtensionRefs,
     }
 }
 
@@ -116,6 +150,7 @@ impl LanguageExt for QueryLanguage {
 pub struct StructuralRule {
     language: QueryLanguage,
     core: RuleCore,
+    extensions: Extensions,
 }
 
 impl StructuralRule {
@@ -123,25 +158,54 @@ impl StructuralRule {
     /// and `constraints`, in the syntax of the pinned `ast-grep-config`.
     // {cite}`habeas:util`
     pub fn compile(language: &str, rule: &Map<String, Value>) -> Result<Self, String> {
-        Self::compile_language(QueryLanguage::named(language)?, rule)
+        let provider = crate::outline::languages::registry()
+            .named(language)
+            .ok_or_else(|| {
+                format!(
+                    "unknown structural search language {language:?}; expected one of {}",
+                    QueryLanguage::names().join(", ")
+                )
+            })?;
+        Self::compile_provider(provider, rule)
     }
 
-    /// Compile using the application's provider, without a global language list.
-    // {cite}`habeas:util`
-    pub fn compile_with(
+    // {impl}`requirements.sdk.outlines.language_provider.metavariables`
+    // {impl}`requirements.sdk.outlines.language_provider.metavariables.patterns`
+    // {impl}`requirements.sdk.graph.search.StructuralRule.external.lifetime`
+    // {impl}`requirements.sdk.graph.search.StructuralRule.external`
+    pub fn compile_with<L: OutlineLang>(
+        provider: &L,
+        rule: &Map<String, Value>,
+    ) -> Result<Self, String> {
+        Self::compile_language(
+            QueryLanguage::new(provider.grammar(), provider.expando_char()),
+            provider.extensions(),
+            rule,
+        )
+    }
+
+    // {impl}`requirements.sdk.outlines.language_provider.metavariables`
+    // {impl}`requirements.sdk.outlines.language_provider.metavariables.patterns`
+    pub(crate) fn compile_provider(
         provider: &'static dyn crate::outline_engine::LanguageProvider,
         rule: &Map<String, Value>,
     ) -> Result<Self, String> {
-        let profile = provider.profile();
-        let grammar = provider.grammar();
-        Self::compile_language(QueryLanguage { profile, grammar }, rule)
+        Self::compile_language(
+            QueryLanguage::new(provider.grammar(), provider.profile().expando_char),
+            provider.profile().extensions,
+            rule,
+        )
     }
 
-    // {cite}`habeas:util`
     fn compile_language(
         language: QueryLanguage,
+        extensions: &[&str],
         rule: &Map<String, Value>,
     ) -> Result<Self, String> {
+        // Check the ABI even for kind-only rules, which never parse a pattern.
+        tree_sitter::Parser::new()
+            .set_language(&language.grammar)
+            .map_err(|error| format!("cannot load grammar: {error}"))?;
         for key in rule.keys() {
             if !["rule", "utils", "constraints"].contains(&key.as_str()) {
                 return Err(format!(
@@ -155,18 +219,28 @@ impl StructuralRule {
         let serialized: SerializableRuleCore = serde_json::from_value(Value::Object(rule.clone()))
             .map_err(|error| format!("invalid ast-grep rule: {error}"))?;
         let core = serialized
-            .get_matcher(DeserializeEnv::new(language))
+            .get_matcher(DeserializeEnv::new(language.clone()))
             .map_err(|error| format!("invalid ast-grep rule: {}", error_chain(&error)))?;
-        Ok(Self { language, core })
+        let extensions = Extensions::new(
+            extensions.iter().map(|s| (*s).to_owned()).collect(),
+            |owned| owned.iter().map(String::as_str).collect(),
+        );
+        Ok(Self {
+            language,
+            core,
+            extensions,
+        })
     }
 
     // {cite}`habeas:util`
-    pub fn language(&self) -> &QueryLanguage {
-        &self.language
+    pub fn extensions(&self) -> &[&str] {
+        self.extensions.borrow_dependent()
     }
 
+    // {impl}`requirements.sdk.outlines.language_provider.structural_search.recovery`
     /// The byte ranges of every match in a source, in source order.
     // {cite}`habeas:util`
+    // {impl}`requirements.sdk.outlines.language_provider.structural_search`
     pub fn matches(&self, source: &str) -> Vec<Range<usize>> {
         let root = self.language.ast_grep(source);
         let mut ranges = root
@@ -230,6 +304,33 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    // {test}`requirements.sdk.outlines.language_provider.metavariables`
+    // {test}`requirements.sdk.outlines.language_provider.metavariables.patterns`
+    // {test}`requirements.sdk.outlines.language_provider.metavariables.literals`
+    #[test]
+    fn metavariable_prefixes_preserve_other_dollar_characters() {
+        let python = QueryLanguage::new(tree_sitter_python::LANGUAGE, 'µ');
+        assert_eq!(
+            python.pre_process_pattern("f($A, $$B, $$$C, $_, $$$)"),
+            "f(µA, µµB, µµµC, µ_, µµµ)"
+        );
+        assert_eq!(
+            python.pre_process_pattern("'$price' + '$' + '$$' + '$$$$NAME' + '$$$price' + '$Name'"),
+            "'$price' + '$' + '$$' + '$$$$NAME' + '$$$price' + '$Name'"
+        );
+        assert_eq!(python.pre_process_pattern("$$$"), "µµµ");
+        assert_eq!(python.pre_process_pattern("$"), "$");
+        let default = QueryLanguage::new(tree_sitter_rust::LANGUAGE, '$');
+        assert!(matches!(
+            default.pre_process_pattern("$A"),
+            Cow::Borrowed("$A")
+        ));
+    }
+
+    // {test}`requirements.sdk.outlines.language_provider.metavariables`
+    // {test}`requirements.sdk.graph.search.StructuralRule.compile`
+    // {test}`requirements.sdk.graph.search.StructuralRule.extensions`
+    // {test}`requirements.sdk.graph.search.StructuralRule.languages`
     // {test}`requirements.sdk.graph.search.StructuralRule`
     // {test}`requirements.authoring.structural_search`
     // {test}`requirements.references.distributed`
@@ -286,12 +387,13 @@ mod tests {
                 "key: value\n",
                 "key: value",
             ),
+            ("plain-text", json!({"kind": "word"}), "hi!", "hi!"),
         ] {
             let rule =
                 StructuralRule::compile(language, json!({"rule": rule}).as_object().unwrap())
                     .unwrap_or_else(|error| panic!("{language}: {error}"));
             tested.push(language);
-            assert!(!rule.extensions().is_empty());
+            assert_eq!(rule.extensions().is_empty(), language == "plain-text");
             for extension in rule.extensions() {
                 assert!(
                     !extension.is_empty() && !extension.starts_with('.'),
@@ -315,7 +417,7 @@ mod tests {
             (
                 "plain-text",
                 json!({"rule": {"kind": "x"}}),
-                "unknown structural search language",
+                "invalid ast-grep rule",
             ),
             ("rust", json!({}), "missing key \"rule\""),
             (

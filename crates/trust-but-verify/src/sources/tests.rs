@@ -116,6 +116,7 @@ impl SourceProvider for Memory {
     }
 }
 
+// {test}`requirements.sdk.graph.search.TextQuery.context_lines`
 // {test}`requirements.sdk.sources.provider`
 // {test}`requirements.sdk.sources.provider_defaults`
 // {test}`requirements.sdk.sources.provider_defaults.composition`
@@ -163,6 +164,7 @@ async fn defaults_use_provider_primitives_and_keep_one_parse_snapshot() {
     );
 }
 
+// {test}`requirements.sdk.graph.search.TextQuery.limit`
 // {test}`requirements.sdk.sources.provider_results.search_completeness`
 // {test}`requirements.sdk.sources.provider.errors`
 // {test}`requirements.sdk.sources.provider_results`
@@ -221,9 +223,11 @@ async fn completeness_is_false_only_when_a_match_is_omitted_and_errors_propagate
     assert!(parse_snapshot(&id("file"), unknown, &registry()).is_err());
 }
 
+// {test}`requirements.sdk.graph.search.source_scope.under`
 // {test}`requirements.sdk.sources.local_provider`
 // {test}`requirements.sdk.sources.source_addresses`
 // {test}`requirements.sdk.sources.provider_results.parse_snapshot`
+// {test}`requirements.sdk.graph.search.source_scope.components`
 #[tokio::test]
 async fn local_provider_scopes_paths_and_rejects_resources_outside_its_root() {
     let root = tempfile::tempdir().unwrap();
@@ -395,8 +399,8 @@ fn registered_grammars_match_their_profiles_and_parse_the_selected_language() {
                 .name,
             name
         );
-        let grammar = (provider.grammar())();
-        assert_eq!(grammar, (provider.profile().language.unwrap())());
+        let grammar: tree_sitter::Language = provider.grammar().into();
+        assert_eq!(grammar, provider.profile().language.into());
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&grammar).unwrap();
         let tree = parser.parse(text, None).unwrap();

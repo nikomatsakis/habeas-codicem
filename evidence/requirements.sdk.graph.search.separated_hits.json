@@ -1,7 +1,7 @@
 {
   "example": "{cite}`requirements.sdk.graph.search.declaration_spans`\n{cite}`requirements.sdk.graph.search.omissions`\n{cite}`requirements.sdk.graph.search.windows`\n\nThe agent calls `search_text({\"pattern\":\"hit\",\"window_bytes\":4})` on this source.\n\n```rust\n# struct Runner;\n# fn setup() {}\n# fn hit() {}\n# fn cleanup() {}\n# fn finish() {}\nimpl Runner {\n    fn run() {\n        setup();\n        hit(); hit();\n        cleanup();\n        hit();\n        finish();\n    }\n}\n```\n\nThe first two windows overlap. Together they include the space between the calls and the newline after the second semicolon. The third window is separated by omitted source. The agent receives one entry for `run`.\n\n```json\n{\"tag\":\"1\",\"node\":9,\"file\":\"src/lib.rs\",\"selector\":\"impl[Runner]/fn[run]\",\"excerpt\":\"fn run() {...    hit(); hit();\\n...    hit();\\n...}\"}\n```\n\n`read_node({\"node\":9})` reads the full function, including `cleanup();`.",
   "determination": true,
-  "rationale": "The example gives a concrete case: `search_text` with pattern `hit` and `window_bytes` 4, on the `impl Runner`/`fn run` source. It states the expected outcomes. The first two windows overlap and merge. The third window is separated by omitted source. The agent receives one entry for `run`. `read_node` returns the full function, including `cleanup();`.\n\n`mod[tests]/fn[separated_hit_windows_preserve_the_function_declaration]` in `crates/trust-but-verify/src/agent/project_sources.rs` is the only test reviewed. It is marked `{test}` for this example. It reproduces the example's source in `runner.rs` and calls `search_text` with `{\"pattern\":\"hit\",\"window_bytes\":4}`. It asserts that `matches` is exactly one entry with these fields:\n- tag `1`\n- the interned node for `runner.rs#impl[Runner]/fn[run]`\n- file `runner.rs`\n- selector `impl[Runner]/fn[run]`\n- excerpt `fn run() {...    hit(); hit();\\n...    hit();\\n...}`\n\nThat excerpt matches the example's JSON. Working through the source gives the same result:\n- The header `fn run() {` is kept.\n- The first two hit windows (4 bytes each side) merge into `    hit(); hit();\\n`. That keeps the space between the calls and the newline after the second semicolon.\n- `cleanup();` is omitted and marked `...`.\n- The third window `    hit();\\n` is kept, followed by `...` and the trailer `}`.\n\nAn implementation that did not merge overlapping windows, dropped the header or trailer, or emitted more than one entry would fail this assertion.\n\nThe test then calls `read_node` on the match. It asserts that the text equals the full function and contains `cleanup();`. It also asserts that the node read is `runner.rs#impl[Runner]/fn[run]`.\n\nThe test also runs `window_bytes` 0. That case is not part of the example but is consistent with `requirements.sdk.graph.search.windows` and `requirements.sdk.graph.search.omissions`. It expects `fn run() {...hit...hit...hit...}`. Between runs it overwrites the file, so the second run also checks that results come from the same snapshot.\n\nAll the example's stated outcomes are asserted, and I found no gap.",
+  "rationale": "The example `requirements.sdk.graph.search.separated_hits` gives a concrete search case and expected results: overlapping windows around the first two `hit` calls are retained together, the later hit remains separated by omitted source, search returns one entry for `run`, and reading it yields the full function including `cleanup();`. The test `crates/trust-but-verify/src/agent/project_sources.rs#mod[tests]/fn[separated_hit_windows_preserve_the_function_declaration]` exercises that same visible function body with `pattern: \"hit\"` and `window_bytes: 4`. Its exact `matches` assertion checks the single `run` entry and excerpt, including both retained adjacent hits and the ellipses separating the third hit. The subsequent `read_node` assertions check that the full function is returned and contains `cleanup();`. Its additional `window_bytes: 0` case also asserts the specified hit-only excerpt. The test uses a temporary filename rather than the sample `src/lib.rs`, without changing the behavior this example specifies.",
   "references": "28e95553d9b21cd1e0de729a2457866c63dd1d66f7c98d7570b1dab085f95551",
   "inputs": [
     {
@@ -51,7 +51,12 @@
       ],
       "text": [
         ":::{req} declaration_spans",
-        "An `OutlineItem` can supply a `header_span: Option<Span>` and a `trailer_span: Option<Span>` independently. Both use file-relative byte offsets within the item's span. Each language defines them for items with recognizable declaration syntax. In Rust, a function or braced `impl` header extends from the start of its declaration through the opening brace, and its trailer spans the closing brace. A `const` or `static` declaration can have a header through the `=` token. Either span can end within a line.",
+        "An `OutlineItem` can supply a `header_span: Option<Span>` and a",
+        "`trailer_span: Option<Span>` independently. Both use file-relative byte offsets",
+        "within the item's span. Either span can end within a line. Each language defines",
+        "them for items with recognizable declaration syntax; Rust follows",
+        "{cite}`requirements.sdk.graph.search.declaration_spans.rust.braced` and",
+        "{cite}`requirements.sdk.graph.search.declaration_spans.rust.assignment`.",
         ":::"
       ]
     },
@@ -75,7 +80,7 @@
         ":::{req} windows",
         "The agent's `search_text` tool accepts a nonnegative `window_bytes`, defaulting to 128. For a hit with byte span `[start, end)`, retain the hit and up to `window_bytes` of source immediately before `start` and after `end`. Clip the window to the enclosing item's span. Move a context boundary that splits a UTF-8 character inward to the nearest character boundary. With `window_bytes: 0`, only the hit spans and the available header and trailer contribute source to the excerpt.",
         "",
-        "Compute windows for all hits in the item from the same snapshot. Where windows touch or overlap, emit the contiguous source once. This preserves each hit and the text between nearby hits, including whitespace and newlines.",
+        "Windows for multiple hits follow {cite}`requirements.sdk.graph.search.windows.merge`.",
         ":::"
       ]
     },
@@ -83,6 +88,21 @@
       "file": "crates/trust-but-verify/src/agent/project_sources.rs",
       "item": "mod[tests]/fn[separated_hit_windows_preserve_the_function_declaration]",
       "hash": "1a9702e2ef2e866be27e54566db11c5f797bdac533f8e3439359ef3297dc7969"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/project_sources.rs",
+      "item": "",
+      "hash": "643b0cfb8bc0bee5ccfea324320314e926bf69ee4692d094d1ddbd2ff03645f0"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/project_sources.rs",
+      "item": "mod[tests]",
+      "hash": "f3a17d6fe113be9c2d67e52b45d7df5216dbe8bbf71d769d8eab2633573f2d96"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/project_sources.rs",
+      "item": "mod[tests]/fn[project]",
+      "hash": "13863d54a393bf163628089702835c9b2d694aa79d56b7a2941594cdd36f0cc3"
     }
   ],
   "format_version": 1,
@@ -129,7 +149,7 @@
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "ea907507c439391de79cb084ffa5454cb30b545aa73fe0b8eb224250be11ad4b"
+          "value": "2a075a703c6a65cc7328686c0ac27f72754081d2986380ff2d3493ddc3876c29"
         }
       ]
     },
@@ -151,7 +171,7 @@
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "97f462fc1dcb7f71de62a818a59db5c5c2259c6056344904e3423d7a1d18052e"
+          "value": "a977e014ebc98f9ee8e77d55abf0fa2a4f0fa45e35e358e2a3dfd84e6107480f"
         }
       ]
     },
@@ -169,6 +189,57 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "1a9702e2ef2e866be27e54566db11c5f797bdac533f8e3439359ef3297dc7969"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+            },
+            "selector": ""
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "537d22e4603a993659a60e52d63496d3e34cd54554b9d0c0e0d4c0bdc89538a2"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+            },
+            "selector": "mod[tests]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ee5ccb56859d625cccc0874326054f52b3ceb5a47d2c75dc5b3ace8f4b21abd3"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+            },
+            "selector": "mod[tests]/fn[project]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "13863d54a393bf163628089702835c9b2d694aa79d56b7a2941594cdd36f0cc3"
         }
       ]
     }

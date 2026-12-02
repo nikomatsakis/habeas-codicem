@@ -1,8 +1,8 @@
 {
   "requirement": "A tool MUST also accept `node` and `data` together. Look up the existing ID and compare its stored identity with the deserialized `data` using `D::NodeData` equality. Use that ID on a match. An unassigned ID, malformed data, or a mismatch produces a tool error, even if the supplied data would be valid on its own. A `path` address may include `location` and must be used separately from `node` and `data`.",
   "determination": true,
-  "rationale": "structural: The one structural obligation is the clause \"compare its stored identity with the deserialized `data` using `D::NodeData` equality\". Comparing serialized JSON or a canonical string would give the same results in most cases but would violate that clause. The other clauses (use the ID on a match, error on an unassigned ID, malformed data or mismatch, keep `path`/`location` separate from `node`/`data`) only specify observable behavior. The root `crates/trust-but-verify/src/agent/tools.rs#fn[node_argument]` meets the obligation. It deserializes `data` as `D::NodeData`. It looks up the stored data with `domain.cache().node_data(id)` and errors with \"unassigned node ID\" if there is none. It then compares with `given != stored.as_ref()`, which uses `D::NodeData` `PartialEq`, and errors on mismatch. It also rejects `path` combined with `node` or `data`, and `location` without `path`. The callers (`read_node`, the `outgoing_edges` dispatch in `Conversation::dispatch`, and `Session::dispatch` for `outline_source`) delegate to `node_argument`. They are reached from the marked root and need no marker of their own.\n\nbehavioral: The test `crates/trust-but-verify/src/agent/project_sources.rs#mod[tests]/fn[agent_node_addresses_round_trip_and_reject_inconsistent_identities_before_reads]` is marked `{test}` for the subject. It covers each obligation in `requirements.sdk.graph.validation-context.node_reference.consistency`.\n\n- **`node` and `data` together are accepted, and a match uses that ID.**\n  - The test reads `{node: method, data: \"parser.rs#impl[Parser]/fn[parse]\"}`.\n  - It also reads `{node: entry.node, data: entry.data}` for the file entry.\n  - For both, it asserts the text and dependencies equal those from the by-ID and by-data reads.\n- **A mismatch is an error.** `{node: entry.node, data: \"parser.rs#impl[Parser]\"}` pairs a real file ID with data that is valid on its own but names a different node. The test asserts it is an error.\n- **An unassigned ID is an error even when the data is valid.** `{node: 10000, data: entry.data}` pairs an unassigned ID with valid data. The test asserts it is an error.\n- **Malformed data is an error.** `{node: entry.node, data: false}` is asserted to be an error.\n- **`path` is used separately from `node` and `data`.**\n  - `{path, data}` and `{path, node}` are asserted to be errors.\n  - `{location}` without `path` is also an error.\n  - `{path, location}` and `{path}` alone are accepted and give the same results as the other forms.\n- **Errors are checked before any read.** The final assertion shows the domain's `reads` counter is unchanged after all the invalid addresses.\n\nThe assertions check both the success outcomes and the error outcomes. I found no unaddressed behavioral obligation. The one untested combination is `path` with both `node` and `data`. Both pairwise combinations with `path` are covered, so I don't count it as a gap.",
-  "references": "de68f7e6e84362b05c6b7bb82ab44b01d1905fcf2890a1d72b80e7c1e22a22ea",
+  "rationale": "structural: The requirement has one specific structural obligation: “Look up the existing ID and compare its stored identity with the deserialized data using `D::NodeData` equality. Use that ID on a match.” A behavior-preserving alternative would maintain a reverse index from `D::NodeData` to `NodeId`, resolve the supplied data through that index, and compare the resulting ID with the supplied ID, without looking up the supplied ID’s stored identity and comparing the two values. That would violate the prescribed lookup-and-equality method while yielding the same results if the reverse index mirrors the cache.\n\n`crates/trust-but-verify/src/agent/tools.rs#fn[node_argument]` supplies the required root and implements the prescribed method: it deserializes `data` as `D::NodeData`, resolves the supplied ID with `domain.cache().node_data(id)`, errors if that ID is unassigned, compares the given and stored values with `!=`, errors on mismatch, and returns the supplied ID on a match. `crates/trust-but-verify/src/domain.rs#trait[Domain]/type[NodeData]` constrains `NodeData` with `Eq`, and `crates/trust-but-verify/src/domain.rs#impl[ValidationCache<D>]/fn[node_data]` confirms the lookup returns the identity stored for that ID.\n\nThe remaining clauses require observable handling rather than another prescribed signature or library: malformed data and unassigned IDs error, a mismatch errors even if the data could be interned separately, and a path address may include `location` but is separate from `node` and `data`. The same root errors on deserialization failure, looks up and validates the existing ID before returning it, accepts `path` with optional `location`, and rejects combining a path with `node` or `data` (as well as `location` without `path`). The text does not require a particular function signature, representation, or library beyond the named `D::NodeData` equality. All obligations are supported by the supplied root.\n\nbehavioral: The test `crates/trust-but-verify/src/agent/project_sources.rs#mod[tests]/fn[agent_node_addresses_round_trip_and_reject_inconsistent_identities_before_reads]` is marked for `requirements.sdk.graph.validation-context.node_reference.consistency` and covers each behavioral clause. It passes a matching `node`/`data` pair from a listed source and asserts the result and dependencies match reading by ID, while also showing that the data identity works alone. It rejects an unassigned ID paired with valid data, malformed data both alone and paired with an assigned ID, and an ID paired with a different identity. That different identity is independently shown to be valid by a successful data-only read. The test asserts errors and that failed reads do not change the read count.\n\nThe same test successfully reads addresses with `path` and `location` (including an outline item), and rejects `path` combined separately with `data` and with `node`. The related `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[edge_and_outline_tools_accept_source_addresses_and_domain_data]` also exercises the path and data-only alternatives for `outgoing_edges` and `outline_source`. The shared address handling is in `crates/trust-but-verify/src/agent/tools.rs#fn[node_argument]`; the tool dispatches use that parser rather than adding separate node/data consistency behavior. Thus the test covers the conditional address-resolution behavior, and no additional requirement-specific scenario is left untested.",
+  "references": "784e750493bb8b0f4f045ce3bb56e40b9430f515df70e9499705e582f70a2c73",
   "inputs": [
     {
       "requirements": "requirements.sdk.graph.validation-context.node_reference.consistency",
@@ -21,19 +21,24 @@
       "hash": "b41f8ad0359baeb2e80df77d890593451f5e11d944f26082fd5908267886dd23"
     },
     {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]",
+      "hash": "5abdac8dda64bef8d024c61374aa97fffaff702fb143a55d50224c4b96b634de"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/type[NodeData]",
+      "hash": "9ba0b9dd205fef75690d47decc2bc1026e617bd4a2c5872d94c897dd14081895"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "impl[ValidationCache<D>]/fn[node_data]",
+      "hash": "b725a307bc950bfd41b741bf6ec0d009440682dcbdca849030d4c7f324e2d24d"
+    },
+    {
       "file": "crates/trust-but-verify/src/agent/project_sources.rs",
-      "item": "impl[Session<'_,%20D>/ToolSession<D>]/fn[dispatch]",
-      "hash": "1e9891fdbb67df918e9440e24bb4ccae95bc15d9677193dee3cc2c09feb845b5"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/tools.rs",
-      "item": "impl[SessionTools<'a,%20D>]/fn[read_node]",
-      "hash": "b999a065ceea7b75779e70f0347809fab9efa09b0276baa458269181e26f94cb"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/tools.rs",
-      "item": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[dispatch]",
-      "hash": "6d43b82a764c61f1316015f0fbc1b93fe17bcb02f4c46747de7f5748c4b4f8df"
+      "item": "mod[tests]/fn[attached_sources_map_a_nested_rust_method_to_its_domain_identity]",
+      "hash": "8aa8befa0bdb16fb7b1907f8617c9493e7428b77df5a87a47bacc5546cfa6d9b"
     },
     {
       "file": "crates/trust-but-verify/src/agent/project_sources.rs",
@@ -41,9 +46,106 @@
       "hash": "1cbb5271ef711f99b4cdf58db525ac3fe07d9c2bd659e1030ab40c96f91bab32"
     },
     {
+      "file": "crates/trust-but-verify/src/agent/project_sources.rs",
+      "item": "mod[tests]",
+      "hash": "adb821cbe98f11df26ad5216be2cc509bbaaa08d524013074298b71f7ef753cb"
+    },
+    {
+      "requirements": "requirements.sdk.graph.validation-context.file_node_arguments",
+      "matches": [
+        "requirements.sdk.graph.validation-context.file_node_arguments"
+      ],
+      "text": [
+        ":::{example} file_node_arguments",
+        "{cite}`requirements.sdk.graph.validation-context.node_reference`",
+        "{cite}`requirements.sdk.graph.validation-context.node_reference.consistency`",
+        "",
+        "Suppose `list_sources` returns `{\"node\":7,\"data\":{\"file\":\"src/parser.rs\"}}`. The agent can pass that entry unchanged to `read_node`. It can also pass `{\"node\":7}`, `{\"data\":{\"file\":\"src/parser.rs\"}}`, or `{\"path\":\"src/parser.rs\"}` to read the same root. On its first call it can read a method directly with `{\"path\":\"src/parser.rs\",\"location\":\"impl[Parser]/fn[parse]\"}`. Supplying `{\"node\":7,\"data\":{\"file\":\"src/other.rs\"}}` yields an identity mismatch.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.sdk.graph.validation-context.list_sources.behavior",
+      "matches": [
+        "requirements.sdk.graph.validation-context.list_sources.behavior"
+      ],
+      "text": [
+        ":::{req} list_sources.behavior",
+        "Each file entry pairs its assigned root ID with the domain identity serialized as a JSON value. The whole entry is a valid node argument under {cite}`requirements.sdk.graph.validation-context.node_reference.consistency`. Follow `next` to retrieve further pages.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.sdk.graph.validation-context.node_reference",
+      "matches": [
+        "requirements.sdk.graph.validation-context.node_reference"
+      ],
+      "text": [
+        ":::{req} node_reference",
+        "The harness represents a `NodeId<D>` as an unsigned integer. Each built-in tool that accepts a node accepts the same top-level address fields, alongside its own arguments (such as an edge `label`). `NodeAddress` in tool signatures denotes these alternatives:",
+        "",
+        "| Address fields | Resolution |",
+        "| --- | --- |",
+        "| `node` | Look up the assigned ID in the domain's cache. |",
+        "| `path`, optional `location` | Resolve the project-relative file within the domain's visible sources. `location` is its outline selector and defaults to the empty selector for the file root. Resolve the item, map its `OutlineData` through `Domain::source_node`, and intern the resulting identity. |",
+        "| `data` | Deserialize the JSON value as `D::NodeData` and intern it in the domain's cache. |",
+        "",
+        "For domains using the agent harness, the tool schema describes `data` using the domain’s JSON schema for `D::NodeData`. The harness uses the same JSON representation when returning and accepting an identity.",
+        "",
+        "Resolving an address is discovery. The requested operation determines which observations enter evidence. Invalid addresses, unavailable files, and unknown selectors produce tool errors before the requested operation runs.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.sdk.graph.validation-context.read_node.behavior",
+      "matches": [
+        "requirements.sdk.graph.validation-context.read_node.behavior"
+      ],
+      "text": [
+        ":::{req} read_node.behavior",
+        "The Rust caller receives the node's complete `D::NodeContent` or the domain's read error.",
+        "",
+        "The tool asks the domain to read the supplied node ID, including when an assigned ID first appears in the `read_node` call.",
+        "Each page’s `text` contains the next portion of the node’s formatted contents. Formatting follows",
+        "{cite}`requirements.sdk.graph.agent-calls.judge.rendering`.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.sdk.graph.validation-context.outgoing_edges.behavior",
+      "matches": [
+        "requirements.sdk.graph.validation-context.outgoing_edges.behavior"
+      ],
+      "text": [
+        ":::{req} outgoing_edges.behavior",
+        "The returned vector preserves order and duplicates. The fingerprint describes",
+        "the set of stable target paths under {cite}`requirements.sdk.graph.validation-context.snapshot`.",
+        "",
+        "Follow edges with `label` from the addressed node. The application's",
+        "`D::EdgeLabel` supplies the JSON schema for `label`. Each entry in `targets` is a node reference under {cite}`requirements.sdk.graph.validation-context.node_reference` that the agent can pass directly to `read_node` or `outgoing_edges`.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.sdk.graph.validation-context.outline_source.behavior",
+      "matches": [
+        "requirements.sdk.graph.validation-context.outline_source.behavior"
+      ],
+      "text": [
+        ":::{req} outline_source.behavior",
+        "The outline uses the file snapshot retained by the domain’s cache. Each item includes its kind and a reference the agent can pass to `read_node`. Follow `next` to see more items.",
+        ":::"
+      ]
+    },
+    {
       "file": "crates/trust-but-verify/src/agent/configured.rs",
       "item": "mod[tests]/fn[edge_and_outline_tools_accept_source_addresses_and_domain_data]",
       "hash": "9643956f2bd859adc317d6a725b882b8a0727e6d3699f6b1e41a8be50e4b5fef"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[dispatch]",
+      "hash": "6d43b82a764c61f1316015f0fbc1b93fe17bcb02f4c46747de7f5748c4b4f8df"
     }
   ],
   "criteria": {
@@ -57,7 +159,7 @@
             },
             {
               "scheme": "habeas-reference-set-v1",
-              "value": "de68f7e6e84362b05c6b7bb82ab44b01d1905fcf2890a1d72b80e7c1e22a22ea"
+              "value": "784e750493bb8b0f4f045ce3bb56e40b9430f515df70e9499705e582f70a2c73"
             }
           ]
         },
@@ -95,14 +197,120 @@
               "Source": {
                 "resource": {
                   "scheme": "repo",
-                  "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+                  "location": "crates/trust-but-verify/src/domain.rs"
                 },
-                "selector": "impl[Session<'_,%20D>/ToolSession<D>]/fn[dispatch]"
+                "selector": "trait[Domain]"
               }
             },
             {
               "scheme": "rust-structural-v1:own-v1",
-              "value": "1e9891fdbb67df918e9440e24bb4ccae95bc15d9677193dee3cc2c09feb845b5"
+              "value": "791fd1acb425a19e2d261ab268c1a080ac7f19b8e8a6906c4407d8b6723e6264"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/domain.rs"
+                },
+                "selector": "trait[Domain]/type[NodeData]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "9ba0b9dd205fef75690d47decc2bc1026e617bd4a2c5872d94c897dd14081895"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/domain.rs"
+                },
+                "selector": "impl[ValidationCache<D>]/fn[node_data]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "b725a307bc950bfd41b741bf6ec0d009440682dcbdca849030d4c7f324e2d24d"
+            }
+          ]
+        }
+      ],
+      "output": {
+        "status": "success",
+        "rationale": "The requirement has one specific structural obligation: “Look up the existing ID and compare its stored identity with the deserialized data using `D::NodeData` equality. Use that ID on a match.” A behavior-preserving alternative would maintain a reverse index from `D::NodeData` to `NodeId`, resolve the supplied data through that index, and compare the resulting ID with the supplied ID, without looking up the supplied ID’s stored identity and comparing the two values. That would violate the prescribed lookup-and-equality method while yielding the same results if the reverse index mirrors the cache.\n\n`crates/trust-but-verify/src/agent/tools.rs#fn[node_argument]` supplies the required root and implements the prescribed method: it deserializes `data` as `D::NodeData`, resolves the supplied ID with `domain.cache().node_data(id)`, errors if that ID is unassigned, compares the given and stored values with `!=`, errors on mismatch, and returns the supplied ID on a match. `crates/trust-but-verify/src/domain.rs#trait[Domain]/type[NodeData]` constrains `NodeData` with `Eq`, and `crates/trust-but-verify/src/domain.rs#impl[ValidationCache<D>]/fn[node_data]` confirms the lookup returns the identity stored for that ID.\n\nThe remaining clauses require observable handling rather than another prescribed signature or library: malformed data and unassigned IDs error, a mismatch errors even if the data could be interned separately, and a path address may include `location` but is separate from `node` and `data`. The same root errors on deserialization failure, looks up and validates the existing ID before returning it, accepts `path` with optional `location`, and rejects combining a path with `node` or `data` (as well as `location` without `path`). The text does not require a particular function signature, representation, or library beyond the named `D::NodeData` equality. All obligations are supported by the supplied root."
+      }
+    },
+    "behavioral": {
+      "revision": "habeas-review-v1",
+      "dependencies": [
+        {
+          "Node": [
+            {
+              "ReferenceSet": "requirements.sdk.graph.validation-context.node_reference.consistency"
+            },
+            {
+              "scheme": "habeas-reference-set-v1",
+              "value": "784e750493bb8b0f4f045ce3bb56e40b9430f515df70e9499705e582f70a2c73"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Requirement": "requirements.sdk.graph.validation-context.node_reference.consistency"
+            },
+            {
+              "scheme": "habeas-input-v1",
+              "value": "3835409a30ddc775ca778bb091691fc4bf17ce25d566eab9d7d613e0bb5c467f"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+                },
+                "selector": "mod[tests]/fn[attached_sources_map_a_nested_rust_method_to_its_domain_identity]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "8aa8befa0bdb16fb7b1907f8617c9493e7428b77df5a87a47bacc5546cfa6d9b"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.sdk.graph.validation-context.node_reference.consistency"
+            },
+            "Tests",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "cb219181256b0bf3228ef34349ad6bfa77e56185aee00c0fcf25ff2951aa2667"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.sdk.graph.validation-context.node_reference.consistency"
+            },
+            "Implements",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "c77611a2d702703d7ae452be866d5da21497529db5a1b8be0c5231dbf064c562"
             }
           ]
         },
@@ -114,12 +322,165 @@
                   "scheme": "repo",
                   "location": "crates/trust-but-verify/src/agent/tools.rs"
                 },
-                "selector": "impl[SessionTools<'a,%20D>]/fn[read_node]"
+                "selector": "fn[node_argument]"
               }
             },
             {
               "scheme": "rust-structural-v1:own-v1",
-              "value": "b999a065ceea7b75779e70f0347809fab9efa09b0276baa458269181e26f94cb"
+              "value": "b41f8ad0359baeb2e80df77d890593451f5e11d944f26082fd5908267886dd23"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.sdk.graph.validation-context.node_reference.consistency"
+            },
+            "AcknowledgedGap",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+                },
+                "selector": "mod[tests]/fn[agent_node_addresses_round_trip_and_reject_inconsistent_identities_before_reads]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "1cbb5271ef711f99b4cdf58db525ac3fe07d9c2bd659e1030ab40c96f91bab32"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+                },
+                "selector": "mod[tests]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "ee5ccb56859d625cccc0874326054f52b3ceb5a47d2c75dc5b3ace8f4b21abd3"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.sdk.graph.validation-context.node_reference.consistency"
+            },
+            "Cites",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "1b778efd76c01878be08593fa6c42d199d01faac061ae9aca37e16b3262430ac"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.sdk.graph.validation-context.node_reference.consistency"
+            },
+            "Mandatory",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "6c95b3b261148b8a2b6eacac23ab413fee29b243408bee7e3f4462b5026e4b5c"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Requirement": "requirements.sdk.graph.validation-context.file_node_arguments"
+            },
+            {
+              "scheme": "habeas-input-v1",
+              "value": "c7fc8358484df0e3a972deba302cfad47b8f762949faca9c0bdbb2d24129fe6c"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Requirement": "requirements.sdk.graph.validation-context.list_sources.behavior"
+            },
+            {
+              "scheme": "habeas-input-v1",
+              "value": "3192db539bfec50f7713c34fc74901264fa66130abb0817cfb1e0139f197eb0f"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Requirement": "requirements.sdk.graph.validation-context.node_reference"
+            },
+            {
+              "scheme": "habeas-input-v1",
+              "value": "c620d2dfecfa08991060b45c3970a5375bf7d3f87bd288f41705003578ec3546"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Requirement": "requirements.sdk.graph.validation-context.read_node.behavior"
+            },
+            {
+              "scheme": "habeas-input-v1",
+              "value": "eb2857e5f169ec6a2bf6d779768245f01d0483bd0bcbf6a334f73c6ac71fc703"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Requirement": "requirements.sdk.graph.validation-context.outgoing_edges.behavior"
+            },
+            {
+              "scheme": "habeas-input-v1",
+              "value": "d9bc661296ff34cd17b6b9bbbb4e5e0e7c63fada4855bf374ff78914fc386304"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Requirement": "requirements.sdk.graph.validation-context.outline_source.behavior"
+            },
+            {
+              "scheme": "habeas-input-v1",
+              "value": "14a8093e6022143c84bc92faf95e8d8674013a49299b1697df8a6b602fb5f27e"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/configured.rs"
+                },
+                "selector": "mod[tests]/fn[edge_and_outline_tools_accept_source_addresses_and_domain_data]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "905471d3a1d3e9eab55f128d60ea4499e90ecade9f1a23414c9b71e01c6f2b80"
             }
           ]
         },
@@ -143,55 +504,7 @@
       ],
       "output": {
         "status": "success",
-        "rationale": "The one structural obligation is the clause \"compare its stored identity with the deserialized `data` using `D::NodeData` equality\". Comparing serialized JSON or a canonical string would give the same results in most cases but would violate that clause. The other clauses (use the ID on a match, error on an unassigned ID, malformed data or mismatch, keep `path`/`location` separate from `node`/`data`) only specify observable behavior. The root `crates/trust-but-verify/src/agent/tools.rs#fn[node_argument]` meets the obligation. It deserializes `data` as `D::NodeData`. It looks up the stored data with `domain.cache().node_data(id)` and errors with \"unassigned node ID\" if there is none. It then compares with `given != stored.as_ref()`, which uses `D::NodeData` `PartialEq`, and errors on mismatch. It also rejects `path` combined with `node` or `data`, and `location` without `path`. The callers (`read_node`, the `outgoing_edges` dispatch in `Conversation::dispatch`, and `Session::dispatch` for `outline_source`) delegate to `node_argument`. They are reached from the marked root and need no marker of their own."
-      }
-    },
-    "behavioral": {
-      "revision": "habeas-review-v1",
-      "dependencies": [
-        {
-          "Node": [
-            {
-              "ReferenceSet": "requirements.sdk.graph.validation-context.node_reference.consistency"
-            },
-            {
-              "scheme": "habeas-reference-set-v1",
-              "value": "de68f7e6e84362b05c6b7bb82ab44b01d1905fcf2890a1d72b80e7c1e22a22ea"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Requirement": "requirements.sdk.graph.validation-context.node_reference.consistency"
-            },
-            {
-              "scheme": "habeas-input-v1",
-              "value": "3835409a30ddc775ca778bb091691fc4bf17ce25d566eab9d7d613e0bb5c467f"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Source": {
-                "resource": {
-                  "scheme": "repo",
-                  "location": "crates/trust-but-verify/src/agent/project_sources.rs"
-                },
-                "selector": "mod[tests]/fn[agent_node_addresses_round_trip_and_reject_inconsistent_identities_before_reads]"
-              }
-            },
-            {
-              "scheme": "rust-structural-v1:own-v1",
-              "value": "1cbb5271ef711f99b4cdf58db525ac3fe07d9c2bd659e1030ab40c96f91bab32"
-            }
-          ]
-        }
-      ],
-      "output": {
-        "status": "success",
-        "rationale": "The test `crates/trust-but-verify/src/agent/project_sources.rs#mod[tests]/fn[agent_node_addresses_round_trip_and_reject_inconsistent_identities_before_reads]` is marked `{test}` for the subject. It covers each obligation in `requirements.sdk.graph.validation-context.node_reference.consistency`.\n\n- **`node` and `data` together are accepted, and a match uses that ID.**\n  - The test reads `{node: method, data: \"parser.rs#impl[Parser]/fn[parse]\"}`.\n  - It also reads `{node: entry.node, data: entry.data}` for the file entry.\n  - For both, it asserts the text and dependencies equal those from the by-ID and by-data reads.\n- **A mismatch is an error.** `{node: entry.node, data: \"parser.rs#impl[Parser]\"}` pairs a real file ID with data that is valid on its own but names a different node. The test asserts it is an error.\n- **An unassigned ID is an error even when the data is valid.** `{node: 10000, data: entry.data}` pairs an unassigned ID with valid data. The test asserts it is an error.\n- **Malformed data is an error.** `{node: entry.node, data: false}` is asserted to be an error.\n- **`path` is used separately from `node` and `data`.**\n  - `{path, data}` and `{path, node}` are asserted to be errors.\n  - `{location}` without `path` is also an error.\n  - `{path, location}` and `{path}` alone are accepted and give the same results as the other forms.\n- **Errors are checked before any read.** The final assertion shows the domain's `reads` counter is unchanged after all the invalid addresses.\n\nThe assertions check both the success outcomes and the error outcomes. I found no unaddressed behavioral obligation. The one untested combination is `path` with both `node` and `data`. Both pairwise combinations with `path` are covered, so I don't count it as a gap."
+        "rationale": "The test `crates/trust-but-verify/src/agent/project_sources.rs#mod[tests]/fn[agent_node_addresses_round_trip_and_reject_inconsistent_identities_before_reads]` is marked for `requirements.sdk.graph.validation-context.node_reference.consistency` and covers each behavioral clause. It passes a matching `node`/`data` pair from a listed source and asserts the result and dependencies match reading by ID, while also showing that the data identity works alone. It rejects an unassigned ID paired with valid data, malformed data both alone and paired with an assigned ID, and an ID paired with a different identity. That different identity is independently shown to be valid by a successful data-only read. The test asserts errors and that failed reads do not change the read count.\n\nThe same test successfully reads addresses with `path` and `location` (including an outline item), and rejects `path` combined separately with `data` and with `node`. The related `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[edge_and_outline_tools_accept_source_addresses_and_domain_data]` also exercises the path and data-only alternatives for `outgoing_edges` and `outline_source`. The shared address handling is in `crates/trust-but-verify/src/agent/tools.rs#fn[node_argument]`; the tool dispatches use that parser rather than adding separate node/data consistency behavior. Thus the test covers the conditional address-resolution behavior, and no additional requirement-specific scenario is left untested."
       }
     }
   },
@@ -205,7 +518,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "de68f7e6e84362b05c6b7bb82ab44b01d1905fcf2890a1d72b80e7c1e22a22ea"
+          "value": "784e750493bb8b0f4f045ce3bb56e40b9430f515df70e9499705e582f70a2c73"
         }
       ]
     },
@@ -243,48 +556,101 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "791fd1acb425a19e2d261ab268c1a080ac7f19b8e8a6906c4407d8b6723e6264"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/type[NodeData]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9ba0b9dd205fef75690d47decc2bc1026e617bd4a2c5872d94c897dd14081895"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "impl[ValidationCache<D>]/fn[node_data]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b725a307bc950bfd41b741bf6ec0d009440682dcbdca849030d4c7f324e2d24d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "crates/trust-but-verify/src/agent/project_sources.rs"
             },
-            "selector": "impl[Session<'_,%20D>/ToolSession<D>]/fn[dispatch]"
+            "selector": "mod[tests]/fn[attached_sources_map_a_nested_rust_method_to_its_domain_identity]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "1e9891fdbb67df918e9440e24bb4ccae95bc15d9677193dee3cc2c09feb845b5"
+          "value": "8aa8befa0bdb16fb7b1907f8617c9493e7428b77df5a87a47bacc5546cfa6d9b"
         }
       ]
     },
     {
-      "Node": [
+      "OutgoingEdges": [
         {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/tools.rs"
-            },
-            "selector": "impl[SessionTools<'a,%20D>]/fn[read_node]"
-          }
+          "Requirement": "requirements.sdk.graph.validation-context.node_reference.consistency"
         },
+        "Tests",
         {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "b999a065ceea7b75779e70f0347809fab9efa09b0276baa458269181e26f94cb"
+          "scheme": "node-path-set-sha256-v1",
+          "value": "cb219181256b0bf3228ef34349ad6bfa77e56185aee00c0fcf25ff2951aa2667"
         }
       ]
     },
     {
-      "Node": [
+      "OutgoingEdges": [
         {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/tools.rs"
-            },
-            "selector": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[dispatch]"
-          }
+          "Requirement": "requirements.sdk.graph.validation-context.node_reference.consistency"
         },
+        "Implements",
         {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "6d43b82a764c61f1316015f0fbc1b93fe17bcb02f4c46747de7f5748c4b4f8df"
+          "scheme": "node-path-set-sha256-v1",
+          "value": "c77611a2d702703d7ae452be866d5da21497529db5a1b8be0c5231dbf064c562"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.sdk.graph.validation-context.node_reference.consistency"
+        },
+        "AcknowledgedGap",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
         }
       ]
     },
@@ -306,14 +672,109 @@
       ]
     },
     {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+            },
+            "selector": "mod[tests]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ee5ccb56859d625cccc0874326054f52b3ceb5a47d2c75dc5b3ace8f4b21abd3"
+        }
+      ]
+    },
+    {
       "OutgoingEdges": [
         {
           "Requirement": "requirements.sdk.graph.validation-context.node_reference.consistency"
         },
-        "Tests",
+        "Cites",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "202b458451df0ad03404b198698b66186cb9df4437938a252a68c6f0b745a8ee"
+          "value": "1b778efd76c01878be08593fa6c42d199d01faac061ae9aca37e16b3262430ac"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.sdk.graph.validation-context.node_reference.consistency"
+        },
+        "Mandatory",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "6c95b3b261148b8a2b6eacac23ab413fee29b243408bee7e3f4462b5026e4b5c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.validation-context.file_node_arguments"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "c7fc8358484df0e3a972deba302cfad47b8f762949faca9c0bdbb2d24129fe6c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.validation-context.list_sources.behavior"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "3192db539bfec50f7713c34fc74901264fa66130abb0817cfb1e0139f197eb0f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.validation-context.node_reference"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "c620d2dfecfa08991060b45c3970a5375bf7d3f87bd288f41705003578ec3546"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.validation-context.read_node.behavior"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "eb2857e5f169ec6a2bf6d779768245f01d0483bd0bcbf6a334f73c6ac71fc703"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.validation-context.outgoing_edges.behavior"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "d9bc661296ff34cd17b6b9bbbb4e5e0e7c63fada4855bf374ff78914fc386304"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.validation-context.outline_source.behavior"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "14a8093e6022143c84bc92faf95e8d8674013a49299b1697df8a6b602fb5f27e"
         }
       ]
     },
@@ -335,14 +796,19 @@
       ]
     },
     {
-      "OutgoingEdges": [
+      "Node": [
         {
-          "Requirement": "requirements.sdk.graph.validation-context.node_reference.consistency"
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[dispatch]"
+          }
         },
-        "Implements",
         {
-          "scheme": "node-path-set-sha256-v1",
-          "value": "c77611a2d702703d7ae452be866d5da21497529db5a1b8be0c5231dbf064c562"
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "6d43b82a764c61f1316015f0fbc1b93fe17bcb02f4c46747de7f5748c4b4f8df"
         }
       ]
     }

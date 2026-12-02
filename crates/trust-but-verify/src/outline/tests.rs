@@ -52,6 +52,8 @@ fn profile_rules_map_only_matching_contexts_and_keep_other_nodes_transparent() {
     assert!(message.contains("malformed percent escape"), "{message}");
 }
 
+// {test}`requirements.sdk.sources.python.fingerprints`
+// {test}`requirements.sdk.sources.rust.fingerprints`
 // {test}`requirements.references.structural_hash`
 // {test}`requirements.sdk.sources.plain-text.fingerprints`
 #[test]
@@ -62,6 +64,20 @@ fn hashes_include_grammar_kinds_nesting_and_sha256_digests() {
     assert_ne!(
         rust.nodes[0].structural_hash,
         python.nodes[0].structural_hash
+    );
+    let encode_kind = |kind| {
+        let mut encoder = super::hash::Encoder::new();
+        encoder.kind(kind);
+        encoder.words("same text");
+        encoder.end();
+        encoder.finish()
+    };
+    assert_ne!(encode_kind("identifier"), encode_kind("string_literal"));
+    let ordered = outline("sample.rs", "fn f() { first(); second(); }");
+    let reordered = outline("sample.rs", "fn f() { second(); first(); }");
+    assert_ne!(
+        ordered.nodes[0].structural_hash,
+        reordered.nodes[0].structural_hash
     );
     let mut nested = super::hash::Encoder::new();
     nested.kind("a");
@@ -126,6 +142,7 @@ fn every_profile_mapping_is_documented() {
             "markdown" => "Markdown",
             "toml" => "TOML",
             "yaml" => "YAML",
+            "plain-text" => "Plain text",
             name => panic!("undocumented profile {name}"),
         };
         for extension in profile.extensions {
@@ -168,6 +185,7 @@ fn every_profile_mapping_is_documented() {
     assert!(
         reference.contains("`use` declarations and item-position macro invocations are anonymous")
     );
+    assert!(reference.contains("Siblings whose segments would otherwise be identical gain `#1`, `#2`, and so on in source order"));
     assert!(reference.contains("Modules are never resolved across files."));
 }
 
@@ -262,8 +280,6 @@ extern crate core;
         "extern[Rust]/fn[other]",
         "fn[outer]",
         "fn[outer]/fn[inner]",
-        "fn[repeated]#1",
-        "fn[repeated]#2",
         "macro[make]",
         "union[U]",
         "enum[E]",
@@ -331,6 +347,7 @@ fn identity_hashes_include_own_attached_siblings_but_not_descendants() {
     assert_eq!(structural, identity);
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.positions`
 // {test}`requirements.references.selector_use`
 // {test}`requirements.references.outline_selectors`
 // {test}`requirements.references.structural_hash`
@@ -461,6 +478,8 @@ fn editing_a_doc_comment_word_changes_the_hash() {
     );
 }
 
+// {test}`requirements.sdk.sources.toml.fingerprints`
+// {test}`requirements.sdk.sources.yaml.fingerprints`
 // {test}`requirements.references.structural_hash`
 // {test}`requirements.sdk.sources.rust.fingerprints`
 #[test]
@@ -542,10 +561,21 @@ fn comment_owner(outline: &LegacyOutline, source: &str, needle: &str) -> String 
         .iter()
         .find(|comment| comment.byte_start <= start && start < comment.byte_end)
         .unwrap_or_else(|| panic!("no comment contains {needle:?}"));
-    outline.nodes[comment.owner].selector.clone()
+    let public = crate::outline::Outline::from_legacy(outline.clone());
+    let expected = crate::outline::Span::new(comment.byte_start, comment.byte_end);
+    let attachments = &public.items[comment.owner].attachments;
+    assert!(attachments.iter().any(|attachment| attachment.kind
+        == crate::outline::AttachmentKind::Comment
+        && attachment.span == expected));
+    assert_eq!(
+        &source[expected],
+        &source[comment.byte_start..comment.byte_end]
+    );
+    public.items[comment.owner].selector.clone()
 }
 
 // {test}`requirements.references.outline_comments`
+// {test}`requirements.sdk.outlines.attachments.comments`
 // {test}`requirements.sdk.sources.rust.items`
 #[test]
 fn comment_runs_belong_to_the_next_node_or_their_container() {
@@ -564,6 +594,7 @@ fn third() {
 
 mod m {
     //! Module docs.
+    /*! Nested block docs. */
     // above inner
     fn inner() {}
 
@@ -580,6 +611,7 @@ mod m {
     assert_eq!(owner("inside third"), "fn[third]");
     assert_eq!(owner("floating"), "mod[m]");
     assert_eq!(owner("Module docs"), "mod[m]");
+    assert_eq!(owner("Nested block docs"), "mod[m]");
     assert_eq!(owner("above inner"), "mod[m]/fn[inner]");
     assert_eq!(owner("alone in m"), "mod[m]");
     assert_eq!(owner("final"), "");
@@ -598,6 +630,7 @@ mod m {
 }
 
 // {test}`requirements.references.outline_comments`
+// {test}`requirements.sdk.outlines.attachments.comments`
 #[test]
 fn comment_between_two_fns_belongs_to_the_next() {
     let source = "fn a() {}\n// one\n// two\nfn b() {}\n";
@@ -607,6 +640,7 @@ fn comment_between_two_fns_belongs_to_the_next() {
 }
 
 // {test}`requirements.references.outline_comments`
+// {test}`requirements.sdk.outlines.attachments.comments`
 #[test]
 fn trailing_comment_after_last_fn_in_mod_belongs_to_the_mod() {
     let source = "mod m {\n    fn a() {}\n    // tail\n}\nfn b() {}\n";
@@ -615,6 +649,7 @@ fn trailing_comment_after_last_fn_in_mod_belongs_to_the_mod() {
 }
 
 // {test}`requirements.references.outline_comments`
+// {test}`requirements.sdk.outlines.attachments.comments`
 #[test]
 fn top_level_comment_with_nothing_after_belongs_to_the_root() {
     let source = "fn a() {}\n// tail\n";
@@ -625,6 +660,7 @@ fn top_level_comment_with_nothing_after_belongs_to_the_root() {
 }
 
 // {test}`requirements.references.outline_comments`
+// {test}`requirements.sdk.outlines.attachments.comments`
 #[test]
 fn comment_after_code_on_a_line_belongs_to_that_lines_node() {
     let source = "\
@@ -670,12 +706,16 @@ fn line_queries_find_innermost_nodes() {
     assert!(outline.innermost_at_line(99).is_empty());
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.positions`
+// {test}`requirements.sdk.sources.plain-text.items.selectors`
+// {test}`requirements.sdk.outlines.selector_syntax.lines`
 // {test}`requirements.references.outlines`
 // {test}`requirements.references.outline_selectors`
 // {test}`requirements.sdk.sources.plain-text.items`
 // {test}`requirements.sdk.sources.plain-text.fingerprints`
 // {test}`requirements.sdk.outlines.selector_syntax`
 #[test]
+// {test}`requirements.references.structural_hash`
 fn plain_text_lines_are_interchangeable_anonymous_nodes() {
     let outline = outline("notes.txt", "alpha\n\n  beta  \nalpha\n");
     let selectors = selectors(&outline);
@@ -697,6 +737,7 @@ fn plain_text_lines_are_interchangeable_anonymous_nodes() {
     assert_eq!(outline.innermost_at_line(3), [2]);
 }
 
+// {test}`requirements.sdk.outlines.language_provider.recovery`
 // {test}`requirements.references.outlines`
 // {test}`requirements.sdk.outlines.Outline`
 #[test]
@@ -810,9 +851,11 @@ fn css_profile_names_rules_by_normalized_selectors() {
     );
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.positions`
 // {test}`requirements.references.outlines`
 // {test}`requirements.sdk.sources.markdown.sections`
 #[test]
+// {test}`requirements.references.structural_hash`
 fn markdown_profile_nests_sections_by_heading() {
     let source = "---\ntitle: x\n---\nintro\n\n# Head  *one*\npara\n<!-- note -->\n## Sub\ntext\n";
     let outline = outline("a.md", source);
@@ -881,9 +924,12 @@ fn toml_and_yaml_profiles_name_keys() {
     );
 }
 
+// {test}`requirements.sdk.sources.yaml.items`
+// {test}`requirements.sdk.outlines.selector_syntax.anonymous`
 // {test}`requirements.references.outline_selectors`
 // {test}`requirements.sdk.outlines.selector_syntax`
 #[test]
+// {test}`requirements.references.structural_hash`
 fn anonymous_container_selectors_use_identity_hashes_and_survive_descendant_edits() {
     let before = outline("a.yml", "items:\n  - f: 1\n");
     let after = outline("a.yml", "items:\n  - f: 200\n");
@@ -905,6 +951,7 @@ fn anonymous_container_selectors_use_identity_hashes_and_survive_descendant_edit
     assert!(after.resolve(&format!("{}/pair[f]", node.selector)).is_ok());
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.positions`
 // {test}`requirements.references.rust_item_selectors`
 // {test}`requirements.references.selector_nested`
 // {test}`requirements.references.selector_impl_and_trait`
@@ -945,8 +992,6 @@ fn outer() { fn inner() {} }
         "extern[C]/fn[puts]",
         "fn[outer]",
         "fn[outer]/fn[inner]",
-        "fn[repeated]#1",
-        "fn[repeated]#2",
     ] {
         assert!(
             selectors.contains(&selector.to_owned()),
@@ -973,6 +1018,7 @@ fn markdown_hashes_include_paragraph_text_between_punctuation_tokens() {
 
 // {test}`requirements.references.outlines`
 // {test}`requirements.references.outline_comments`
+// {test}`requirements.sdk.outlines.attachments.comments`
 // {test}`requirements.sdk.sources.rust.items`
 #[test]
 fn file_level_inner_doc_comments_and_unmapped_code_belong_to_the_root() {
@@ -1024,6 +1070,7 @@ fn no_profile_invents_fallback_kinds() {
 }
 
 // {test}`requirements.references.outline_comments`
+// {test}`requirements.sdk.outlines.attachments.comments`
 #[test]
 // {test}`requirements.sdk.outlines.attachments.comments`
 fn comment_runs_follow_the_same_rules_in_every_language() {
@@ -1117,7 +1164,9 @@ fn comment_runs_follow_the_same_rules_in_every_language() {
     }
 }
 
+// {test}`requirements.sdk.sources.markdown.sections`
 // {test}`requirements.references.outline_comments`
+// {test}`requirements.sdk.outlines.attachments.comments`
 // {test}`requirements.sdk.sources.markdown.fingerprints`
 #[test]
 fn markdown_comments_are_html_comment_blocks_not_inline_comments() {
@@ -1144,17 +1193,21 @@ fn markdown_comments_are_html_comment_blocks_not_inline_comments() {
 }
 
 // {test}`requirements.references.outline_comments`
+// {test}`requirements.sdk.outlines.attachments.comments`
 #[test]
 fn a_comment_after_another_comment_on_its_line_forms_its_own_run() {
-    let source = "fn a() {}\n/* first */ /* second */\nfn b() {}\n";
+    let source =
+        "fn a() {}\n/* first */ /* second */\nfn b() {\n/* inner first */ /* inner second */\n}\n";
     let outline = outline("src/lib.rs", source);
     assert_eq!(comment_owner(&outline, source, "first"), "fn[b]");
     // The second comment follows other text on its line, so it forms a run
     // by itself and belongs to the innermost node containing that line; no
     // item contains line 2, so that is the root.
     assert_eq!(comment_owner(&outline, source, "second"), "");
+    assert_eq!(comment_owner(&outline, source, "inner second"), "fn[b]");
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.positions`
 // {test}`requirements.references.selector_duplicate_names`
 // {test}`requirements.references.outlines`
 // {test}`requirements.sdk.outlines.selector_syntax`
@@ -1191,6 +1244,7 @@ fn duplicate_names_are_numbered_in_source_order_without_line_numbers() {
     );
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.positions`
 // {test}`requirements.references.rust_item_selectors`
 // {test}`requirements.references.outlines`
 // {test}`requirements.sdk.sources.rust.items`
@@ -1229,6 +1283,7 @@ mod local { other! {} }
 }
 
 // {test}`requirements.references.outline_comments`
+// {test}`requirements.sdk.outlines.attachments.comments`
 // {test}`requirements.sdk.sources.yaml.items`
 #[test]
 fn yaml_comments_before_a_key_belong_to_that_key_not_the_previous_one() {
@@ -1424,6 +1479,8 @@ fn inner_and_outer_doc_comments_hash_in_separate_groups() {
     );
 }
 
+// {test}`requirements.sdk.outlines.language_provider.metavariables`
+// {test}`requirements.sdk.graph.search.StructuralRule.extensions`
 // {test}`requirements.sdk.outlines.language_provider`
 #[test]
 fn custom_provider_handles_generated_content_and_structural_search() {
@@ -1441,10 +1498,8 @@ fn custom_provider_handles_generated_content_and_structural_search() {
         fn profile(&'static self) -> &'static Profile {
             &CUSTOM_PROFILE
         }
-        fn grammar(&self) -> fn() -> tree_sitter::Language {
-            crate::outline_engine::languages::rust::PROFILE
-                .language
-                .unwrap()
+        fn grammar(&self) -> tree_sitter_language::LanguageFn {
+            crate::outline_engine::languages::rust::PROFILE.language
         }
     }
     let registry = Registry::new([&Custom as &dyn LanguageProvider]);
@@ -1454,9 +1509,9 @@ fn custom_provider_handles_generated_content_and_structural_search() {
     let outline = super::parse_provider(provider, source).unwrap();
     assert!(outline.resolve("fn[answer]").is_ok());
     let rule = serde_json::json!({"rule": {"pattern": "fn $NAME() {}"}});
-    let rule = StructuralRule::compile_with(provider, rule.as_object().unwrap()).unwrap();
+    let rule = StructuralRule::compile_provider(provider, rule.as_object().unwrap()).unwrap();
     assert_eq!(rule.matches(source), vec![0..source.len()]);
-    assert_eq!(rule.language().extensions(), ["app"]);
+    assert_eq!(rule.extensions(), ["app"]);
     assert!(registry.for_path(Path::new("generated.APP")).is_some());
     assert!(registry.for_path(Path::new("other.rs")).is_none());
 }

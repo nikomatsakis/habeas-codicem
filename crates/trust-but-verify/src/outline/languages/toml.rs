@@ -15,12 +15,13 @@ const KINDS: &[KindRule] = &[
 ];
 
 // {impl}`requirements.references.outlines`
+// {impl}`requirements.references.outline_comments`
 pub static PROFILE: Profile = Profile {
     name: "toml",
     fingerprint_scheme: "toml-structural-v1",
     expando_char: '_',
     extensions: &["toml"],
-    language: Some(|| tree_sitter_toml_ng::LANGUAGE.into()),
+    language: tree_sitter_toml_ng::LANGUAGE,
     kinds: KINDS,
     is_comment: kind_is_comment,
     hashes_comment: never,
@@ -40,7 +41,7 @@ impl crate::outline_engine::language::LanguageProvider for Provider {
         &PROFILE
     }
     // {cite}`habeas:util`
-    fn grammar(&self) -> fn() -> tree_sitter::Language {
-        PROFILE.language.expect("language grammar")
+    fn grammar(&self) -> tree_sitter_language::LanguageFn {
+        PROFILE.language
     }
 }

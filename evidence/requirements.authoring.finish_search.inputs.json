@@ -1,7 +1,7 @@
 {
   "requirement": "Habeas MUST store the source dependencies selected by `finish_search` under {cite}`requirements.sdk.graph.search.finish_search.inputs` as outline inputs under {cite}`requirements.ci.outline_inputs`. Each input identifies the file, selector, and structural hash from the snapshot that supplied the selected excerpt.",
   "determination": true,
-  "rationale": "structural: The text has one structural obligation: the dependencies selected by `finish_search` must be stored as outline inputs, each identifying file, selector (`item`) and structural hash from the snapshot that supplied the excerpt. This constrains the stored form. An alternative that stored line ranges or a hash from a later workspace reopen would violate it. The supplied root `src/authoring/sdk.rs#fn[run]` implements it. For each observed `Dependency::Node` whose node is a `HabeasNode::Source` with an outline selector, `run` reopens the file through `OutlineContent::from_path` on the SDK cache. It selects the item and checks that `contents.fingerprint()` equals the observed fingerprint. A mismatch returns an error, so the hash always comes from the observing snapshot. It then builds `{\"file\",\"item\",\"hash\"}` with `structural_hash()` and passes it to `sources.record_inputs`. The other clauses describe observable behavior: which tags are selected, that earlier selections persist, and that empty or invalid calls add nothing. Those belong to the cited SDK requirement, which is context here. I did not need to follow `record_inputs` or `stored_dependencies` further, because the input shape is built in `run`.\n\nbehavioral: The subject has one behavioral obligation. The dependencies that `finish_search` selects must be stored as outline inputs, and each input must identify the file, selector and structural hash from the snapshot that supplied the excerpt. Which tags are selected, and how the original snapshot is kept, belong to the cited `requirements.sdk.graph.search.finish_search.inputs`. The outline-input format and validation belong to `requirements.ci.outline_inputs`. Neither needs retesting here.\n\nTwo tests cover the obligation.\n\n1. `crates/trust-but-verify/src/agent/project_sources.rs#mod[tests]/fn[search_obligations_follow_delivery_and_keep_the_original_snapshot]` checks the harness side. It rewrites the source file after the search. It then asserts that `finish_search` returns `Dependency::Node(node, fingerprint)` carrying the fingerprint of the original snapshot. It asserts that an empty `used` list, an invalid call and unselected excerpts produce no dependencies. It asserts that reselecting a tag gives the same dependency. It also asserts that a tag from a later page gives its own dependency.\n\n2. `tests/authoring_cli.rs#fn[relying_on_a_helper_excerpt_makes_edits_to_that_helper_stale]` checks the end-to-end storage. It runs `author` against a mock model that searches, finishes the search with the first tag, and submits. The file is edited between the search and the finish. The test then asserts that the saved evidence `inputs` contain exactly `habeas::outline_input(project, \"src/lib.rs\", \"fn[assert_refusal]\")`, which is the file, selector and hash from the original snapshot. It asserts that the input for the explicitly read `fn[read_me]` is also present and that the unselected `fn[unselected]` is absent. It then validates the repository and asserts that an error naming `fn[assert_refusal]` and \"changed\" is reported. That shows the stored hash is the original one and that the stored input is a working outline input.\n\nTogether these cover storage as outline inputs, the file/selector/hash content, use of the original snapshot rather than the edited file, and exclusion of unselected excerpts. I found no unexercised obligation or boundary in the subject text. Both tests carry `{test}` references to the subject.",
+  "rationale": "structural: The requirement’s structural obligation is: “Habeas MUST store the source dependencies selected by `finish_search` … as outline inputs” and “Each input identifies the file, selector, and structural hash from the snapshot that supplied the selected excerpt.” A behavior-preserving alternative could leave the review answer unchanged while storing only a transient node dependency or recording the SDK fingerprint (or excerpt text) instead of the required outline input with its structural hash; that would violate the stated evidence format. The wording prescribes this stored representation, but no particular Rust signature, helper decomposition, library, or ownership design.\n\n`src/authoring/sdk.rs#fn[run]` collects the validator’s observed dependencies. For each source node with an outline selector, it selects the specified item from `OutlineContent`, checks that its fingerprint matches the observed fingerprint, and constructs an input with `file`, `item` (the selector), and `hash` set to `contents.structural_hash()`. It then passes that input to `record_inputs`. `src/authoring/inputs.rs#fn[recorded_input]` retains exactly `file`, `item`, and `hash` for outline inputs; `src/authoring/inputs.rs#impl[AssessmentSources]/fn[record_inputs]` records them, and `src/authoring/mod.rs#fn[record]` places recorded inputs in the evidence output.\n\nThe snapshot source is supported by the implementation path: `crates/trust-but-verify/src/agent/pages.rs#impl[Pages<N,%20L>]/fn[finish_search]` returns the dependencies saved for selected tags. `run` uses the same graph cache to resolve the corresponding source item; `crates/trust-but-verify/src/domain.rs#impl[ValidationCache<D>/Clone]/fn[clone]` shares the outline cache, and `crates/trust-but-verify/src/outline/contents.rs#impl[OutlineContent]/fn[from_path]` reuses a cached snapshot. The `fingerprint` check rejects a mismatch before recording the structural hash. Thus the supplied root implements the required file/selector/hash conversion from the excerpt’s snapshot.\n\nbehavioral: The requirement has one observable obligation: inputs corresponding to source dependencies selected by `finish_search` must be stored as outline inputs, with the file, selector, and structural hash belonging to the snapshot that supplied the excerpt. The related details in `requirements.sdk.graph.search.finish_search.inputs` and `requirements.ci.outline_inputs` are context; this assessment does not reassess those requirements.\n\n`crates/trust-but-verify/src/agent/project_sources.rs#mod[tests]/fn[search_obligations_follow_delivery_and_keep_the_original_snapshot]` exercises selection and checks that finishing with a selected tag returns the expected source-node dependency and fingerprint. It changes the on-disk file after search delivery, then verifies selected dependencies still correspond to the original outline snapshot; it also checks that finishing with no selected tags yields no dependencies.\n\nThe authoring-level persistence and field checks are in `tests/authoring_cli.rs#fn[relying_on_a_helper_excerpt_makes_edits_to_that_helper_stale]`. The test selects two search-result tags, separately reads another item, and asserts the resulting evidence inputs contain the exact expected outline inputs for both selected search items and the read item, while excluding the unselected search item. Those expected inputs are computed before the source is edited, so the equality checks enforce the file, selector, and original hash rather than merely the presence of an input. The test then verifies that editing the selected helper makes its saved evidence stale. `src/inputs.rs#fn[outline_input]` is the helper used to construct those expected `{file, item, hash}` values. Together, the tests cover selection, exclusion of an unselected result, persistence as outline inputs, and retention of the excerpt's original snapshot; no independent behavioral obligation remains untested.",
   "references": "338c896f92cd564c45a4a07c8b57a12cbbf852693b70df6efec265b3fce1941e",
   "inputs": [
     {
@@ -23,10 +23,15 @@
       "text": [
         ":::{req} finish_search.inputs",
         "For each selected tag, the harness records the node identity and fingerprint",
-        "from the snapshot that produced the delivered excerpt. If the excerpt also shows source owned by other outline nodes, record those nodes’ read fingerprints as well. Selecting a tag again",
-        "preserves the original dependency. Earlier selections survive later calls.",
-        "An empty `used` list adds no dependency. Unselected excerpts and the match set",
-        "add none either. An invalid call leaves all recorded inputs intact.",
+        "from the snapshot that produced the delivered excerpt. It uses those saved",
+        "observations without fetching more source. Additional nodes and repeated, empty,",
+        "and invalid selections follow",
+        "{cite}`requirements.sdk.graph.search.finish_search.inputs.additional_nodes`,",
+        "{cite}`requirements.sdk.graph.search.finish_search.inputs.repeated`,",
+        "{cite}`requirements.sdk.graph.search.finish_search.inputs.cumulative`,",
+        "{cite}`requirements.sdk.graph.search.finish_search.inputs.empty`,",
+        "{cite}`requirements.sdk.graph.search.finish_search.inputs.unselected`, and",
+        "{cite}`requirements.sdk.graph.search.finish_search.inputs.invalid`.",
         ":::"
       ]
     },
@@ -57,9 +62,163 @@
       "hash": "3dc06c6dba13aac42ec7add468b17ea903f8d0ef1d00660174374edb509cd75d"
     },
     {
+      "requirements": "requirements.authoring.corrections.apply",
+      "matches": [
+        "requirements.authoring.corrections.apply"
+      ],
+      "text": [
+        ":::{req} corrections.apply",
+        "For each round of file-output authoring, Habeas MUST assess the queued subjects",
+        "against the same source state, using the concurrency under",
+        "{cite}`requirements.authoring.concurrency`. It MUST collect the round's findings",
+        "before applying any source edits. It MUST use only corrections from the final",
+        "negative result selected under {cite}`requirements.authoring.policy` and",
+        "{cite}`requirements.authoring.adaptive`. Every valid addition MUST be applied,",
+        "including additions from subjects that also have manual or inapplicable corrections.",
+        "",
+        "Habeas MUST group additions by file and deduplicate identical definition, role,",
+        "file, and selector tuples. If reference discovery already associates the same role and definition with",
+        "the selected item, including through an anchor under",
+        "{cite}`requirements.references.anchors`, that action is satisfied without a write. To insert a marker, Habeas MUST",
+        "resolve a unique item in a writable source within the project under",
+        "{cite}`requirements.references.discovery` and match its current",
+        "fingerprint to the one observed for that exact item in the proposing assessment.",
+        "A delivered item input or read, or an excerpt recorded as used under",
+        "{cite}`requirements.authoring.finish_search.inputs`, qualifies. A file listing",
+        "or an address alone is insufficient. Check actions for the same file against",
+        "the same pre-edit contents. The resulting file MUST attach each new marker to",
+        "the intended item under {cite}`requirements.references.outline_comments`, preserve",
+        "other content, and avoid overwriting intervening edits. An interruption MUST stop",
+        "new source writes and reassessments under {cite}`requirements.authoring.batch`.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.authoring.delivered_inputs",
+      "matches": [
+        "requirements.authoring.delivered_inputs"
+      ],
+      "text": [
+        ":::{req} delivered_inputs",
+        "The harness MUST record the sources it supplies to the model, including",
+        "mandatory inputs, additional reads, and selected search dependencies under",
+        "{cite}`requirements.authoring.finish_search.inputs`, using the evidence input formats",
+        "defined by {cite}`requirements.ci.outline_inputs`,",
+        "{cite}`requirements.ci.requirements_inputs`, and",
+        "{cite}`requirements.definitions.inputs`. The harness MUST create these records",
+        "itself so ordinary evidence validation can check them later. For citation assessments, additional node reads and selected excerpts are recorded as SDK dependencies under {cite}`requirements.sdk.graph.search.finish_search.inputs` and {cite}`requirements.sdk.graph.validation-context.read_node.inputs`.",
+        ":::"
+      ]
+    },
+    {
+      "file": "src/authoring/inputs.rs",
+      "item": "impl[AssessmentSources]/fn[record_inputs]",
+      "hash": "b7e67c476cd4eca057eb377efbb99b23ae0b0c84a884d0ab6e69741f231369de"
+    },
+    {
+      "file": "src/authoring/inputs.rs",
+      "item": "impl[AssessmentSources]/fn[read_selector]",
+      "hash": "306eabd95c80a0ef7ce130e695c447f1b2d0737917ee27c658189bad46ada98b"
+    },
+    {
+      "file": "src/authoring/sdk.rs",
+      "item": "fn[stored_dependencies]",
+      "hash": "1f579162f1a48e324f3a6877fbd51aed87bd8680aae7a86b78dff2a61162dcea"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/pages.rs",
+      "item": "impl[Pages<N,%20L>]/fn[finish_search]",
+      "hash": "c641ad6c1cdbc8afe6cc3f9cee1a328f31d3f7c9b6735a7126d3d7e0ea10dcd3"
+    },
+    {
+      "file": "src/authoring/inputs.rs",
+      "item": "impl[AssessmentSources]/fn[recorded_inputs]",
+      "hash": "2e4f2c9b9b15095b5d684a5c59a6f913d373523d20c95e2fb04a4c34d549b256"
+    },
+    {
       "file": "crates/trust-but-verify/src/agent/project_sources.rs",
       "item": "mod[tests]/fn[search_obligations_follow_delivery_and_keep_the_original_snapshot]",
       "hash": "1ea8d7ead0738b7f1e1ef1bb9b9ca39fd38dbaa1fb143a2c725511477b6c7179"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/project_sources.rs",
+      "item": "mod[tests]/fn[structural_excerpt_tracks_each_visible_node_in_the_delivered_snapshot]",
+      "hash": "5425e9fa1aab76d9d970a7620755fd9437597f4e7e56669e3f0dbe2aafa77d16"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/project_sources.rs",
+      "item": "mod[tests]/fn[search_in_leading_and_trailing_comments_selects_the_function]",
+      "hash": "aee78221e18958c3dac68e6eff48b461a8d8454dccc03bb55cca4076f8760c5d"
+    },
+    {
+      "file": "src/inputs.rs",
+      "item": "fn[recorded_input]",
+      "hash": "e367b914f4385dbb6fa5352d25621130a8d501d28d36793e28b80228806689b5"
+    },
+    {
+      "file": "crates/trust-but-verify/src/outline/contents.rs",
+      "item": "impl[OutlineContent]/fn[structural_hash]",
+      "hash": "7fbf7e7655813db5769e3f4f98e5b2399c9053981942577fd26aed9f2fa2d790"
+    },
+    {
+      "file": "crates/trust-but-verify/src/outline/contents.rs",
+      "item": "impl[OutlineContent/NodeContents]/fn[fingerprint]",
+      "hash": "7fed059f80f2d2a270b951526d406c0c2a6ccb5e350a21f5b94f3e82a813f792"
+    },
+    {
+      "file": "crates/trust-but-verify/src/outline/contents.rs",
+      "item": "impl[OutlineContent]/fn[from_path]",
+      "hash": "e4cc09032539d0b207e66f9da071a2563f7d438566d5055b78bebef6f75c5dc6"
+    },
+    {
+      "file": "src/authoring/sdk.rs",
+      "item": "mod[tests]/fn[domain_shares_discovery_snapshots_with_tracked_reads]",
+      "hash": "eec4d8ce907d5bceed2c8c306c1cc96ee7d8722b17ec9f5f68bf8ffda1c3df60"
+    },
+    {
+      "file": "crates/trust-but-verify/src/outline/contents.rs",
+      "item": "struct[OutlineContent]",
+      "hash": "5bfe9b86858250f7111c57b69cb9de563ac399a1d2fbba2469558fdcae00e0b7"
+    },
+    {
+      "file": "crates/trust-but-verify/src/outline/contents.rs",
+      "item": "impl[OutlineContent]/fn[select]",
+      "hash": "33d1beebc0df0d646a2f26046abb75fab11069b321345e7638c8c647823e1afc"
+    },
+    {
+      "file": "crates/trust-but-verify/src/outline/contents.rs",
+      "item": "impl[OutlineContent/NodeContents]",
+      "hash": "55d346fc98384e778a36cef54a3f43ddba990b5ad4e85290f63a289ccb5ca930"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "fn[domain_clones_share_the_first_successful_outline_for_each_path]",
+      "hash": "8d23083a928e31077562998a61a6295b9bf5cfe0cb9fdd56fd8611417fccd59c"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[record]",
+      "hash": "323740ee7269ef9ea3f7139b64c57ea9eb914648c760e48387b8bd125302beaa"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "struct[ValidationCache]",
+      "hash": "59a1685bcb72103a9b5f6dd2487d6a9ae1fc23b25867b10188cb310a34c24128"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "impl[ValidationCache<D>/Clone]/fn[clone]",
+      "hash": "2a234fd49297f9c1bb1ca3deecbd848da49383a0d8eda254c3b80febdbbb56d6"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "impl[ValidationCache<D>]/fn[new]",
+      "hash": "f798b8c396de11b9436085988d2aef5bc55e3c80804b4daeccfc75d9a2b06c01"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/fn[cache]",
+      "hash": "b6643ca9300f8f55068cb0cfac4ca4069707bf3a453ba3eabe039f8bcc6348f7"
     },
     {
       "requirements": "requirements.authoring.search_accounting.helper_freshness",
@@ -83,17 +242,37 @@
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[relying_on_a_helper_excerpt_makes_edits_to_that_helper_stale]",
-      "hash": "c8cf41ce711ed83ad541a87ca0bc48a77a8733be84d5db10d94346b1b6aa74b3"
+      "hash": "ef944e6bb746de70b95c11a0a86c47124a57fcaa403d55d8db348bd648a67ba5"
     },
     {
-      "file": "src/authoring/inputs.rs",
-      "item": "impl[AssessmentSources]/fn[record_inputs]",
-      "hash": "b7e67c476cd4eca057eb377efbb99b23ae0b0c84a884d0ab6e69741f231369de"
+      "file": "md/requirements/authoring.md",
+      "item": "section[Authoring%20evidence]/section[Model%20tools]/section[Record%20the%20excerpts%20used%20in%20a%20review]/block@5899082cb719",
+      "hash": "a5733bb3ade064006d195d978ec5fc70dc85533267527e81eff2327f3c390c25"
     },
     {
-      "file": "src/authoring/inputs.rs",
-      "item": "impl[AssessmentSources]/fn[read_selector]",
-      "hash": "306eabd95c80a0ef7ce130e695c447f1b2d0737917ee27c658189bad46ada98b"
+      "file": "tests/authoring_cli.rs",
+      "item": "impl[Server]/fn[script]",
+      "hash": "9b7b1faacae6b6c30c1761574414ad63f30943df4af5bd229233da7619344f92"
+    },
+    {
+      "file": "tests/authoring_cli.rs",
+      "item": "impl[Server]/fn[start_with]",
+      "hash": "eb6b613db63b72bcce6f65e5ca7b86dc596377fb33a9683fdb1d7ccb0ce0d18e"
+    },
+    {
+      "file": "src/inputs.rs",
+      "item": "fn[outline_input]",
+      "hash": "4dccff0ac6a5fdb442d4e1a314358ef782919c55ea870dae2de9b7137e0e5e44"
+    },
+    {
+      "file": "src/inputs.rs",
+      "item": "fn[outline_inputs_for_lines]",
+      "hash": "8110248cc23752b65537fa23947367775a57e38e4411699a4609cf4a49e30ed7"
+    },
+    {
+      "file": "src/inputs.rs",
+      "item": "fn[cached_outline_input]",
+      "hash": "14ea931cd06f13c3833423cadcc37d9c5105af3c5020e7a39f6434b27dda4fc2"
     }
   ],
   "criteria": {
@@ -129,7 +308,7 @@
             },
             {
               "scheme": "habeas-input-v1",
-              "value": "30c8c5d3ddbed7f971674e7dc08e23c57eee86cc5b934d854ce2f5b4aff8a347"
+              "value": "6b74a9b14b502fdadfb802b200eea76987d483256f5dafa7e8f8b15bf69779f0"
             }
           ]
         },
@@ -160,11 +339,455 @@
               "value": "3dc06c6dba13aac42ec7add468b17ea903f8d0ef1d00660174374edb509cd75d"
             }
           ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.authoring.finish_search.inputs"
+            },
+            "Cites",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "d52aa1a520e3eb57b54dbf2d125f92d75118407a8d0db6497b620a8dab4bbbc6"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/sdk.rs"
+                },
+                "selector": "fn[run]"
+              }
+            },
+            "Cites",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Requirement": "requirements.authoring.corrections.apply"
+            },
+            {
+              "scheme": "habeas-input-v1",
+              "value": "b614b9669f530b24434087c0167f3705b3f8487dbfe18f064c850557d19a6d8a"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Requirement": "requirements.authoring.delivered_inputs"
+            },
+            {
+              "scheme": "habeas-input-v1",
+              "value": "f1afe8e9d09e59b89d8dfe2e27342b239cadc5add84290bfd104be69332587fc"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/inputs.rs"
+                },
+                "selector": "impl[AssessmentSources]/fn[record_inputs]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "b7e67c476cd4eca057eb377efbb99b23ae0b0c84a884d0ab6e69741f231369de"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/inputs.rs"
+                },
+                "selector": "impl[AssessmentSources]/fn[read_selector]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "306eabd95c80a0ef7ce130e695c447f1b2d0737917ee27c658189bad46ada98b"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/sdk.rs"
+                },
+                "selector": "fn[stored_dependencies]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "46de6cd5d86e425d6b921b0c082a6bfd0231df3f4607a10624091e8cdf7b0c1e"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/pages.rs"
+                },
+                "selector": "impl[Pages<N,%20L>]/fn[finish_search]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "fa27856c7faf9c90b64a73588d5e029f8d6540e12687121975cedab4d2397a22"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/inputs.rs"
+                },
+                "selector": "impl[AssessmentSources]/fn[recorded_inputs]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "2e4f2c9b9b15095b5d684a5c59a6f913d373523d20c95e2fb04a4c34d549b256"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+                },
+                "selector": "mod[tests]/fn[search_obligations_follow_delivery_and_keep_the_original_snapshot]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "1ea8d7ead0738b7f1e1ef1bb9b9ca39fd38dbaa1fb143a2c725511477b6c7179"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+                },
+                "selector": "mod[tests]/fn[structural_excerpt_tracks_each_visible_node_in_the_delivered_snapshot]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "5425e9fa1aab76d9d970a7620755fd9437597f4e7e56669e3f0dbe2aafa77d16"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+                },
+                "selector": "mod[tests]/fn[search_in_leading_and_trailing_comments_selects_the_function]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "aee78221e18958c3dac68e6eff48b461a8d8454dccc03bb55cca4076f8760c5d"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/inputs.rs"
+                },
+                "selector": "fn[recorded_input]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "e367b914f4385dbb6fa5352d25621130a8d501d28d36793e28b80228806689b5"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/outline/contents.rs"
+                },
+                "selector": "impl[OutlineContent]/fn[structural_hash]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "7fbf7e7655813db5769e3f4f98e5b2399c9053981942577fd26aed9f2fa2d790"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/outline/contents.rs"
+                },
+                "selector": "impl[OutlineContent/NodeContents]/fn[fingerprint]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "7fed059f80f2d2a270b951526d406c0c2a6ccb5e350a21f5b94f3e82a813f792"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/outline/contents.rs"
+                },
+                "selector": "impl[OutlineContent]/fn[from_path]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "e4cc09032539d0b207e66f9da071a2563f7d438566d5055b78bebef6f75c5dc6"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/sdk.rs"
+                },
+                "selector": "fn[run]"
+              }
+            },
+            "Implements",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/sdk.rs"
+                },
+                "selector": "mod[tests]/fn[domain_shares_discovery_snapshots_with_tracked_reads]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "eec4d8ce907d5bceed2c8c306c1cc96ee7d8722b17ec9f5f68bf8ffda1c3df60"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/outline/contents.rs"
+                },
+                "selector": "struct[OutlineContent]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "5bfe9b86858250f7111c57b69cb9de563ac399a1d2fbba2469558fdcae00e0b7"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/outline/contents.rs"
+                },
+                "selector": "impl[OutlineContent]/fn[select]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "33d1beebc0df0d646a2f26046abb75fab11069b321345e7638c8c647823e1afc"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/outline/contents.rs"
+                },
+                "selector": "impl[OutlineContent/NodeContents]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "e2e327dea8159501420110e17c72ab665373379a255f0481ddece9fa6fd2efff"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/tests/contracts.rs"
+                },
+                "selector": "fn[domain_clones_share_the_first_successful_outline_for_each_path]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "8d23083a928e31077562998a61a6295b9bf5cfe0cb9fdd56fd8611417fccd59c"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "fn[record]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "323740ee7269ef9ea3f7139b64c57ea9eb914648c760e48387b8bd125302beaa"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/domain.rs"
+                },
+                "selector": "struct[ValidationCache]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "59a1685bcb72103a9b5f6dd2487d6a9ae1fc23b25867b10188cb310a34c24128"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/domain.rs"
+                },
+                "selector": "impl[ValidationCache<D>/Clone]/fn[clone]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "2a234fd49297f9c1bb1ca3deecbd848da49383a0d8eda254c3b80febdbbb56d6"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/domain.rs"
+                },
+                "selector": "impl[ValidationCache<D>]/fn[new]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "f798b8c396de11b9436085988d2aef5bc55e3c80804b4daeccfc75d9a2b06c01"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/domain.rs"
+                },
+                "selector": "trait[Domain]/fn[cache]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "b6643ca9300f8f55068cb0cfac4ca4069707bf3a453ba3eabe039f8bcc6348f7"
+            }
+          ]
         }
       ],
       "output": {
         "status": "success",
-        "rationale": "The text has one structural obligation: the dependencies selected by `finish_search` must be stored as outline inputs, each identifying file, selector (`item`) and structural hash from the snapshot that supplied the excerpt. This constrains the stored form. An alternative that stored line ranges or a hash from a later workspace reopen would violate it. The supplied root `src/authoring/sdk.rs#fn[run]` implements it. For each observed `Dependency::Node` whose node is a `HabeasNode::Source` with an outline selector, `run` reopens the file through `OutlineContent::from_path` on the SDK cache. It selects the item and checks that `contents.fingerprint()` equals the observed fingerprint. A mismatch returns an error, so the hash always comes from the observing snapshot. It then builds `{\"file\",\"item\",\"hash\"}` with `structural_hash()` and passes it to `sources.record_inputs`. The other clauses describe observable behavior: which tags are selected, that earlier selections persist, and that empty or invalid calls add nothing. Those belong to the cited SDK requirement, which is context here. I did not need to follow `record_inputs` or `stored_dependencies` further, because the input shape is built in `run`."
+        "rationale": "The requirement’s structural obligation is: “Habeas MUST store the source dependencies selected by `finish_search` … as outline inputs” and “Each input identifies the file, selector, and structural hash from the snapshot that supplied the selected excerpt.” A behavior-preserving alternative could leave the review answer unchanged while storing only a transient node dependency or recording the SDK fingerprint (or excerpt text) instead of the required outline input with its structural hash; that would violate the stated evidence format. The wording prescribes this stored representation, but no particular Rust signature, helper decomposition, library, or ownership design.\n\n`src/authoring/sdk.rs#fn[run]` collects the validator’s observed dependencies. For each source node with an outline selector, it selects the specified item from `OutlineContent`, checks that its fingerprint matches the observed fingerprint, and constructs an input with `file`, `item` (the selector), and `hash` set to `contents.structural_hash()`. It then passes that input to `record_inputs`. `src/authoring/inputs.rs#fn[recorded_input]` retains exactly `file`, `item`, and `hash` for outline inputs; `src/authoring/inputs.rs#impl[AssessmentSources]/fn[record_inputs]` records them, and `src/authoring/mod.rs#fn[record]` places recorded inputs in the evidence output.\n\nThe snapshot source is supported by the implementation path: `crates/trust-but-verify/src/agent/pages.rs#impl[Pages<N,%20L>]/fn[finish_search]` returns the dependencies saved for selected tags. `run` uses the same graph cache to resolve the corresponding source item; `crates/trust-but-verify/src/domain.rs#impl[ValidationCache<D>/Clone]/fn[clone]` shares the outline cache, and `crates/trust-but-verify/src/outline/contents.rs#impl[OutlineContent]/fn[from_path]` reuses a cached snapshot. The `fingerprint` check rejects a mismatch before recording the structural hash. Thus the supplied root implements the required file/selector/hash conversion from the excerpt’s snapshot."
       }
     },
     "behavioral": {
@@ -199,7 +822,7 @@
             },
             {
               "scheme": "habeas-input-v1",
-              "value": "30c8c5d3ddbed7f971674e7dc08e23c57eee86cc5b934d854ce2f5b4aff8a347"
+              "value": "6b74a9b14b502fdadfb802b200eea76987d483256f5dafa7e8f8b15bf69779f0"
             }
           ]
         },
@@ -255,14 +878,247 @@
             },
             {
               "scheme": "rust-structural-v1:own-v1",
-              "value": "c8cf41ce711ed83ad541a87ca0bc48a77a8733be84d5db10d94346b1b6aa74b3"
+              "value": "ef944e6bb746de70b95c11a0a86c47124a57fcaa403d55d8db348bd648a67ba5"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.authoring.finish_search.inputs"
+            },
+            "Tests",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "e139f950444ebe4196918bef7d0a46a20ebf93b10c365a1c5944bf8f0a72ed88"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.authoring.finish_search.inputs"
+            },
+            "Implements",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "6f1e6fac6c6b081a4f2623fb38d400cdc9a7f8277b2e53e50b3b6002ab999012"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.authoring.finish_search.inputs"
+            },
+            "AcknowledgedGap",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "md/requirements/authoring.md"
+                },
+                "selector": "section[Authoring%20evidence]/section[Model%20tools]/section[Record%20the%20excerpts%20used%20in%20a%20review]/block@5899082cb719"
+              }
+            },
+            {
+              "scheme": "markdown-structural-v1:own-v1",
+              "value": "5899082cb7195573e9df602f4dec267a9231bb7932173bd2a7c628cfc6278a1e"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.sdk.graph.search.finish_search.inputs"
+            },
+            "Cites",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "144484116c464e73b3c0b05763c96165ba480d3183a13ac993fe4e6aa1d05168"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.ci.outline_inputs"
+            },
+            "Cites",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "bf72934a8d22104a190d1c8e04fe39270ff3d17b4c0e5526e62773053c59a7e7"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.authoring.finish_search.inputs"
+            },
+            "Cites",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "d52aa1a520e3eb57b54dbf2d125f92d75118407a8d0db6497b620a8dab4bbbc6"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/sdk.rs"
+                },
+                "selector": "fn[run]"
+              }
+            },
+            "Tests",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/sdk.rs"
+                },
+                "selector": "fn[run]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "3dc06c6dba13aac42ec7add468b17ea903f8d0ef1d00660174374edb509cd75d"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "tests/authoring_cli.rs"
+                },
+                "selector": "impl[Server]/fn[script]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "9b7b1faacae6b6c30c1761574414ad63f30943df4af5bd229233da7619344f92"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "tests/authoring_cli.rs"
+                },
+                "selector": "impl[Server]/fn[start_with]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "eb6b613db63b72bcce6f65e5ca7b86dc596377fb33a9683fdb1d7ccb0ce0d18e"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.authoring.finish_search.inputs"
+            },
+            "Mandatory",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "341137eb360f8e99dd646bb70f84b5a1015af43eaba0fd2d1d7713d002971ea8"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.sdk.graph.search.finish_search.inputs"
+            },
+            "Mandatory",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "08b3844a03ef429f6ac4368eabe87722b3a44f6083d890921f872a9aed4e3ecd"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/inputs.rs"
+                },
+                "selector": "fn[outline_input]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "4dccff0ac6a5fdb442d4e1a314358ef782919c55ea870dae2de9b7137e0e5e44"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/inputs.rs"
+                },
+                "selector": "fn[outline_inputs_for_lines]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "8110248cc23752b65537fa23947367775a57e38e4411699a4609cf4a49e30ed7"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/inputs.rs"
+                },
+                "selector": "fn[cached_outline_input]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "14ea931cd06f13c3833423cadcc37d9c5105af3c5020e7a39f6434b27dda4fc2"
             }
           ]
         }
       ],
       "output": {
         "status": "success",
-        "rationale": "The subject has one behavioral obligation. The dependencies that `finish_search` selects must be stored as outline inputs, and each input must identify the file, selector and structural hash from the snapshot that supplied the excerpt. Which tags are selected, and how the original snapshot is kept, belong to the cited `requirements.sdk.graph.search.finish_search.inputs`. The outline-input format and validation belong to `requirements.ci.outline_inputs`. Neither needs retesting here.\n\nTwo tests cover the obligation.\n\n1. `crates/trust-but-verify/src/agent/project_sources.rs#mod[tests]/fn[search_obligations_follow_delivery_and_keep_the_original_snapshot]` checks the harness side. It rewrites the source file after the search. It then asserts that `finish_search` returns `Dependency::Node(node, fingerprint)` carrying the fingerprint of the original snapshot. It asserts that an empty `used` list, an invalid call and unselected excerpts produce no dependencies. It asserts that reselecting a tag gives the same dependency. It also asserts that a tag from a later page gives its own dependency.\n\n2. `tests/authoring_cli.rs#fn[relying_on_a_helper_excerpt_makes_edits_to_that_helper_stale]` checks the end-to-end storage. It runs `author` against a mock model that searches, finishes the search with the first tag, and submits. The file is edited between the search and the finish. The test then asserts that the saved evidence `inputs` contain exactly `habeas::outline_input(project, \"src/lib.rs\", \"fn[assert_refusal]\")`, which is the file, selector and hash from the original snapshot. It asserts that the input for the explicitly read `fn[read_me]` is also present and that the unselected `fn[unselected]` is absent. It then validates the repository and asserts that an error naming `fn[assert_refusal]` and \"changed\" is reported. That shows the stored hash is the original one and that the stored input is a working outline input.\n\nTogether these cover storage as outline inputs, the file/selector/hash content, use of the original snapshot rather than the edited file, and exclusion of unselected excerpts. I found no unexercised obligation or boundary in the subject text. Both tests carry `{test}` references to the subject."
+        "rationale": "The requirement has one observable obligation: inputs corresponding to source dependencies selected by `finish_search` must be stored as outline inputs, with the file, selector, and structural hash belonging to the snapshot that supplied the excerpt. The related details in `requirements.sdk.graph.search.finish_search.inputs` and `requirements.ci.outline_inputs` are context; this assessment does not reassess those requirements.\n\n`crates/trust-but-verify/src/agent/project_sources.rs#mod[tests]/fn[search_obligations_follow_delivery_and_keep_the_original_snapshot]` exercises selection and checks that finishing with a selected tag returns the expected source-node dependency and fingerprint. It changes the on-disk file after search delivery, then verifies selected dependencies still correspond to the original outline snapshot; it also checks that finishing with no selected tags yields no dependencies.\n\nThe authoring-level persistence and field checks are in `tests/authoring_cli.rs#fn[relying_on_a_helper_excerpt_makes_edits_to_that_helper_stale]`. The test selects two search-result tags, separately reads another item, and asserts the resulting evidence inputs contain the exact expected outline inputs for both selected search items and the read item, while excluding the unselected search item. Those expected inputs are computed before the source is edited, so the equality checks enforce the file, selector, and original hash rather than merely the presence of an input. The test then verifies that editing the selected helper makes its saved evidence stale. `src/inputs.rs#fn[outline_input]` is the helper used to construct those expected `{file, item, hash}` values. Together, the tests cover selection, exclusion of an unselected result, persistence as outline inputs, and retention of the excerpt's original snapshot; no independent behavioral obligation remains untested."
       }
     }
   },
@@ -298,7 +1154,7 @@
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "30c8c5d3ddbed7f971674e7dc08e23c57eee86cc5b934d854ce2f5b4aff8a347"
+          "value": "6b74a9b14b502fdadfb802b200eea76987d483256f5dafa7e8f8b15bf69779f0"
         }
       ]
     },
@@ -331,47 +1187,54 @@
       ]
     },
     {
-      "Node": [
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.finish_search.inputs"
+        },
+        "Cites",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "d52aa1a520e3eb57b54dbf2d125f92d75118407a8d0db6497b620a8dab4bbbc6"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
         {
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+              "location": "src/authoring/sdk.rs"
             },
-            "selector": "mod[tests]/fn[search_obligations_follow_delivery_and_keep_the_original_snapshot]"
+            "selector": "fn[run]"
           }
         },
+        "Cites",
         {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "1ea8d7ead0738b7f1e1ef1bb9b9ca39fd38dbaa1fb143a2c725511477b6c7179"
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
         }
       ]
     },
     {
       "Node": [
         {
-          "Requirement": "requirements.authoring.search_accounting.helper_freshness"
+          "Requirement": "requirements.authoring.corrections.apply"
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "e9bdf720826f7887a6a1f1a92e413e383e3858d2bfa38acfe86adfe9afee96eb"
+          "value": "b614b9669f530b24434087c0167f3705b3f8487dbfe18f064c850557d19a6d8a"
         }
       ]
     },
     {
       "Node": [
         {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "tests/authoring_cli.rs"
-            },
-            "selector": "fn[relying_on_a_helper_excerpt_makes_edits_to_that_helper_stale]"
-          }
+          "Requirement": "requirements.authoring.delivered_inputs"
         },
         {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "c8cf41ce711ed83ad541a87ca0bc48a77a8733be84d5db10d94346b1b6aa74b3"
+          "scheme": "habeas-input-v1",
+          "value": "f1afe8e9d09e59b89d8dfe2e27342b239cadc5add84290bfd104be69332587fc"
         }
       ]
     },
@@ -406,6 +1269,596 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "306eabd95c80a0ef7ce130e695c447f1b2d0737917ee27c658189bad46ada98b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "fn[stored_dependencies]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "46de6cd5d86e425d6b921b0c082a6bfd0231df3f4607a10624091e8cdf7b0c1e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/pages.rs"
+            },
+            "selector": "impl[Pages<N,%20L>]/fn[finish_search]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "fa27856c7faf9c90b64a73588d5e029f8d6540e12687121975cedab4d2397a22"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/inputs.rs"
+            },
+            "selector": "impl[AssessmentSources]/fn[recorded_inputs]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2e4f2c9b9b15095b5d684a5c59a6f913d373523d20c95e2fb04a4c34d549b256"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+            },
+            "selector": "mod[tests]/fn[search_obligations_follow_delivery_and_keep_the_original_snapshot]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1ea8d7ead0738b7f1e1ef1bb9b9ca39fd38dbaa1fb143a2c725511477b6c7179"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+            },
+            "selector": "mod[tests]/fn[structural_excerpt_tracks_each_visible_node_in_the_delivered_snapshot]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5425e9fa1aab76d9d970a7620755fd9437597f4e7e56669e3f0dbe2aafa77d16"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+            },
+            "selector": "mod[tests]/fn[search_in_leading_and_trailing_comments_selects_the_function]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "aee78221e18958c3dac68e6eff48b461a8d8454dccc03bb55cca4076f8760c5d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/inputs.rs"
+            },
+            "selector": "fn[recorded_input]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e367b914f4385dbb6fa5352d25621130a8d501d28d36793e28b80228806689b5"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/outline/contents.rs"
+            },
+            "selector": "impl[OutlineContent]/fn[structural_hash]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7fbf7e7655813db5769e3f4f98e5b2399c9053981942577fd26aed9f2fa2d790"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/outline/contents.rs"
+            },
+            "selector": "impl[OutlineContent/NodeContents]/fn[fingerprint]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7fed059f80f2d2a270b951526d406c0c2a6ccb5e350a21f5b94f3e82a813f792"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/outline/contents.rs"
+            },
+            "selector": "impl[OutlineContent]/fn[from_path]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e4cc09032539d0b207e66f9da071a2563f7d438566d5055b78bebef6f75c5dc6"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "fn[run]"
+          }
+        },
+        "Implements",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "mod[tests]/fn[domain_shares_discovery_snapshots_with_tracked_reads]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "eec4d8ce907d5bceed2c8c306c1cc96ee7d8722b17ec9f5f68bf8ffda1c3df60"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/outline/contents.rs"
+            },
+            "selector": "struct[OutlineContent]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5bfe9b86858250f7111c57b69cb9de563ac399a1d2fbba2469558fdcae00e0b7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/outline/contents.rs"
+            },
+            "selector": "impl[OutlineContent]/fn[select]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "33d1beebc0df0d646a2f26046abb75fab11069b321345e7638c8c647823e1afc"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/outline/contents.rs"
+            },
+            "selector": "impl[OutlineContent/NodeContents]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e2e327dea8159501420110e17c72ab665373379a255f0481ddece9fa6fd2efff"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "fn[domain_clones_share_the_first_successful_outline_for_each_path]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8d23083a928e31077562998a61a6295b9bf5cfe0cb9fdd56fd8611417fccd59c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[record]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "323740ee7269ef9ea3f7139b64c57ea9eb914648c760e48387b8bd125302beaa"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "struct[ValidationCache]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "59a1685bcb72103a9b5f6dd2487d6a9ae1fc23b25867b10188cb310a34c24128"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "impl[ValidationCache<D>/Clone]/fn[clone]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2a234fd49297f9c1bb1ca3deecbd848da49383a0d8eda254c3b80febdbbb56d6"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "impl[ValidationCache<D>]/fn[new]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f798b8c396de11b9436085988d2aef5bc55e3c80804b4daeccfc75d9a2b06c01"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/fn[cache]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b6643ca9300f8f55068cb0cfac4ca4069707bf3a453ba3eabe039f8bcc6348f7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.authoring.search_accounting.helper_freshness"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "e9bdf720826f7887a6a1f1a92e413e383e3858d2bfa38acfe86adfe9afee96eb"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[relying_on_a_helper_excerpt_makes_edits_to_that_helper_stale]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ef944e6bb746de70b95c11a0a86c47124a57fcaa403d55d8db348bd648a67ba5"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.finish_search.inputs"
+        },
+        "Tests",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "e139f950444ebe4196918bef7d0a46a20ebf93b10c365a1c5944bf8f0a72ed88"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.finish_search.inputs"
+        },
+        "Implements",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "6f1e6fac6c6b081a4f2623fb38d400cdc9a7f8277b2e53e50b3b6002ab999012"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.finish_search.inputs"
+        },
+        "AcknowledgedGap",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/authoring.md"
+            },
+            "selector": "section[Authoring%20evidence]/section[Model%20tools]/section[Record%20the%20excerpts%20used%20in%20a%20review]/block@5899082cb719"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "5899082cb7195573e9df602f4dec267a9231bb7932173bd2a7c628cfc6278a1e"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.sdk.graph.search.finish_search.inputs"
+        },
+        "Cites",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "144484116c464e73b3c0b05763c96165ba480d3183a13ac993fe4e6aa1d05168"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.ci.outline_inputs"
+        },
+        "Cites",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "bf72934a8d22104a190d1c8e04fe39270ff3d17b4c0e5526e62773053c59a7e7"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "fn[run]"
+          }
+        },
+        "Tests",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "impl[Server]/fn[script]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9b7b1faacae6b6c30c1761574414ad63f30943df4af5bd229233da7619344f92"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "impl[Server]/fn[start_with]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "eb6b613db63b72bcce6f65e5ca7b86dc596377fb33a9683fdb1d7ccb0ce0d18e"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.finish_search.inputs"
+        },
+        "Mandatory",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "341137eb360f8e99dd646bb70f84b5a1015af43eaba0fd2d1d7713d002971ea8"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.sdk.graph.search.finish_search.inputs"
+        },
+        "Mandatory",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "08b3844a03ef429f6ac4368eabe87722b3a44f6083d890921f872a9aed4e3ecd"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/inputs.rs"
+            },
+            "selector": "fn[outline_input]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4dccff0ac6a5fdb442d4e1a314358ef782919c55ea870dae2de9b7137e0e5e44"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/inputs.rs"
+            },
+            "selector": "fn[outline_inputs_for_lines]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8110248cc23752b65537fa23947367775a57e38e4411699a4609cf4a49e30ed7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/inputs.rs"
+            },
+            "selector": "fn[cached_outline_input]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "14ea931cd06f13c3833423cadcc37d9c5105af3c5020e7a39f6434b27dda4fc2"
         }
       ]
     }

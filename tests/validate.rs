@@ -17,7 +17,139 @@ const CHILD: &str = "HABEAS_VALIDATE_CHILD";
 #[test]
 fn validate_child() {
     if std::env::var_os(CHILD).is_some() {
+        let observed = std::env::var_os("VALIDATE_COLLECTOR_OBSERVATION").map(|_| {
+            let expected = if std::env::var("VALIDATE_MISMATCH").as_deref() == Ok("true") {
+                "different dependency"
+            } else {
+                concat!(env!("CARGO_MANIFEST_DIR"), "@", env!("CARGO_PKG_VERSION"))
+            };
+            assert_eq!(std::env::var("HABEAS_VALIDATOR_SOURCE").unwrap(), expected);
+            let validator = std::env::var_os("HABEAS_RELEASE_VALIDATOR").unwrap();
+            assert_eq!(
+                fs::read(validator).unwrap(),
+                fs::read(std::env::var_os("EXPECTED_COLLECTOR").unwrap()).unwrap()
+            );
+            let profile = std::path::PathBuf::from(std::env::var_os("LLVM_PROFILE_FILE").unwrap());
+            let directory = profile.parent().unwrap().to_owned();
+            let before = fs::read_dir(&directory).unwrap().count();
+            (directory, before)
+        });
         habeas::validate();
+        if let Some((directory, before)) = observed {
+            assert_eq!(
+                fs::read_dir(directory).unwrap().count(),
+                before,
+                "release validation must not create instrumented process profiles"
+            );
+            fs::write("collector-validation-observed", "ok").unwrap();
+        }
+    }
+}
+
+// {test}`requirements.integration.validate.optimized`
+#[test]
+fn coverage_runner_hands_its_release_validator_to_the_consumer() {
+    let release = std::env::var_os("HABEAS_RELEASE_VALIDATOR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            let status = Command::new("cargo")
+                .args(["build", "--release", "--bin", "habeas"])
+                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .env_remove("RUSTFLAGS")
+                .env_remove("CARGO_ENCODED_RUSTFLAGS")
+                .env_remove("RUSTC_WORKSPACE_WRAPPER")
+                .env_remove("CARGO_TARGET_DIR")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("target/release/habeas")
+        });
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("md")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='validator-consumer'\nversion='0.1.0'\nedition='2024'\n",
+    )
+    .unwrap();
+    fs::write(root.join("book.toml"), "[book]\nsrc='md'\n").unwrap();
+    fs::write(root.join("md/SUMMARY.md"), "# Summary\n").unwrap();
+    fs::write(
+        root.join("src/lib.rs"),
+        r#"
+// {test}`rules.validation`
+#[test]
+fn validate_consumer() {
+    let mut child = std::process::Command::new(std::env::var_os("VALIDATE_TEST_BINARY").unwrap());
+    child.args(["--exact", "validate_child", "--nocapture"])
+        .env("HABEAS_VALIDATE_CHILD", "1")
+        .env("VALIDATE_COLLECTOR_OBSERVATION", "1");
+    if std::env::var("VALIDATE_MISMATCH").as_deref() == Ok("true") {
+        child.env("HABEAS_VALIDATOR_SOURCE", "different dependency")
+            .env("CARGO_TARGET_DIR", std::env::var_os("VALIDATE_FALLBACK_TARGET").unwrap());
+    } else {
+        child.env("CARGO", "must-not-build-a-validator");
+    }
+    let output = child.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+"#,
+    )
+    .unwrap();
+    common::coverage_setup(root);
+    fs::write(
+        root.join("md/rules.md"),
+        ":::{req} validation\nThe consumer validates its evidence.\n:::\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("evidence")).unwrap();
+    fs::write(
+        root.join("evidence/rules.validation.json"),
+        serde_json::json!({
+            "requirement": "The consumer validates its evidence.",
+            "determination": true,
+            "rationale": "Fixture evidence for testing validator dispatch.",
+            "references": habeas::reference_set_digest_for(root, "rules.validation").unwrap(),
+            "inputs": [habeas::outline_input(root, "src/lib.rs", "fn[validate_consumer]").unwrap()]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut command = Command::new(&release);
+    command
+        .args(["coverage", "--", "-E", "test(validate_consumer)"])
+        .current_dir(root)
+        .env("VALIDATE_TEST_BINARY", std::env::current_exe().unwrap())
+        .env("EXPECTED_COLLECTOR", &release)
+        .env(
+            "VALIDATE_FALLBACK_TARGET",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("target"),
+        )
+        .env("CARGO_NET_OFFLINE", "true");
+    for name in [
+        "HABEAS_RELEASE_VALIDATOR",
+        "HABEAS_VALIDATOR_SOURCE",
+        "CARGO_TARGET_DIR",
+        "CARGO_BUILD_BUILD_DIR",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "HABEAS_PREVIOUS_WORKSPACE_WRAPPER",
+        "HABEAS_COVERAGE_RUN",
+        "HABEAS_COVERAGE_FEATURE_LEDGER",
+    ] {
+        command.env_remove(name);
+    }
+    for mismatch in [false, true] {
+        let _ = fs::remove_file(root.join("collector-validation-observed"));
+        let output = command
+            .env("VALIDATE_MISMATCH", mismatch.to_string())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "mismatch={mismatch}: {output:?}");
+        assert_eq!(
+            fs::read_to_string(root.join("collector-validation-observed")).unwrap(),
+            "ok"
+        );
     }
 }
 
@@ -169,6 +301,39 @@ fn standalone_test_builds_the_dependency_validator_for_the_consumer() {
             .any(|pair| pair == ["--target-dir", root.join("build cache").to_str().unwrap()])
     );
     assert!(args.ends_with(&["--", "validate"]));
+    // Exercise successful fallback dispatch and real consumer validation too.
+    fs::create_dir_all(root.join("md")).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("evidence")).unwrap();
+    fs::write(root.join("book.toml"), "[book]\nsrc='md'\n").unwrap();
+    fs::write(root.join("src/lib.rs"), "").unwrap();
+    common::coverage_setup(&root);
+    fs::write(
+        &root.join("cargo"),
+        "#!/bin/sh\npwd > cwd\nprintf '%s\\n' \"$@\" > args\nexec \"$TEST_VALIDATOR\" validate\n",
+    )
+    .unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
+        .args(["--exact", "validate_child", "--nocapture"])
+        .current_dir(&root)
+        .env(CHILD, "1")
+        .env("CARGO", root.join("cargo"))
+        .env("TEST_VALIDATOR", env!("CARGO_BIN_EXE_habeas"))
+        .env("HABEAS_RELEASE_VALIDATOR", root.join("wrong-version"))
+        .env("HABEAS_VALIDATOR_SOURCE", "different dependency");
+    let valid = child.output().unwrap();
+    assert!(valid.status.success(), "{valid:?}");
+    fs::write(root.join("evidence/broken.json"), "{").unwrap();
+    let invalid = child.output().unwrap();
+    assert!(!invalid.status.success(), "{invalid:?}");
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("evidence/broken.json"));
+    assert!(
+        fs::read_to_string(root.join("args"))
+            .unwrap()
+            .lines()
+            .any(|arg| arg == "--release")
+    );
 }
 
 // {test}`requirements.integration.validate.optimized`
@@ -207,6 +372,7 @@ fn matching_collector_validates_the_consumer_without_cargo() {
 // {test}`requirements.integration.validate.installed`
 #[cfg(unix)]
 #[test]
+// {test}`requirements.integration.validate.optimized`
 fn path_validator_requires_crates_io_and_an_exact_successful_version_probe() {
     use std::os::unix::fs::PermissionsExt;
 

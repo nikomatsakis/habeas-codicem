@@ -216,6 +216,7 @@ impl Criterion<HabeasDomain> for Review<'_> {
     fn version(&self) -> CriterionVersion {
         crate::sdk::review_version()
     }
+    // {impl}`requirements.authoring.prompt_parts`
     // {impl}`requirements.authoring.citation_prompt`
     async fn execute(
         self,
@@ -418,11 +419,15 @@ impl Drop for AssessmentUsage<'_, '_> {
     }
 }
 
+// {impl}`requirements.authoring.initial_prompt`
+// {impl}`requirements.authoring.site_prompt`
+// {impl}`requirements.authoring.structural_prompt`
 // {impl}`requirements.authoring.submission`
 // {impl}`requirements.authoring.citation_prompt`
 // {impl}`requirements.authoring.source_tools`
 // {impl}`requirements.authoring.finish_search.inputs`
 // {impl}`requirements.authoring.usage_requests`
+// {impl}`requirements.authoring.delivered_inputs`
 async fn run(
     backend: &config::BackendConfig,
     sources: &mut AssessmentSources,

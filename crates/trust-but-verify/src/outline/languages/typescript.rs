@@ -19,7 +19,12 @@ fn attachment_target(node: tree_sitter::Node<'_>) -> Option<AttachmentTarget> {
     }
 }
 
+// {impl}`requirements.sdk.sources.typescript.items`
+// {impl}`requirements.sdk.sources.typescript.items.arrows`
 const KINDS: &[KindRule] = &[
+    KindRule::new("function_expression", "function", NameRule::Field("name")),
+    KindRule::new("generator_function", "function", NameRule::Field("name")),
+    KindRule::new("class", "class", NameRule::Field("name")).when(|node| node.is_named()),
     KindRule::new("function_declaration", "function", NameRule::Field("name")),
     KindRule::new(
         "generator_function_declaration",
@@ -53,10 +58,10 @@ const KINDS: &[KindRule] = &[
 
 const TYPESCRIPT: Profile = Profile {
     name: "typescript",
-    fingerprint_scheme: "typescript-structural-v2",
+    fingerprint_scheme: "typescript-structural-v3",
     expando_char: '$',
     extensions: &["ts", "mts", "cts"],
-    language: Some(|| tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
+    language: tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
     kinds: KINDS,
     is_comment: kind_is_comment,
     hashes_comment: never,
@@ -67,15 +72,17 @@ const TYPESCRIPT: Profile = Profile {
 };
 
 // {impl}`requirements.references.outlines`
+// {impl}`requirements.references.outline_comments`
 pub static PROFILE: Profile = TYPESCRIPT;
 
 // {impl}`requirements.references.outlines`
+// {impl}`requirements.references.outline_comments`
 pub static TSX_PROFILE: Profile = Profile {
     name: "tsx",
-    fingerprint_scheme: "tsx-structural-v2",
+    fingerprint_scheme: "tsx-structural-v3",
     expando_char: '$',
     extensions: &["tsx"],
-    language: Some(|| tree_sitter_typescript::LANGUAGE_TSX.into()),
+    language: tree_sitter_typescript::LANGUAGE_TSX,
     ..TYPESCRIPT
 };
 
@@ -89,8 +96,8 @@ impl crate::outline_engine::language::LanguageProvider for Provider {
         &PROFILE
     }
     // {cite}`habeas:util`
-    fn grammar(&self) -> fn() -> tree_sitter::Language {
-        PROFILE.language.expect("language grammar")
+    fn grammar(&self) -> tree_sitter_language::LanguageFn {
+        PROFILE.language
     }
 }
 
@@ -104,7 +111,7 @@ impl crate::outline_engine::language::LanguageProvider for TsxProvider {
         &TSX_PROFILE
     }
     // {cite}`habeas:util`
-    fn grammar(&self) -> fn() -> tree_sitter::Language {
-        TSX_PROFILE.language.expect("language grammar")
+    fn grammar(&self) -> tree_sitter_language::LanguageFn {
+        TSX_PROFILE.language
     }
 }

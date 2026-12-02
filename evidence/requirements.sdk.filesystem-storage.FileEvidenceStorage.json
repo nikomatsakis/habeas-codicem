@@ -1,7 +1,7 @@
 {
   "requirement": "Maps node and criterion paths to a record under the configured root. `load` returns `None` for a missing record. `store` atomically replaces the record.\n\n```rust,ignore\npub struct FileEvidenceStorage { /* private fields */ }\n\nimpl FileEvidenceStorage {\n    pub fn new(root: impl Into<PathBuf>) -> Self;\n    pub fn record_path(&self, path: &NodePath, criterion: &CriterionPath) -> PathBuf;\n    pub async fn load<N, L>(\n        &self,\n        path: &NodePath,\n        criterion: &CriterionPath,\n    ) -> Result<Option<Record<N, L>>, FileStorageError>\n    where\n        N: DeserializeOwned + Send,\n        L: DeserializeOwned + Send;\n    pub async fn store<N, L>(\n        &self,\n        path: &NodePath,\n        criterion: &CriterionPath,\n        record: &Record<N, L>,\n    ) -> Result<(), FileStorageError>\n    where\n        N: Serialize + Sync,\n        L: Serialize + Sync;\n}\n```\n\nTrait implementations\n\n```rust,ignore\nimpl Clone for FileEvidenceStorage;\n```",
   "determination": true,
-  "rationale": "structural: The structural obligations in `requirements.sdk.filesystem-storage.FileEvidenceStorage` are the prescribed public type and signatures, and the `Clone` implementation. The supplied roots cover them.\n\n- **Type and `Clone`:** `struct FileEvidenceStorage` in `crates/trust-but-verify/src/storage.rs` is `pub`, has a private `root: PathBuf` field, and derives `Clone`. This matches `pub struct FileEvidenceStorage { /* private fields */ }` and `impl Clone`. An alternative with a public field or without `Clone` would break the prescribed interface.\n- **`new`:** `impl[FileEvidenceStorage]/fn[new]` has the signature `new(root: impl Into<PathBuf>) -> Self`.\n- **`load`:** `impl[FileEvidenceStorage]/fn[load]` is `async`, takes `&NodePath` and `&CriterionPath`, and returns `Result<Option<Record<N, L>>, FileStorageError>`. Its bounds are `N, L: DeserializeOwned + Send`, as the text prescribes.\n- **`store`:** `impl[FileEvidenceStorage]/fn[store]` is `async`, takes `&Record<N, L>`, returns `Result<(), FileStorageError>`, and has bounds `Serialize + Sync`, as prescribed.\n- **`record_path`:** `impl[FileEvidenceStorage]/fn[record_path]` is `pub` with the prescribed signature. It is not a supplied root, but the marked `load` and `store` both call it, so a reviewer reaches it by following them. It needs no marker of its own.\n- **Helpers:** `store` calls `write_and_replace`, and through it `TemporaryRecord` and its `tempfile::NamedTempFile` implementation. These are also reached from the marked `store`, so they need no marker.\n\nThe behavioral clauses are not structural obligations. These are mapping paths to a record under the root, returning `None` for a missing record, and replacing the record atomically. The text names no library, algorithm or delegation for them, and any implementation with the same observable results would satisfy them. They are left to the behavioral criterion.\n\nbehavioral: The reviewed tests cover each observable obligation of `requirements.sdk.filesystem-storage.FileEvidenceStorage`.\n\n- **Path mapping under the root.**\n  - `tests/storage.rs#fn[paths_are_injective_and_loading_missing_records_has_no_side_effects]` asserts exact `record_path` results for empty, empty-string, multi-segment, `/`, `..`, NUL, control-character, `é` and combining-accent segments.\n  - `tests/storage.rs#fn[source_and_criterion_boundaries_preserve_independent_records]` asserts exact paths for source/criterion boundary pairs that could collide, such as `[a],[b,c]` against `[a,b],[c]`. It stores a distinct record for each pair and reloads all of them to check they stay independent.\n- **`load` returns `None` for a missing record.** The first test asserts `None` for every case under a root that does not exist, and asserts the root is still absent afterwards. The second test asserts `None` before each `store`.\n- **`store` atomically replaces the record.**\n  - `tests/storage.rs#fn[concurrent_readers_only_observe_complete_records_from_competing_writes]` has two writers repeatedly replacing one record while a reader loads it. The reader asserts every observation is a complete, self-consistent record, with matching version, dependencies, output id and padding length. It also asserts that only one file remains in the directory.\n  - `tests/storage.rs#fn[failed_serialization_preserves_records_and_failed_replacement_cleans_up]` checks that a failed serialization leaves the old bytes unchanged. It also checks that a failed replacement leaves no temporary file behind.\n  - The replace-and-reload path is covered by `fn[records_round_trip_and_malformed_or_incompatible_data_is_an_error]` and by the second test's loop.\n- **Interface, signatures and the `Clone` trait implementation.** `tests/public_api.rs#fn[public_exports_match_the_appendix]` compares the documented declaration, including trait implementations and members, with rustdoc output. This covers the `Clone` impl and the method signatures. `Clone` is a plain `#[derive(Clone)]` with no logic of its own. `FileEvidenceStorage::new` has no conditional, and the `Send`/`Sync` and interface details are covered by `requirements.sdk.filesystem-storage.interface`.\n\nI found no obligation without a test, and the assertions enforce the expected outcomes.",
+  "rationale": "structural: The prescribed structure is present in the supplied roots. The clause `pub struct FileEvidenceStorage { /* private fields */ }` is met by the private `root: PathBuf` field in `crates/trust-but-verify/src/storage.rs#struct[FileEvidenceStorage]`; making that field public could preserve the methods’ runtime results but would violate the privacy requirement. The clause `impl Clone for FileEvidenceStorage;` is also met there by `#[derive(Clone)]` (omitting `Clone` would leave the storage operations’ runtime behavior unchanged but violate the declared trait implementation).\n\nThe prescribed signatures are present: `new(root: impl Into<PathBuf>) -> Self` in `crates/trust-but-verify/src/storage.rs#impl[FileEvidenceStorage]/fn[new]`; `record_path(&self, path: &NodePath, criterion: &CriterionPath) -> PathBuf` in `crates/trust-but-verify/src/storage.rs#impl[FileEvidenceStorage]/fn[record_path]`; and the async `load` and `store` signatures, including their references, result types, and bounds, in `crates/trust-but-verify/src/storage.rs#impl[FileEvidenceStorage]/fn[load]` and `crates/trust-but-verify/src/storage.rs#impl[FileEvidenceStorage]/fn[store]`. For example, taking a `PathBuf` rather than `impl Into<PathBuf>` in `new`, returning a `String` rather than `PathBuf` from `record_path`, making `load` synchronous, or consuming the record in `store` could yield the same runtime data in corresponding uses but would violate the prescribed declarations. `record_path` is reached from the marked `load` and `store` roots, so it needs no separate implementation reference.\n\nThe prose also requires mapping paths beneath the configured root, returning `None` for a missing record, and atomic replacement on store, but it prescribes no particular path encoding or storage algorithm/library. Those are behavioral outcomes, not additional structural choices: another path encoding or an alternative atomic replacement mechanism could satisfy the text. The reviewed code maps paths from `root` in `record_path`; `load` handles `NotFound` as `None`; and `store` delegates replacement through `write_and_replace` in `crates/trust-but-verify/src/storage.rs#fn[write_and_replace]` to `NamedTempFile::persist` in `crates/trust-but-verify/src/storage.rs#impl[tempfile::NamedTempFile/TemporaryRecord]/fn[replace]`. No structural implementation evidence is missing.\n\nbehavioral: The observable obligations in `requirements.sdk.filesystem-storage.FileEvidenceStorage` are adequately tested. `paths_are_injective_and_loading_missing_records_has_no_side_effects` (`crates/trust-but-verify/tests/storage.rs#fn[paths_are_injective_and_loading_missing_records_has_no_side_effects]`) checks that `record_path` places representative node keys under the configured root, and that loading each absent record returns `None` without creating that root. `source_and_criterion_boundaries_preserve_independent_records` (`crates/trust-but-verify/tests/storage.rs#fn[source_and_criterion_boundaries_preserve_independent_records]`) asserts rooted paths across node/criterion boundary cases, then stores and reloads different records at the respective keys, checking their outputs remain independent. For replacement, `records_round_trip_and_malformed_or_incompatible_data_is_an_error` (`crates/trust-but-verify/tests/storage.rs#fn[records_round_trip_and_malformed_or_incompatible_data_is_an_error]`) stores a record, stores a different record at the same path, and asserts that loading returns the replacement's version, dependencies, and output. For atomicity, `concurrent_readers_only_observe_complete_records_from_competing_writes` (`crates/trust-but-verify/tests/storage.rs#fn[concurrent_readers_only_observe_complete_records_from_competing_writes]`) runs competing writers and readers and asserts that each successful read has mutually consistent record fields and complete padding; read errors also fail the test. These scenarios cover the requirement's mapping, missing-record, replacement, and atomic visibility obligations.",
   "references": "cac21933faeed0d8d0754d784d9e4509818cfb8bf8655eb09424a695b517e3d3",
   "inputs": [
     {
@@ -70,8 +70,13 @@
     },
     {
       "file": "crates/trust-but-verify/src/storage.rs",
-      "item": "impl[FileEvidenceStorage]/fn[record_path]",
-      "hash": "bc402633bb37560a392f6962f83797e662b6a98d5bca854f69218ebf507fc817"
+      "item": "",
+      "hash": "0b6204d2bff192e946228b4338e56805671fedcdba2c0114c5a95d2617a20ea7"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "impl[FileEvidenceStorage]",
+      "hash": "52b2cf458348d6a73389a081807fe107468ee08d58244e9b99d818f4814e8c15"
     },
     {
       "file": "crates/trust-but-verify/src/storage.rs",
@@ -80,8 +85,33 @@
     },
     {
       "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "impl[tempfile::NamedTempFile/TemporaryRecord]",
+      "hash": "a86706858d26b7668414443e407796d2fcc0eae21962aed9e81f5f49216e2813"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "trait[TemporaryRecord]",
+      "hash": "80a42c16866c6d6fd37357b9ec7b4d9e8c54c3eb46a4a72fef5178298cd75eea"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "impl[FileEvidenceStorage]/fn[record_path]",
+      "hash": "bc402633bb37560a392f6962f83797e662b6a98d5bca854f69218ebf507fc817"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
       "item": "impl[tempfile::NamedTempFile/TemporaryRecord]/fn[replace]",
       "hash": "7c418435fb29e93814a0b83f6c2287bdb654ffa12ef50433175aeb931a84c149"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "impl[tempfile::NamedTempFile/TemporaryRecord]/fn[cleanup]",
+      "hash": "7fd4c42e54fd8c28d4c78e3e5c3489bb748e93ea06e3fdc782f8553bdacf1454"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "mod[tests]",
+      "hash": "cbdaf1b3d1a6c1a14deb003f6ff3163f3e58ea744a7bc117bc29cec87e1b9739"
     },
     {
       "file": "crates/trust-but-verify/tests/storage.rs",
@@ -114,31 +144,24 @@
       "hash": "7a019a6e7509f79f88f9b158a50877f9ba6ac4b7df7244881ae8457b64b71d0b"
     },
     {
-      "requirements": "requirements.sdk.filesystem-storage.interface",
-      "matches": [
-        "requirements.sdk.filesystem-storage.interface"
-      ],
-      "text": [
-        ":::{req} interface",
-        "`FileEvidenceStorage::new` retains the root directory without touching the filesystem.",
-        "The store implements `Send` and `Sync`. Its `load` and `store` futures are `Send`.",
-        "",
-        "`Record`, `Dependency`, and `Fingerprint` support Serde when their type",
-        "parameters do. `Criterion::Ok` is always serializable; its JSON value is",
-        "already in the record. The SDK supplies `Record<D::NodeData, D::EdgeLabel>` under {cite}`requirements.sdk.graph.evidence.persisted_dependencies`. Serialization bounds on durable node data and edge labels",
-        "apply when using this helper.",
-        ":::"
-      ]
+      "file": "crates/trust-but-verify/tests/storage.rs",
+      "item": "",
+      "hash": "5915802980bc2c121925cd2a664c11639c74c0aba104b04c2727279cd3e83a26"
     },
     {
-      "file": "crates/trust-but-verify/tests/public_api.rs",
-      "item": "impl[RustdocSignatures]/fn[trait_impls]",
-      "hash": "ebfad3e82996cc9623a2e46280c4e4e3056bb114f9fa5bb9bb4e65413bf00080"
+      "file": "crates/trust-but-verify/tests/storage.rs",
+      "item": "fn[send_futures_create_missing_roots_and_nested_paths_without_shortening_keys]",
+      "hash": "3ca4d3cc10d1dbc78fc46a64fd8e8937014f59393a591bf27d3b0dea36babb0f"
     },
     {
-      "file": "crates/trust-but-verify/tests/public_api.rs",
-      "item": "fn[check_declaration]",
-      "hash": "8b1c73c8b7f4d630486c6b27caf3e51bce10a936030636789da17673aad8f019"
+      "file": "crates/trust-but-verify/tests/storage.rs",
+      "item": "fn[record]",
+      "hash": "cc02916e1be078b0792dbaa96f257c2c9ee062fb80d51ccc01ac0daf00ce9bf8"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/storage.rs",
+      "item": "fn[storage_preserves_completed_answers_containing_credential_shaped_text]",
+      "hash": "65b2cc456b455361beee9f63dcbd4f95ea69fbe2e005bff6f199f5c01ac6ee27"
     }
   ],
   "criteria": {
@@ -236,14 +259,19 @@
           ]
         },
         {
-          "OutgoingEdges": [
+          "Node": [
             {
-              "Requirement": "requirements.sdk.filesystem-storage.FileEvidenceStorage"
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/storage.rs"
+                },
+                "selector": ""
+              }
             },
-            "Implements",
             {
-              "scheme": "node-path-set-sha256-v1",
-              "value": "887112f09191a54247efd24442672360241a723f859639fb0e466a1ce7b13d4f"
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "9a3a6afd7fb670c0c442418705f52ea84f8afb35a1347b1cf99668f2e239a580"
             }
           ]
         },
@@ -255,12 +283,12 @@
                   "scheme": "repo",
                   "location": "crates/trust-but-verify/src/storage.rs"
                 },
-                "selector": "impl[FileEvidenceStorage]/fn[record_path]"
+                "selector": "impl[FileEvidenceStorage]"
               }
             },
             {
               "scheme": "rust-structural-v1:own-v1",
-              "value": "bc402633bb37560a392f6962f83797e662b6a98d5bca854f69218ebf507fc817"
+              "value": "596cf8c24987476aecd93c55e307bb91be087b32d3368167e9b015b47b470eda"
             }
           ]
         },
@@ -289,6 +317,57 @@
                   "scheme": "repo",
                   "location": "crates/trust-but-verify/src/storage.rs"
                 },
+                "selector": "impl[tempfile::NamedTempFile/TemporaryRecord]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "b07f1df93c0a206c38c5c71e1ab7ffaa053486b97fed416ed8b60723107ee73f"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/storage.rs"
+                },
+                "selector": "trait[TemporaryRecord]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "f3bb24657c5753bd882097b77331edd929cf1d5bbf2c526d4e92cb038b68e591"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/storage.rs"
+                },
+                "selector": "impl[FileEvidenceStorage]/fn[record_path]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "bc402633bb37560a392f6962f83797e662b6a98d5bca854f69218ebf507fc817"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/storage.rs"
+                },
                 "selector": "impl[tempfile::NamedTempFile/TemporaryRecord]/fn[replace]"
               }
             },
@@ -297,11 +376,45 @@
               "value": "7c418435fb29e93814a0b83f6c2287bdb654ffa12ef50433175aeb931a84c149"
             }
           ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/storage.rs"
+                },
+                "selector": "impl[tempfile::NamedTempFile/TemporaryRecord]/fn[cleanup]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "7fd4c42e54fd8c28d4c78e3e5c3489bb748e93ea06e3fdc782f8553bdacf1454"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/storage.rs"
+                },
+                "selector": "mod[tests]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "ee5ccb56859d625cccc0874326054f52b3ceb5a47d2c75dc5b3ace8f4b21abd3"
+            }
+          ]
         }
       ],
       "output": {
         "status": "success",
-        "rationale": "The structural obligations in `requirements.sdk.filesystem-storage.FileEvidenceStorage` are the prescribed public type and signatures, and the `Clone` implementation. The supplied roots cover them.\n\n- **Type and `Clone`:** `struct FileEvidenceStorage` in `crates/trust-but-verify/src/storage.rs` is `pub`, has a private `root: PathBuf` field, and derives `Clone`. This matches `pub struct FileEvidenceStorage { /* private fields */ }` and `impl Clone`. An alternative with a public field or without `Clone` would break the prescribed interface.\n- **`new`:** `impl[FileEvidenceStorage]/fn[new]` has the signature `new(root: impl Into<PathBuf>) -> Self`.\n- **`load`:** `impl[FileEvidenceStorage]/fn[load]` is `async`, takes `&NodePath` and `&CriterionPath`, and returns `Result<Option<Record<N, L>>, FileStorageError>`. Its bounds are `N, L: DeserializeOwned + Send`, as the text prescribes.\n- **`store`:** `impl[FileEvidenceStorage]/fn[store]` is `async`, takes `&Record<N, L>`, returns `Result<(), FileStorageError>`, and has bounds `Serialize + Sync`, as prescribed.\n- **`record_path`:** `impl[FileEvidenceStorage]/fn[record_path]` is `pub` with the prescribed signature. It is not a supplied root, but the marked `load` and `store` both call it, so a reviewer reaches it by following them. It needs no marker of its own.\n- **Helpers:** `store` calls `write_and_replace`, and through it `TemporaryRecord` and its `tempfile::NamedTempFile` implementation. These are also reached from the marked `store`, so they need no marker.\n\nThe behavioral clauses are not structural obligations. These are mapping paths to a record under the root, returning `None` for a missing record, and replacing the record atomically. The text names no library, algorithm or delegation for them, and any implementation with the same observable results would satisfy them. They are left to the behavioral criterion."
+        "rationale": "The prescribed structure is present in the supplied roots. The clause `pub struct FileEvidenceStorage { /* private fields */ }` is met by the private `root: PathBuf` field in `crates/trust-but-verify/src/storage.rs#struct[FileEvidenceStorage]`; making that field public could preserve the methods’ runtime results but would violate the privacy requirement. The clause `impl Clone for FileEvidenceStorage;` is also met there by `#[derive(Clone)]` (omitting `Clone` would leave the storage operations’ runtime behavior unchanged but violate the declared trait implementation).\n\nThe prescribed signatures are present: `new(root: impl Into<PathBuf>) -> Self` in `crates/trust-but-verify/src/storage.rs#impl[FileEvidenceStorage]/fn[new]`; `record_path(&self, path: &NodePath, criterion: &CriterionPath) -> PathBuf` in `crates/trust-but-verify/src/storage.rs#impl[FileEvidenceStorage]/fn[record_path]`; and the async `load` and `store` signatures, including their references, result types, and bounds, in `crates/trust-but-verify/src/storage.rs#impl[FileEvidenceStorage]/fn[load]` and `crates/trust-but-verify/src/storage.rs#impl[FileEvidenceStorage]/fn[store]`. For example, taking a `PathBuf` rather than `impl Into<PathBuf>` in `new`, returning a `String` rather than `PathBuf` from `record_path`, making `load` synchronous, or consuming the record in `store` could yield the same runtime data in corresponding uses but would violate the prescribed declarations. `record_path` is reached from the marked `load` and `store` roots, so it needs no separate implementation reference.\n\nThe prose also requires mapping paths beneath the configured root, returning `None` for a missing record, and atomic replacement on store, but it prescribes no particular path encoding or storage algorithm/library. Those are behavioral outcomes, not additional structural choices: another path encoding or an alternative atomic replacement mechanism could satisfy the text. The reviewed code maps paths from `root` in `record_path`; `load` handles `NotFound` as `None`; and `store` delegates replacement through `write_and_replace` in `crates/trust-but-verify/src/storage.rs#fn[write_and_replace]` to `NamedTempFile::persist` in `crates/trust-but-verify/src/storage.rs#impl[tempfile::NamedTempFile/TemporaryRecord]/fn[replace]`. No structural implementation evidence is missing."
       }
     },
     "behavioral": {
@@ -432,13 +545,169 @@
           ]
         },
         {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.sdk.filesystem-storage.FileEvidenceStorage"
+            },
+            "Tests",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "28d239d1815c8efda378188755be088029eed283d4d6ee398618a77d75444d5b"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.sdk.filesystem-storage.FileEvidenceStorage"
+            },
+            "Implements",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "887112f09191a54247efd24442672360241a723f859639fb0e466a1ce7b13d4f"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.sdk.filesystem-storage.FileEvidenceStorage"
+            },
+            "AcknowledgedGap",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+            }
+          ]
+        },
+        {
           "Node": [
             {
-              "Requirement": "requirements.sdk.filesystem-storage.interface"
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/tests/storage.rs"
+                },
+                "selector": ""
+              }
             },
             {
-              "scheme": "habeas-input-v1",
-              "value": "907a8b42f730a702a31af4318432bf12d99dc1434306b57a2e5f1b66b7dd9f67"
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "195eafe199e7841201ffe12b8b6e83b1f2862993575799c3b2822f0498fe9613"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.sdk.filesystem-storage.FileEvidenceStorage"
+            },
+            "Mandatory",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "aa60dcae270d2b7a852332f0eb644e9c4e8b9eb68b17348e84bf9413002ce5b4"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/tests/storage.rs"
+                },
+                "selector": "fn[send_futures_create_missing_roots_and_nested_paths_without_shortening_keys]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "1a4b3e0fdfeebda1634ec343bbd4eced09190f59507f6a9d6854a82df170a6fa"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/tests/storage.rs"
+                },
+                "selector": "fn[record]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "cc02916e1be078b0792dbaa96f257c2c9ee062fb80d51ccc01ac0daf00ce9bf8"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/tests/storage.rs"
+                },
+                "selector": "fn[storage_preserves_completed_answers_containing_credential_shaped_text]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "65b2cc456b455361beee9f63dcbd4f95ea69fbe2e005bff6f199f5c01ac6ee27"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/storage.rs"
+                },
+                "selector": ""
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "9a3a6afd7fb670c0c442418705f52ea84f8afb35a1347b1cf99668f2e239a580"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/storage.rs"
+                },
+                "selector": "impl[FileEvidenceStorage]/fn[load]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "1c3452ffe459d4665e01e47228694a4e471b660e8108eaf8bbe90f0f32f6db87"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/storage.rs"
+                },
+                "selector": "impl[FileEvidenceStorage]/fn[new]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "395bb192d0c77df2c7ed6b4309c086536c9bc113482d501a564656b4aec72347"
             }
           ]
         },
@@ -465,38 +734,21 @@
               "Source": {
                 "resource": {
                   "scheme": "repo",
-                  "location": "crates/trust-but-verify/tests/public_api.rs"
+                  "location": "crates/trust-but-verify/src/storage.rs"
                 },
-                "selector": "impl[RustdocSignatures]/fn[trait_impls]"
+                "selector": "impl[FileEvidenceStorage]/fn[store]"
               }
             },
             {
               "scheme": "rust-structural-v1:own-v1",
-              "value": "ebfad3e82996cc9623a2e46280c4e4e3056bb114f9fa5bb9bb4e65413bf00080"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Source": {
-                "resource": {
-                  "scheme": "repo",
-                  "location": "crates/trust-but-verify/tests/public_api.rs"
-                },
-                "selector": "fn[check_declaration]"
-              }
-            },
-            {
-              "scheme": "rust-structural-v1:own-v1",
-              "value": "8b1c73c8b7f4d630486c6b27caf3e51bce10a936030636789da17673aad8f019"
+              "value": "c5df6fe773df0ffc833ad054f8fd11736fe259d63a4b79066e2f64b90c26a9af"
             }
           ]
         }
       ],
       "output": {
         "status": "success",
-        "rationale": "The reviewed tests cover each observable obligation of `requirements.sdk.filesystem-storage.FileEvidenceStorage`.\n\n- **Path mapping under the root.**\n  - `tests/storage.rs#fn[paths_are_injective_and_loading_missing_records_has_no_side_effects]` asserts exact `record_path` results for empty, empty-string, multi-segment, `/`, `..`, NUL, control-character, `é` and combining-accent segments.\n  - `tests/storage.rs#fn[source_and_criterion_boundaries_preserve_independent_records]` asserts exact paths for source/criterion boundary pairs that could collide, such as `[a],[b,c]` against `[a,b],[c]`. It stores a distinct record for each pair and reloads all of them to check they stay independent.\n- **`load` returns `None` for a missing record.** The first test asserts `None` for every case under a root that does not exist, and asserts the root is still absent afterwards. The second test asserts `None` before each `store`.\n- **`store` atomically replaces the record.**\n  - `tests/storage.rs#fn[concurrent_readers_only_observe_complete_records_from_competing_writes]` has two writers repeatedly replacing one record while a reader loads it. The reader asserts every observation is a complete, self-consistent record, with matching version, dependencies, output id and padding length. It also asserts that only one file remains in the directory.\n  - `tests/storage.rs#fn[failed_serialization_preserves_records_and_failed_replacement_cleans_up]` checks that a failed serialization leaves the old bytes unchanged. It also checks that a failed replacement leaves no temporary file behind.\n  - The replace-and-reload path is covered by `fn[records_round_trip_and_malformed_or_incompatible_data_is_an_error]` and by the second test's loop.\n- **Interface, signatures and the `Clone` trait implementation.** `tests/public_api.rs#fn[public_exports_match_the_appendix]` compares the documented declaration, including trait implementations and members, with rustdoc output. This covers the `Clone` impl and the method signatures. `Clone` is a plain `#[derive(Clone)]` with no logic of its own. `FileEvidenceStorage::new` has no conditional, and the `Send`/`Sync` and interface details are covered by `requirements.sdk.filesystem-storage.interface`.\n\nI found no obligation without a test, and the assertions enforce the expected outcomes."
+        "rationale": "The observable obligations in `requirements.sdk.filesystem-storage.FileEvidenceStorage` are adequately tested. `paths_are_injective_and_loading_missing_records_has_no_side_effects` (`crates/trust-but-verify/tests/storage.rs#fn[paths_are_injective_and_loading_missing_records_has_no_side_effects]`) checks that `record_path` places representative node keys under the configured root, and that loading each absent record returns `None` without creating that root. `source_and_criterion_boundaries_preserve_independent_records` (`crates/trust-but-verify/tests/storage.rs#fn[source_and_criterion_boundaries_preserve_independent_records]`) asserts rooted paths across node/criterion boundary cases, then stores and reloads different records at the respective keys, checking their outputs remain independent. For replacement, `records_round_trip_and_malformed_or_incompatible_data_is_an_error` (`crates/trust-but-verify/tests/storage.rs#fn[records_round_trip_and_malformed_or_incompatible_data_is_an_error]`) stores a record, stores a different record at the same path, and asserts that loading returns the replacement's version, dependencies, and output. For atomicity, `concurrent_readers_only_observe_complete_records_from_competing_writes` (`crates/trust-but-verify/tests/storage.rs#fn[concurrent_readers_only_observe_complete_records_from_competing_writes]`) runs competing writers and readers and asserts that each successful read has mutually consistent record fields and complete padding; read errors also fail the test. These scenarios cover the requirement's mapping, missing-record, replacement, and atomic visibility obligations."
       }
     }
   },
@@ -594,14 +846,19 @@
       ]
     },
     {
-      "OutgoingEdges": [
+      "Node": [
         {
-          "Requirement": "requirements.sdk.filesystem-storage.FileEvidenceStorage"
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": ""
+          }
         },
-        "Implements",
         {
-          "scheme": "node-path-set-sha256-v1",
-          "value": "887112f09191a54247efd24442672360241a723f859639fb0e466a1ce7b13d4f"
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9a3a6afd7fb670c0c442418705f52ea84f8afb35a1347b1cf99668f2e239a580"
         }
       ]
     },
@@ -613,12 +870,12 @@
               "scheme": "repo",
               "location": "crates/trust-but-verify/src/storage.rs"
             },
-            "selector": "impl[FileEvidenceStorage]/fn[record_path]"
+            "selector": "impl[FileEvidenceStorage]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "bc402633bb37560a392f6962f83797e662b6a98d5bca854f69218ebf507fc817"
+          "value": "596cf8c24987476aecd93c55e307bb91be087b32d3368167e9b015b47b470eda"
         }
       ]
     },
@@ -647,12 +904,97 @@
               "scheme": "repo",
               "location": "crates/trust-but-verify/src/storage.rs"
             },
+            "selector": "impl[tempfile::NamedTempFile/TemporaryRecord]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b07f1df93c0a206c38c5c71e1ab7ffaa053486b97fed416ed8b60723107ee73f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "trait[TemporaryRecord]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f3bb24657c5753bd882097b77331edd929cf1d5bbf2c526d4e92cb038b68e591"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "impl[FileEvidenceStorage]/fn[record_path]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "bc402633bb37560a392f6962f83797e662b6a98d5bca854f69218ebf507fc817"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
             "selector": "impl[tempfile::NamedTempFile/TemporaryRecord]/fn[replace]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "7c418435fb29e93814a0b83f6c2287bdb654ffa12ef50433175aeb931a84c149"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "impl[tempfile::NamedTempFile/TemporaryRecord]/fn[cleanup]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7fd4c42e54fd8c28d4c78e3e5c3489bb748e93ea06e3fdc782f8553bdacf1454"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "mod[tests]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ee5ccb56859d625cccc0874326054f52b3ceb5a47d2c75dc5b3ace8f4b21abd3"
         }
       ]
     },
@@ -759,13 +1101,38 @@
       ]
     },
     {
-      "Node": [
+      "OutgoingEdges": [
         {
-          "Requirement": "requirements.sdk.filesystem-storage.interface"
+          "Requirement": "requirements.sdk.filesystem-storage.FileEvidenceStorage"
         },
+        "Tests",
         {
-          "scheme": "habeas-input-v1",
-          "value": "907a8b42f730a702a31af4318432bf12d99dc1434306b57a2e5f1b66b7dd9f67"
+          "scheme": "node-path-set-sha256-v1",
+          "value": "28d239d1815c8efda378188755be088029eed283d4d6ee398618a77d75444d5b"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.sdk.filesystem-storage.FileEvidenceStorage"
+        },
+        "Implements",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "887112f09191a54247efd24442672360241a723f859639fb0e466a1ce7b13d4f"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.sdk.filesystem-storage.FileEvidenceStorage"
+        },
+        "AcknowledgedGap",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
         }
       ]
     },
@@ -775,14 +1142,26 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/public_api.rs"
+              "location": "crates/trust-but-verify/tests/storage.rs"
             },
-            "selector": "impl[RustdocSignatures]/fn[trait_impls]"
+            "selector": ""
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "ebfad3e82996cc9623a2e46280c4e4e3056bb114f9fa5bb9bb4e65413bf00080"
+          "value": "195eafe199e7841201ffe12b8b6e83b1f2862993575799c3b2822f0498fe9613"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.sdk.filesystem-storage.FileEvidenceStorage"
+        },
+        "Mandatory",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "aa60dcae270d2b7a852332f0eb644e9c4e8b9eb68b17348e84bf9413002ce5b4"
         }
       ]
     },
@@ -792,14 +1171,48 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/public_api.rs"
+              "location": "crates/trust-but-verify/tests/storage.rs"
             },
-            "selector": "fn[check_declaration]"
+            "selector": "fn[send_futures_create_missing_roots_and_nested_paths_without_shortening_keys]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "8b1c73c8b7f4d630486c6b27caf3e51bce10a936030636789da17673aad8f019"
+          "value": "1a4b3e0fdfeebda1634ec343bbd4eced09190f59507f6a9d6854a82df170a6fa"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/storage.rs"
+            },
+            "selector": "fn[record]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cc02916e1be078b0792dbaa96f257c2c9ee062fb80d51ccc01ac0daf00ce9bf8"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/storage.rs"
+            },
+            "selector": "fn[storage_preserves_completed_answers_containing_credential_shaped_text]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "65b2cc456b455361beee9f63dcbd4f95ea69fbe2e005bff6f199f5c01ac6ee27"
         }
       ]
     }

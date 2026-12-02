@@ -102,6 +102,8 @@ impl AssessmentSources {
         )
     }
 
+    // {impl}`requirements.authoring.structural_prompt`
+    // {impl}`requirements.authoring.submission`
     // {impl}`requirements.authoring.github_reads`
     pub(crate) fn prepare_with_context(
         mut domain: crate::sdk::HabeasDomain,
@@ -341,6 +343,7 @@ impl AssessmentSources {
     /// mandatory inputs are the item's outline node, each cited declaration
     /// or built-in text, and the terminology they use; the citations and
     /// their commentary are supplied in the prompt.
+    // {impl}`requirements.authoring.citation_prompt`
     pub(crate) fn prepare_citation(
         mut domain: crate::sdk::HabeasDomain,
         file: &str,

@@ -172,6 +172,7 @@ pub(crate) fn inspect_repository(root: &Path) -> io::Result<RepositoryInspection
     inspect_repository_with_progress(root, |_| {})
 }
 
+// {impl}`requirements.references.distributed`
 pub(crate) fn inspect_repository_with_progress(
     root: &Path,
     mut progress: impl FnMut(InspectionProgress),
@@ -1794,7 +1795,7 @@ fn validate_committed_credentials(root: &Path, errors: &mut Vec<String>) {
         Ok(None) => return,
         Err(error) => {
             errors.push(format!(
-                "cannot check tracked workspace credentials: {error}"
+                ".git: cannot check tracked workspace credentials: {error}"
             ));
             return;
         }
@@ -1872,6 +1873,7 @@ pub(crate) fn collect_references_with_progress(
 pub(crate) enum ReferenceContexts {
     Text {
         markdown: bool,
+        comments: Option<crate::outline_items::OutlineItems>,
     },
     Parsed {
         items: crate::outline_items::OutlineItems,
@@ -1886,6 +1888,9 @@ impl ReferenceContexts {
         if matches!(language, "plain-text" | "markdown") {
             return Self::Text {
                 markdown: language == "markdown",
+                comments: (language == "markdown")
+                    .then(|| crate::outline_items::for_file(cache, file, content).ok())
+                    .flatten(),
             };
         }
         match crate::outline_items::for_file(cache, file, content) {
@@ -1913,7 +1918,13 @@ impl ReferenceContexts {
             return Vec::new();
         }
         match self {
-            Self::Text { markdown } => crate::fenced::text_fences(content, *markdown),
+            Self::Text { markdown, comments } => {
+                let mut fences = crate::fenced::text_fences(content, *markdown);
+                if let Some(items) = comments {
+                    fences.extend(crate::fenced::comment_fences(content, items, false));
+                }
+                fences
+            }
             Self::Parsed { items, rust } => crate::fenced::comment_fences(content, items, *rust),
             Self::Unavailable => Vec::new(),
         }
@@ -1928,11 +1939,25 @@ pub(crate) fn file_references(
 ) -> Vec<SourceReference> {
     let markdown = crate::outline::is_markdown_path(file);
     let mut references = Vec::new();
-    let roles = reference_roles(content, markdown);
+    let contexts = ReferenceContexts::parse(cache, file, content);
+    let mut roles = reference_roles(content, markdown);
+    if let ReferenceContexts::Text {
+        comments: Some(items),
+        ..
+    } = &contexts
+    {
+        roles.extend(reference_roles(content, false).into_iter().filter(|role| {
+            items
+                .comments
+                .iter()
+                .any(|comment| comment.span.contains(&role.start))
+        }));
+        roles.sort_by_key(|role| role.start);
+        roles.dedup_by_key(|role| role.start);
+    }
     if roles.is_empty() && !content.contains(":::") {
         return references;
     }
-    let contexts = ReferenceContexts::parse(cache, file, content);
     let declarations = if markdown {
         declaration_line_ranges(content)
     } else {
@@ -2038,6 +2063,7 @@ fn evidence_input_ranges(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    // {test}`requirements.references.outline_comments`
     // {test}`requirements.references.reference_contexts`
     // {test}`requirements.references.discovery`
     #[test]
@@ -2331,6 +2357,171 @@ pub(crate) mod tests {
         )
         .unwrap();
         temp
+    }
+
+    // {test}`requirements.references.roles`
+    // {test}`requirements.references.outline_comments`
+    #[test]
+    fn inline_and_fenced_references_have_the_same_edges_except_commentary() {
+        let temp = fixture();
+        fs::write(
+            temp.path().join("md/rules.md"),
+            ":::{req} ready\nMust be ready.\n:::\n",
+        )
+        .unwrap();
+        // FIXME references require a fenced explanation; only ordinary incoming
+        // roles have both valid inline and fenced forms.
+        for role in ["impl", "test"] {
+            let entries = |comment: String| {
+                fs::write(
+                    temp.path().join("src/main.rs"),
+                    format!("{comment}\nfn subject() {{}}\n"),
+                )
+                .unwrap();
+                crate::sdk::HabeasDomain::discover(temp.path())
+                    .unwrap()
+                    .reference_entries(&crate::sdk::RequirementId("rules.ready".into()))
+                    .unwrap()
+            };
+            let inline = entries(format!("// {{{role}}}`rules.ready`"));
+            let fenced = entries(format!(
+                "// :::{{{role}}} rules.ready\n// Explains the relationship.\n// :::"
+            ));
+            assert_eq!(inline.len(), 1);
+            assert_eq!(fenced.len(), 1);
+            assert!(inline[0].words.is_empty());
+            assert_eq!(fenced[0].words, ["Explains", "the", "relationship."]);
+            assert_eq!(inline[0].origin, "reference");
+            assert_eq!(fenced[0].origin, "fenced-reference");
+            assert_eq!(
+                (&inline[0].role, &inline[0].file, &inline[0].item),
+                (&fenced[0].role, &fenced[0].file, &fenced[0].item)
+            );
+            assert_eq!(inline[0].file, "src/main.rs");
+            assert_eq!(inline[0].item, "fn[subject]");
+            assert_eq!(inline[0].role, role);
+        }
+    }
+
+    // {test}`requirements.references.outline_comments`
+    // {test}`requirements.references.authoring_inputs`
+    // {test}`requirements.references.coverage.tests`
+    #[test]
+    fn consecutive_comment_tokens_form_owned_fenced_references() {
+        for (file, before, prefix, suffix, after, owner) in [
+            (
+                "src/run.ts",
+                "",
+                "// ",
+                "",
+                "function run() {}",
+                "function[run]",
+            ),
+            (
+                "src/run.tsx",
+                "",
+                "// ",
+                "",
+                "function run() { return <div/>; }",
+                "function[run]",
+            ),
+            (
+                "src/style.css",
+                "",
+                "/* ",
+                " */",
+                "a { color: red; }",
+                "rule[a]",
+            ),
+            (
+                "src/notes.md",
+                "# Topic\n\n",
+                "<!-- ",
+                " -->",
+                "",
+                "section[Topic]",
+            ),
+        ] {
+            let temp = fixture();
+            fs::write(
+                temp.path().join("md/rules.md"),
+                ":::{req} ready\nMust be ready.\n:::\n",
+            )
+            .unwrap();
+            let source = format!(
+                "{before}{prefix}:::{{test}} rules.ready{suffix}\n{prefix}Checks readiness.{suffix}\n{prefix}:::{suffix}\n{after}\n"
+            );
+            fs::write(temp.path().join(file), source).unwrap();
+            let entries = crate::sdk::HabeasDomain::discover(temp.path())
+                .unwrap()
+                .reference_entries(&crate::sdk::RequirementId("rules.ready".into()))
+                .unwrap();
+            assert_eq!(entries.len(), 1, "{file}");
+            assert_eq!(entries[0].role, "test", "{file}");
+            assert_eq!(entries[0].file, file);
+            assert_eq!(entries[0].item, owner);
+            assert_eq!(entries[0].words, ["Checks", "readiness."]);
+            if file.ends_with(".md") {
+                fs::write(temp.path().join(file), "# Topic\n\nOrdinary <!-- {test}`rules.ignored` --> paragraph.\n\n<!-- {test}`rules.ready` -->\n").unwrap();
+                let entries = crate::sdk::HabeasDomain::discover(temp.path())
+                    .unwrap()
+                    .reference_entries(&crate::sdk::RequirementId("rules.ready".into()))
+                    .unwrap();
+                assert_eq!(entries.len(), 1);
+                assert_eq!(entries[0].item, owner);
+                assert!(entries[0].words.is_empty());
+                let references = super::file_references(
+                    &Default::default(),
+                    Path::new(file),
+                    &fs::read_to_string(temp.path().join(file)).unwrap(),
+                    false,
+                );
+                assert_eq!(
+                    references
+                        .iter()
+                        .map(|r| r.name.as_str())
+                        .collect::<Vec<_>>(),
+                    ["rules.ready"]
+                );
+            }
+        }
+    }
+
+    // {test}`requirements.ci.errors`
+    // {test}`requirements.references.discovery`
+    #[test]
+    fn discovery_errors_are_retained_while_independent_validation_continues() {
+        let temp = fixture();
+        fs::write(temp.path().join(".gitignore"), "[z-a]\n").unwrap();
+        fs::write(temp.path().join("src/main.rs"), "fn retained() {}\n").unwrap();
+        fs::write(temp.path().join("evidence/broken.json"), "{").unwrap();
+        let mut discovery_errors = Vec::new();
+        let files = super::discovered_files(temp.path(), &mut discovery_errors);
+        assert!(
+            !discovery_errors.is_empty(),
+            "invalid ignore pattern must be reported"
+        );
+        assert!(files.iter().any(|file| file.ends_with("src/main.rs")));
+        let report = validate_repository(temp.path()).unwrap();
+        for error in discovery_errors {
+            assert_eq!(
+                report
+                    .errors
+                    .iter()
+                    .filter(|found| **found == error)
+                    .count(),
+                1,
+                "{:?}",
+                report.errors
+            );
+        }
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.starts_with("evidence/broken.json:")
+                    && error.contains("invalid JSON"))
+        );
     }
 
     // {test}`requirements.integration.report_api`
@@ -2747,6 +2938,17 @@ api_key = 'PRIVATE_REMOTE'
         fs::write(temp.path().join("evidence/broken.json"), "{").unwrap();
 
         let report = validate_repository(temp.path()).unwrap();
+        for prefix in [
+            "evidence/broken.json:",
+            "evidence/requirements.two.json:",
+            "evidence/requirements.three.json:",
+        ] {
+            assert!(
+                report.errors.iter().any(|error| error.starts_with(prefix)),
+                "{prefix}: {:?}",
+                report.errors
+            );
+        }
         let errors = report.errors.join("\n");
         for detail in [
             "no matching requirement",
@@ -3199,7 +3401,7 @@ api_key = 'PRIVATE_REMOTE'
         let errors = validate_repository(temp.path()).unwrap().errors;
         let credential_errors = errors
             .iter()
-            .filter(|error| error.starts_with("cannot check tracked workspace credentials:"))
+            .filter(|error| error.starts_with(".git: cannot check tracked workspace credentials:"))
             .count();
         assert_eq!(credential_errors, 1, "{errors:#?}");
         let errors = errors.join("\n");

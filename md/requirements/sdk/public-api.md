@@ -8,13 +8,13 @@ listed below under {cite}`requirements.sdk.public_api`. Each declaration link op
 the requirement that owns the item. The index names its public fields, methods,
 and associated types. The linked requirement gives their signatures and bounds,
 enum variants, and explicit trait implementations with their associated types.
-Changes to those interfaces require a change to the owning requirement.
 
 Trait methods are listed on their trait. Signatures use Rustdoc’s short type
 names. Rustdoc’s automatic and blanket implementations are outside the inventory.
 
-The `trust-but-verify` crate defines no Cargo features. Habeas uses only the
-documented TBV public API.
+Crate feature policy and Habeas's use of this API follow
+{cite}`requirements.sdk.public-api.exports.features` and
+{cite}`requirements.sdk.public-api.exports.habeas_usage`.
 
 - `crate trust_but_verify` — [SDK public interface](../sdk.md)
   - `mod agent` — [Choose an agent backend](graph/agent-harness.md#choose-an-agent-backend)
@@ -177,20 +177,20 @@ documented TBV public API.
       - `span`
       - `new()`
     - `struct OutlineContent` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.parser) · [Load outline contents](outlines.md#load-outline-contents) · [Select another item from the same snapshot](outlines.md#select-another-item-from-the-same-snapshot)
-      - `from_path()`
-      - `from_id()`
-      - `from_source()`
-      - `from_path_with()`
-      - `from_source_with()`
-      - `select()`
-      - `id()`
-      - `text()`
-      - `outline()`
-      - `source_span()`
-      - `source_span_redacted()`
-      - `language()`
-      - `structural_hash()`
-      - `fingerprint_scheme()`
+      - `from_path()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.outline_file)
+      - `from_id()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.parser.from_id)
+      - `from_source()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.parser.supplied_source)
+      - `from_path_with()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.additional_languages)
+      - `from_source_with()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.additional_languages)
+      - `select()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.selection)
+      - `id()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.selection.id)
+      - `text()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.selection.text)
+      - `outline()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.items)
+      - `source_span()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.source_spans)
+      - `source_span_redacted()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.source_spans.redacted)
+      - `language()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.language)
+      - `structural_hash()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.language_provider.fingerprint_scheme.structural_hash)
+      - `fingerprint_scheme()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.language_provider.fingerprint_scheme.retention)
     - `struct OutlineError` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.OutlineError) · [Load outline contents](outlines.md#load-outline-contents)
       - `line`
       - `message`
@@ -217,11 +217,12 @@ documented TBV public API.
       - `with_own_hash()`
       - `with_attachments()`
     - `trait OutlineLang` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.language_provider) · [Choose an outline language](outlines.md#choose-an-outline-language)
-      - `name()`
-      - `extensions()`
-      - `outline()`
-      - `fingerprint_scheme()`
-      - `search_structure()`
+      - `name()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.language_provider.name)
+      - `extensions()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.language_provider.extensions)
+      - `grammar()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.language_provider.grammar)
+      - `outline()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.language_provider.outline)
+      - `fingerprint_scheme()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.language_provider.fingerprint_scheme)
+      - `expando_char()` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.language_provider.expando_char)
     - `struct Span` — [Declaration](outlines.md#habeas-req-requirements.sdk.outlines.Span) · [Inspect selectable items](outlines.md#inspect-selectable-items)
       - `start`
       - `end`
@@ -290,8 +291,8 @@ documented TBV public API.
       - `language()`
       - `text()`
     - `struct SourceScope` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.source_scope) · [Choose a source scope](graph/search.md#choosing-a-source-scope)
-      - `all()`
-      - `under()`
+      - `all()` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.source_scope.all)
+      - `under()` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.source_scope.under)
     - `struct SearchHit` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.occurrence)
       - `new()`
       - `node`
@@ -313,18 +314,19 @@ documented TBV public API.
       - `excerpt`
       - `new()`
     - `struct StructuralRule` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.StructuralRule)
-      - `languages()`
-      - `compile()`
-      - `extensions()`
-      - `matches()`
+      - `languages()` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.StructuralRule.languages)
+      - `compile()` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.StructuralRule.compile)
+      - `compile_with()` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.StructuralRule.external)
+      - `extensions()` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.StructuralRule.extensions)
+      - `matches()` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.StructuralRule.matches)
     - `struct StructuralQuery` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.StructuralQuery) · [Search source structure](graph/search.md#searching-source-structure)
       - `scope`
       - `language`
       - `rule`
       - `limit`
-      - `new()`
-      - `scope()`
-      - `limit()`
+      - `new()` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.StructuralQuery.new)
+      - `scope()` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.StructuralQuery.scope)
+      - `limit()` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.StructuralQuery.limit)
     - `struct TextMatch` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.TextMatch) · [Search source text](graph/search.md#searching-source-text)
       - `path`
       - `line`
@@ -335,10 +337,10 @@ documented TBV public API.
       - `pattern`
       - `context_lines`
       - `limit`
-      - `new()`
-      - `scope()`
-      - `context_lines()`
-      - `limit()`
+      - `new()` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.TextQuery.new)
+      - `scope()` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.TextQuery.scope)
+      - `context_lines()` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.TextQuery.context_lines)
+      - `limit()` — [Declaration](graph/search.md#habeas-req-requirements.sdk.graph.search.TextQuery.limit)
     - `enum SourceError` — [Declaration](sources.md#habeas-req-requirements.sdk.sources.SourceError) · [Listing and read failures](sources.md#select-the-project-directory)
     - `struct LanguageId` — [Declaration](sources.md#habeas-req-requirements.sdk.sources.language_id) · [Identify a source language](sources.md#identify-a-source-language)
       - `as_str()`
@@ -355,4 +357,12 @@ documented TBV public API.
       - `load()`
       - `store()`
     - `enum FileStorageError` — [Declaration](filesystem-storage.md#habeas-req-requirements.sdk.filesystem-storage.FileStorageError) · [Load and replace records](filesystem-storage.md#load-and-replace-records)
+:::
+
+:::{req} exports.features
+The `trust-but-verify` crate defines no Cargo features.
+:::
+
+:::{req} exports.habeas_usage
+Habeas uses only the documented TBV public API.
 :::

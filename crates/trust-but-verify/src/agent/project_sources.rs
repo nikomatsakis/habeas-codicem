@@ -232,6 +232,7 @@ mod tests {
         fn version(&self) -> CriterionVersion {
             CriterionVersion::new("v1")
         }
+        // {impl}`requirements.sdk.graph.validation-context.read_source.fn`
         async fn execute(
             self,
             cx: &mut ValidationContext<'_, Project>,
@@ -259,6 +260,79 @@ mod tests {
         )
     }
 
+    // {test}`requirements.authoring.source_tools`
+    // {test}`requirements.sdk.graph.search.agent_search.scope`
+    // {test}`requirements.sdk.sources.plain-text.structural_search.files`
+    #[tokio::test]
+    async fn agent_search_scopes_select_visible_files_and_directory_descendants() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("src/nested")).unwrap();
+        std::fs::create_dir_all(root.path().join("src-old")).unwrap();
+        for file in [
+            "root.txt",
+            "src/one.txt",
+            "src/nested/two.txt",
+            "src-old/three.txt",
+            "src/hidden.txt",
+        ] {
+            std::fs::write(root.path().join(file), "hit\n").unwrap();
+        }
+        std::fs::write(root.path().join(".gitignore"), "hidden.txt\n").unwrap();
+        let tools = ProjectSources::new(project(""), Sources::new(root.path()));
+        let mut session = SessionTools::new(tools.session());
+        for tool in ["search_text", "search_structure"] {
+            for (scope, expected) in [
+                (
+                    None,
+                    vec![
+                        "root.txt",
+                        "src-old/three.txt",
+                        "src/nested/two.txt",
+                        "src/one.txt",
+                    ],
+                ),
+                (Some("src"), vec!["src/nested/two.txt", "src/one.txt"]),
+                (Some("src/one.txt"), vec!["src/one.txt"]),
+            ] {
+                let mut args = if tool == "search_text" {
+                    json!({"pattern":"hit"})
+                } else {
+                    json!({"language":"plain-text","rule":{"rule":{"kind":"word","regex":"^hit$"}}})
+                };
+                if let Some(path) = scope {
+                    args["path"] = json!(path);
+                }
+                let result = session.dispatch(tool, &args).await.unwrap();
+                let page: Value = serde_json::from_str(&result.text).unwrap();
+                let mut files = page["matches"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|entry| entry["file"].as_str().unwrap())
+                    .collect::<Vec<_>>();
+                files.sort();
+                assert_eq!(files, expected, "{tool} {scope:?}");
+                let outline = crate::outline::OutlineContent::from_source(
+                    tools.domain.cache(),
+                    "sample.txt",
+                    "hit\n".into(),
+                )
+                .unwrap();
+                let selector = &outline.outline().items[1].selector;
+                for entry in page["matches"].as_array().unwrap() {
+                    assert_eq!(entry["selector"], selector.as_str());
+                    assert_eq!(
+                        entry["node"],
+                        json!(tools.domain.cache().intern_node(format!(
+                            "{}#{selector}",
+                            entry["file"].as_str().unwrap()
+                        )))
+                    );
+                }
+            }
+        }
+    }
+
     // {test}`requirements.sdk.validation-cache.with_sources`
     #[tokio::test]
     // {test}`requirements.sdk.sources.provider.attachment`
@@ -283,6 +357,7 @@ mod tests {
         );
     }
 
+    // {test}`requirements.sdk.graph.validation-context.list_sources.inputs`
     // {test}`requirements.sdk.graph.validation-context.read_node.mcp`
     // {test}`requirements.sdk.sources.source_nodes`
     // {test}`requirements.sdk.graph.validation-context.file_node_arguments`
@@ -434,6 +509,9 @@ mod tests {
         assert!(!read.text.contains(&token));
     }
 
+    // {test}`requirements.sdk.graph.search.agent_search.scope`
+    // {test}`requirements.sdk.graph.search.finish_search.inputs.additional_nodes`
+    // {test}`requirements.sdk.graph.search.agent_search.addresses`
     // {test}`requirements.sdk.graph.search.enclosing_item`
     // {test}`requirements.sdk.graph.search.search_structure.mcp`
     // {test}`requirements.sdk.graph.search.search_text.mcp`
@@ -531,6 +609,14 @@ mod tests {
         }
     }
 
+    // {test}`requirements.sdk.graph.search.finish_search.inputs.invalid`
+    // {test}`requirements.sdk.graph.search.finish_search.inputs.repeated`
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.tags`
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.replay`
+    // {test}`requirements.sdk.graph.search.finish_search.inputs.empty`
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.delivery`
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.invalid`
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.arguments`
     // {test}`requirements.sdk.graph.search.agent_search_accounting`
     // {test}`requirements.sdk.graph.search.first_search.instructions`
     // {test}`requirements.sdk.graph.search.first_search.instructions.content`
@@ -580,6 +666,15 @@ mod tests {
             .unwrap();
         assert_eq!(finish.parameters["required"], json!(["search_id", "used"]));
         assert_eq!(
+            finish.parameters["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["search_id", "used"]
+        );
+        assert_eq!(
             finish.parameters["properties"]["search_id"],
             json!({"type":"string","format":"uuid"})
         );
@@ -594,6 +689,17 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert!(session.outstanding_searches().is_empty());
+        assert!(
+            session
+                .dispatch(
+                    "search_structure",
+                    &json!({"language":"rust", "rule":{"rule":{"kind":"not_a_kind"}}})
+                )
+                .await
+                .is_err()
+        );
+        assert!(session.outstanding_searches().is_empty());
         let call = |text: &str| json!({"pattern":text});
         let empty = session
             .dispatch("search_text", &call("absent"))
@@ -615,6 +721,20 @@ mod tests {
         let hits: Value = serde_json::from_str(&hits.text).unwrap();
         assert!(!hits["matches"].as_array().unwrap().is_empty());
         assert_eq!(hits["complete"], true);
+        let mut incomplete = SessionTools::new(tools.session());
+        let limited = incomplete
+            .dispatch("search_text", &json!({"pattern":"hit", "limit":250}))
+            .await
+            .unwrap();
+        let limited: Value = serde_json::from_str(&limited.text).unwrap();
+        assert_eq!(limited["complete"], false);
+        let next = json!({"uuid":limited["next"]});
+        let page = incomplete.dispatch("get_next_page", &next).await.unwrap();
+        let value: Value = serde_json::from_str(&page.text).unwrap();
+        assert_eq!(value["complete"], false);
+        assert!(!value["matches"].as_array().unwrap().is_empty());
+        let replay = incomplete.dispatch("get_next_page", &next).await.unwrap();
+        assert_eq!(replay.text, page.text);
         let capped = fresh
             .dispatch("search_text", &json!({"pattern":"hit","limit":1}))
             .await
@@ -686,6 +806,10 @@ mod tests {
         assert!(first.get("instructions").is_none());
         assert!(result.dependencies.is_empty());
         let next = json!({"uuid":first["next"]});
+        assert_eq!(
+            session.outstanding_searches(),
+            [first["search_id"].as_str().unwrap()]
+        );
         assert!(
             session
                 .dispatch(
@@ -735,6 +859,38 @@ mod tests {
                     .is_empty()
             );
         }
+        let all_tags: Vec<_> = matches.iter().map(|hit| hit["tag"].clone()).collect();
+        let all_selected = session
+            .dispatch("finish_search", &finish(&first, json!(all_tags)))
+            .await
+            .unwrap();
+        let expected_all: Vec<_> = matches
+            .iter()
+            .map(|hit| {
+                let item = original_outline
+                    .select(hit["selector"].as_str().unwrap())
+                    .unwrap();
+                Dependency::Node(
+                    tools
+                        .domain
+                        .cache()
+                        .intern_node(tools.domain.source_node(item.id()).unwrap()),
+                    item.fingerprint(),
+                )
+            })
+            .collect();
+        assert_eq!(all_selected.dependencies, expected_all);
+        assert!(
+            session
+                .dispatch("finish_search", &finish(&first, json!(["unknown"])))
+                .await
+                .is_err()
+        );
+        assert!(
+            !session
+                .outstanding_searches()
+                .contains(&first["search_id"].as_str().unwrap().to_owned())
+        );
         let selected = finish(&first, json!([first["matches"][0]["tag"]]));
         for _ in 0..2 {
             let closed = session.dispatch("finish_search", &selected).await.unwrap();
@@ -776,6 +932,9 @@ mod tests {
         assert_eq!(tools.domain.0.lock().unwrap().reads, 0);
     }
 
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.tags`
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.delivery`
+    // {test}`requirements.sdk.graph.search.agent_search.addresses`
     // {test}`requirements.sdk.graph.search.search_structure.mcp`
     // {test}`requirements.sdk.graph.running-criteria.UsageStats`
     #[tokio::test]
@@ -826,6 +985,9 @@ mod tests {
         assert_eq!(seen, 200);
     }
 
+    // {test}`requirements.sdk.graph.search.finish_search.inputs.repeated`
+    // {test}`requirements.sdk.graph.search.finish_search.inputs.additional_nodes`
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.invalid`
     // {test}`requirements.sdk.graph.search.search_structure.inputs`
     #[tokio::test]
     async fn structural_excerpt_tracks_each_visible_node_in_the_delivered_snapshot() {
@@ -908,6 +1070,8 @@ mod tests {
         }
     }
 
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.tags`
+    // {test}`requirements.sdk.graph.search.agent_search.addresses`
     // {test}`requirements.sdk.graph.search.search_text.mcp.description`
     // {test}`requirements.sdk.graph.validation-context.pages.behavior`
     // {test}`requirements.sdk.graph.search.search_text.mcp`
@@ -989,6 +1153,12 @@ mod tests {
         assert_eq!(count, lines.len());
     }
 
+    // {test}`requirements.sdk.graph.search.StructuralRule.project_search`
+    // {test}`requirements.sdk.graph.search.finish_search.inputs.repeated`
+    // {test}`requirements.sdk.graph.search.finish_search.inputs.unselected`
+    // {test}`requirements.sdk.graph.search.finish_search.inputs.empty`
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.delivery`
+    // {test}`requirements.sdk.graph.search.agent_search_accounting.direct`
     // {test}`requirements.sdk.graph.search.search_structure.mcp.description`
     // {test}`requirements.sdk.graph.search.search_structure.inputs`
     // {test}`requirements.sdk.graph.search.finish_search.inputs`
@@ -1117,11 +1287,15 @@ mod tests {
             .iter()
             .find(|m| m["node"] == json!(hits.matches[1].node))
             .unwrap()["tag"];
-        let expected = crate::outline::OutlineContent::from_path(domain.cache(), &code)
-            .unwrap()
-            .select("fn[two]")
-            .unwrap()
-            .fingerprint();
+        let expected = crate::outline::OutlineContent::from_source(
+            domain.cache(),
+            &code,
+            "fn one(){call();} fn two(){call();}".into(),
+        )
+        .unwrap()
+        .select("fn[two]")
+        .unwrap()
+        .fingerprint();
         std::fs::write(&code, "fn two(){changed();}").unwrap();
         let finish = |used: Value| json!({"search_id":page["search_id"],"used":used});
         assert!(
@@ -1312,6 +1486,7 @@ mod tests {
         let mut page: Value = serde_json::from_str(&first.text).unwrap();
         assert!(page["next"].is_string());
         std::fs::write(root.path().join("added.rs"), "").unwrap();
+        std::fs::remove_file(root.path().join(expected.last().unwrap())).unwrap();
         let mut files = Vec::new();
         loop {
             for entry in page["files"].as_array().unwrap() {
@@ -1339,6 +1514,10 @@ mod tests {
         );
     }
 
+    // {test}`requirements.sdk.graph.search.windows.merge`
+    // {test}`requirements.sdk.graph.search.finish_search.inputs.empty`
+    // {test}`requirements.sdk.graph.search.agent_search.addresses`
+    // {test}`requirements.sdk.graph.search.agent_search_accounting.direct`
     // {test}`requirements.sdk.sources.SourceProject`
     // {test}`requirements.sdk.graph.search.search_text.behavior`
     // {test}`requirements.sdk.graph.search.same_line`
@@ -1448,6 +1627,7 @@ mod tests {
         );
     }
 
+    // {test}`requirements.sdk.graph.search.declaration_spans.rust.braced`
     // {test}`requirements.sdk.graph.search.declaration_spans`
     // {test}`requirements.sdk.graph.search.enclosing_item`
     // {test}`requirements.sdk.outlines.attachments.item_span`
@@ -1493,6 +1673,7 @@ mod tests {
         );
     }
 
+    // {test}`requirements.sdk.graph.search.agent_search.addresses`
     // {test}`requirements.sdk.graph.search.windows`
     // {test}`requirements.sdk.graph.search.omissions`
     // {test}`requirements.sdk.graph.search.enclosing_item`
@@ -1520,6 +1701,18 @@ mod tests {
                 project.domain.as_ref().cache().intern_node(String::new()),
             );
             let mut session = SessionTools::new(project.session());
+            let structural = session
+                .dispatch(
+                    "search_structure",
+                    &json!({"language":"rust", "rule":{"rule":{"kind":"source_file"}}}),
+                )
+                .await
+                .unwrap();
+            let structural: Value = serde_json::from_str(&structural.text).unwrap();
+            assert_eq!(
+                structural["matches"],
+                json!([{"tag":"1", "node":hits.matches[0].node, "file":"fragment.rs", "selector":"", "excerpt":source}])
+            );
             for (args, expected) in [
                 (json!({"pattern":pattern, "window_bytes":2}), small),
                 (json!({"pattern":pattern}), source),
@@ -1566,18 +1759,26 @@ mod tests {
         }
     }
 
+    // {test}`requirements.sdk.graph.search.windows.merge`
     // {test}`requirements.sdk.graph.search.windows`
     #[test]
     // {test}`requirements.sdk.graph.search.omissions`
     fn touching_windows_keep_the_contiguous_source() {
         use crate::outline::{OutlineContent, Span};
-        let item =
-            OutlineContent::from_source(project("").cache(), "code.rs", "  hit    hit  ".into())
-                .unwrap();
-        assert_eq!(
-            excerpt(&item, &[Span::new(2, 5), Span::new(9, 12)], 2).0,
-            item.text()
-        );
+        for source in ["  hit    hit  ", "  hit \n hit  "] {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("code.rs");
+            std::fs::write(&path, source).unwrap();
+            let item = OutlineContent::from_path(project("").cache(), &path).unwrap();
+            let hits: Vec<_> = source
+                .match_indices("hit")
+                .map(|(start, text)| Span::new(start, start + text.len()))
+                .collect();
+            // Both windows must retain the parsed snapshot even if disk
+            // changes before either window's text is assembled.
+            std::fs::write(&path, "changed after the search snapshot").unwrap();
+            assert_eq!(excerpt(&item, &hits, 2).0, source);
+        }
     }
 
     // {test}`requirements.sdk.graph.search.enclosing_item`
@@ -1617,10 +1818,12 @@ mod tests {
         assert!(error.to_string().contains("unsupported source item"));
     }
 
+    // {test}`requirements.sdk.graph.search.declaration_spans.rust.braced`
+    // {test}`requirements.sdk.graph.search.declaration_spans.rust.assignment`
     // {test}`requirements.sdk.graph.search.declaration_spans`
     #[test]
     fn rust_declarations_supply_independent_file_spans() {
-        let code = "// lead\nstruct T; impl T { fn f() {} } const C: u8 = 1; static S: u8 = 2;";
+        let code = "// lead\nstruct T; impl T { fn f() { { nested(); } } } const C: u8 = 1; static S: u8 = 2;";
         let outline = crate::outline::OutlineContent::from_source(
             project("").cache(),
             "input.rs",
@@ -1649,13 +1852,15 @@ mod tests {
                     if kind == "impl" {
                         code.rfind('}').unwrap()
                     } else {
-                        code.find('}').unwrap()
+                        code.match_indices('}').nth(1).unwrap().0
                     }
                 );
             }
         }
     }
 
+    // {test}`requirements.sdk.graph.search.windows.merge`
+    // {test}`requirements.sdk.graph.search.declaration_spans.rust.braced`
     // {test}`requirements.sdk.graph.search.windows`
     // {test}`requirements.sdk.graph.search.separated_hits`
     // {test}`requirements.sdk.graph.search.declaration_spans`
@@ -1894,6 +2099,7 @@ mod tests {
         assert_eq!(domain.0.lock().unwrap().reads, 0);
     }
 
+    // {test}`requirements.sdk.outlines.selector_syntax.positions`
     // {test}`requirements.sdk.graph.validation-context.outline_source.behavior`
     // {test}`requirements.sdk.graph.validation-context.outline_source.inputs`
     // {test}`requirements.sdk.sources.local_provider`
@@ -2022,6 +2228,8 @@ where
         Some(self.tools)
     }
 
+    // {impl}`requirements.sdk.graph.search.agent_search.scope`
+    // {impl}`requirements.sdk.graph.search.finish_search.behavior.arguments`
     // {impl}`requirements.sdk.graph.search.finish_search.mcp`
     // {impl}`requirements.sdk.graph.validation-context.list_sources.mcp.description`
     // {impl}`requirements.sdk.graph.validation-context.outline_source.mcp.description`
@@ -2048,6 +2256,9 @@ where
         .collect()
     }
 
+    // {impl}`requirements.sdk.graph.search.windows.merge`
+    // {impl}`requirements.sdk.graph.search.finish_search.inputs.additional_nodes`
+    // {impl}`requirements.sdk.graph.search.agent_search.addresses`
     // {impl}`requirements.sdk.graph.agent-harness.fixed_tools`
     // {impl}`requirements.sdk.graph.search.agent_search`
     fn dispatch<'a>(

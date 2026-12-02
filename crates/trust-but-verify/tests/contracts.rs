@@ -29,6 +29,8 @@ fn domain_without_project_sources_leaves_source_tools_disabled() {
     assert_eq!(domain.source_address(&Node(1)), None);
 }
 
+// {test}`requirements.sdk.outlines.language_provider.fingerprint_scheme.retention`
+// {test}`requirements.sdk.outlines.parser.from_id`
 // {test}`requirements.sdk.outlines.outline_file`
 // {test}`requirements.sdk.outlines.snapshot`
 // {test}`requirements.sdk.outlines.outline_file.lifetime`
@@ -970,6 +972,7 @@ async fn validation_and_answer_need_send_without_sync() {
     assert_eq!((state.executions, state.writes), (2, 2));
 }
 
+// {test}`requirements.sdk.graph.validation-context.ValidationContext`
 // {test}`requirements.sdk.graph.evidence.refresh_evidence`
 // {test}`requirements.sdk.graph.evidence.checking_records.version_match`
 // {test}`requirements.sdk.graph.running-criteria.refresh_evidence`
@@ -1018,6 +1021,7 @@ async fn refresh_reuses_current_positive_negative_and_legacy_answers_without_sav
     }
 }
 
+// {test}`requirements.sdk.graph.validation-context.ValidationContext`
 // {test}`requirements.sdk.graph.evidence.refresh_evidence`
 // {test}`requirements.sdk.graph.evidence.checking_records`
 // {test}`requirements.sdk.graph.evidence.checking_records.version_match`

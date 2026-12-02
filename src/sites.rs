@@ -335,20 +335,14 @@ fn validate_queries<'a>(
         {
             problems.push(error.clone());
         }
-        let rule = trust_but_verify::sources::StructuralRule::compile(
-            &query.body.language,
-            &query.body.rule_core(),
-        );
+        let rule = crate::structural::compile(&query.body.language, &query.body.rule_core());
         match (rule, within) {
             (Err(error), _) => problems.push(error.to_string()),
             (Ok(rule), Ok(target)) => {
                 // A target's compilation error is reported at its declaration.
                 let site_rule = target
                     .map(|target| {
-                        trust_but_verify::sources::StructuralRule::compile(
-                            &target.body.language,
-                            &target.body.rule_core(),
-                        )
+                        crate::structural::compile(&target.body.language, &target.body.rule_core())
                     })
                     .transpose();
                 if let Ok(site_rule) = site_rule {
@@ -952,54 +946,96 @@ no_match: ["fn check() { let other = 1; }"]
 ::::
 "#;
         let source = "fn check() { let sentinel = 1; }\n";
-        let temp = project(chapter, source);
-        let root = temp.path();
-        let git = |args: &[&str]| {
-            let result = std::process::Command::new("git")
-                .current_dir(root)
-                .args(args)
-                .output()
-                .unwrap();
+        for with_git in [false, true] {
+            let temp = project(chapter, source);
+            let root = temp.path();
+            let git = |args: &[&str]| {
+                let result = std::process::Command::new("git")
+                    .current_dir(root)
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(
+                    result.status.success(),
+                    "git {args:?}: {}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+            };
+            if with_git {
+                git(&["init", "-q"]);
+            }
+            fs::write(root.join("src/other.py"), "sentinel = 1\n").unwrap();
+            for file in [
+                "src/untracked.rs",
+                "src/ignored.rs",
+                "src/blocked/deep.rs",
+                "src/nested/ignored.rs",
+                "src/nested/local.rs",
+                "src/nested/visible.rs",
+                "src/restricted.rs",
+                "src/restricted/deep.rs",
+                "target/excluded.rs",
+                "book/excluded.rs",
+                "evidence/excluded.rs",
+                ".git/excluded.rs",
+                "crates/a/target/excluded.rs",
+                "crates/a/.git/excluded.rs",
+                "docs/book/visible.rs",
+                "docs/evidence/visible.rs",
+            ] {
+                let path = root.join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, source).unwrap();
+            }
+            fs::write(root.join(".gitignore"), "ignored.rs\nsrc/blocked/\n").unwrap();
+            fs::write(
+                root.join("src/nested/.gitignore"),
+                "!ignored.rs\nlocal.rs\n",
+            )
+            .unwrap();
+            fs::write(root.join("habeas.toml"), "version = 1\n[evidence]\nallow = ['src/restricted.rs']\ndisallow = ['src/restricted.rs', 'src/restricted']\n").unwrap();
+            if with_git {
+                git(&[
+                    "add",
+                    "--",
+                    "book.toml",
+                    "md/requirements.md",
+                    "src/lib.rs",
+                    "src/other.py",
+                ]);
+                git(&[
+                    "add",
+                    "-f",
+                    "--",
+                    "target/excluded.rs",
+                    "book/excluded.rs",
+                    "evidence/excluded.rs",
+                    "crates/a/target/excluded.rs",
+                ]);
+            }
+            let (errors, sites) = inspect(root);
             assert!(
-                result.status.success(),
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&result.stderr)
+                !errors.iter().any(|error| error.contains("query")),
+                "{errors:?}"
             );
-        };
-        git(&["init", "-q"]);
-        fs::write(root.join("src/other.py"), "sentinel = 1\n").unwrap();
-        fs::write(root.join("src/untracked.rs"), source).unwrap();
-        for folder in ["target", "book", "evidence", ".git"] {
-            fs::create_dir_all(root.join(folder)).unwrap();
-            fs::write(root.join(folder).join("excluded.rs"), source).unwrap();
-        }
-        git(&[
-            "add",
-            "--",
-            "book.toml",
-            "md/requirements.md",
-            "src/lib.rs",
-            "src/other.py",
-        ]);
-        git(&[
-            "add",
-            "-f",
-            "--",
-            "target/excluded.rs",
-            "book/excluded.rs",
-            "evidence/excluded.rs",
-        ]);
-        let (errors, sites) = inspect(root);
-        assert!(
-            !errors.iter().any(|error| error.contains("query")),
-            "{errors:?}"
-        );
-        let found = &sites["requirements.rule"];
-        let files: Vec<_> = found.iter().map(|site| site.file.as_str()).collect();
-        assert_eq!(files, ["src/lib.rs", "src/untracked.rs"]);
-        for site in found {
-            assert_eq!(site.item, "fn[check]");
-            assert_eq!(site.queries(), ["sentinels"]);
+            let found = &sites["requirements.rule"];
+            let files: Vec<_> = found.iter().map(|site| site.file.as_str()).collect();
+            assert_eq!(
+                files,
+                [
+                    "docs/book/visible.rs",
+                    "docs/evidence/visible.rs",
+                    "src/lib.rs",
+                    "src/nested/ignored.rs",
+                    "src/nested/visible.rs",
+                    "src/untracked.rs"
+                ],
+                "with_git={with_git}"
+            );
+            for site in found {
+                assert_eq!(site.item, "fn[check]");
+                assert_eq!(site.queries(), ["sentinels"]);
+            }
         }
     }
 
@@ -1067,12 +1103,14 @@ no_match: ["fn check() { let other = 1; }"]
     fn query_paths_include_named_files_and_directory_descendants_and_apply_exclude() {
         let rule = RULE.replace(
             "paths: [src]",
-            "paths: [src, single.rs]\nexclude: [src/skipped.rs]",
+            "paths: [src, single.rs]\nexclude: [src/skipped.rs, src/blocked]",
         );
         let temp = project(&rule, "fn check_lib() {}");
         for file in [
             "src/nested/child.rs",
             "src/skipped.rs",
+            "src/blocked/a.rs",
+            "src/blocked/nested/b.rs",
             "single.rs",
             "outside.rs",
         ] {
@@ -1087,6 +1125,49 @@ no_match: ["fn check() { let other = 1; }"]
             .collect();
         files.sort();
         assert_eq!(files, ["single.rs", "src/lib.rs", "src/nested/child.rs"]);
+        fs::write(
+            temp.path().join("md/requirements.md"),
+            rule.replace("paths: [src, single.rs]\n", ""),
+        )
+        .unwrap();
+        let (_, sites) = inspect(temp.path());
+        let mut files: Vec<_> = sites["requirements.rule"]
+            .iter()
+            .map(|site| site.file.as_str())
+            .collect();
+        files.sort();
+        assert_eq!(
+            files,
+            [
+                "outside.rs",
+                "single.rs",
+                "src/lib.rs",
+                "src/nested/child.rs"
+            ]
+        );
+    }
+
+    // {test}`requirements.references.distributed`
+    #[test]
+    fn query_directives_in_markdown_code_blocks_are_literal() {
+        let literal = "\n````markdown\n:::{sites} fake\nnot yaml\n:::\n:::{violations} fake\n```yaml\ninvalid: [\n```\n:::\n````\n";
+        for chapter in [
+            format!(":::::{{req}} rule\nLiteral examples.\n{literal}:::::\n"),
+            RULE.replacen("Each checker", &format!("{literal}Each checker"), 1),
+        ] {
+            let has_real_queries = chapter.contains("checkers");
+            let temp = project(&chapter, SOURCE);
+            let (errors, sites) = inspect(temp.path());
+            assert!(
+                !errors.iter().any(|error| error.contains("query")),
+                "{errors:?}"
+            );
+            if has_real_queries {
+                assert_eq!(sites["requirements.rule"].len(), 3);
+            } else {
+                assert!(!sites.contains_key("requirements.rule"), "{sites:?}");
+            }
+        }
     }
 
     // {test}`requirements.references.distributed`
@@ -1129,6 +1210,7 @@ no_match: ["fn check() { let other = 1; }"]
 
     // {test}`requirements.references.site_review`
     #[test]
+    // {test}`requirements.references.distributed`
     fn site_query_names_are_sorted_and_nested_review_paths_are_encoded() {
         let duplicate = "\n::::{sites} a_checkers\n```yaml\nlanguage: rust\npaths: [src]\nrule:\n  kind: function_item\n  has: { field: name, regex: \"^check_\" }\nmatch: [\"fn check_one() {}\"]\nno_match: [\"fn other() {}\"]\n```\n::::\n:::::\n";
         let chapter = RULE
@@ -1196,6 +1278,26 @@ no_match:
                 "mod[inner]/fn[check_three]"
             ]
         );
+    }
+
+    // {test}`requirements.references.distributed`
+    #[test]
+    fn absolute_query_paths_and_exclusions_are_invalid() {
+        for field in ["paths", "exclude"] {
+            let chapter = format!(
+                ":::::{{req}} rule\nText.\n::::{{sites}} absolute\n```yaml\nlanguage: rust\n{field}: [/outside/project]\nrule: {{ kind: function_item }}\nmatch: [\"fn a() {{}}\"]\nno_match: [\"struct S;\"]\n```\n::::\n:::::\n"
+            );
+            let temp = project(&chapter, "fn a() {}");
+            let (errors, sites) = inspect(temp.path());
+            assert!(!errors.is_empty(), "{field}: {errors:?}");
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.contains("absolute") || error.contains("relative")),
+                "{errors:?}"
+            );
+            assert!(sites.values().all(|items| items.is_empty()));
+        }
     }
 
     // {test}`requirements.references.distributed`
@@ -1354,6 +1456,259 @@ no_match: ["struct S;"]
         );
         // Only the first `twice` runs, and it selects nothing.
         assert!(sites["requirements.rule"].is_empty());
+    }
+
+    // {test}`requirements.references.distributed`
+    #[test]
+    fn malformed_snippets_are_reported_for_both_fields_and_query_kinds() {
+        for (query, field, snippet) in [
+            ("checkers", "match", "fn check_one() {}"),
+            ("checkers", "no_match", "fn other() {}"),
+            ("panics", "match", "fn check_one() { panic!(); }"),
+            ("panics", "no_match", "fn other() { panic!(); }"),
+        ] {
+            let chapter = RULE.replace(&format!("  - \"{snippet}\""), "  - \"fn\"");
+            assert_ne!(chapter, RULE);
+            let temp = project(&chapter, SOURCE);
+            let (errors, _) = inspect(temp.path());
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.contains(&format!("query {query} "))
+                        && error.contains(&format!("{field}[0] snippet does not parse as rust"))),
+                "{errors:#?}"
+            );
+        }
+    }
+
+    // {test}`requirements.references.distributed`
+    #[test]
+    fn unsupported_query_languages_are_validation_errors() {
+        for language in ["unknown", "plain-text"] {
+            let chapter = RULE.replace("language: rust", &format!("language: {language}"));
+            let temp = project(&chapter, SOURCE);
+            let (errors, sites) = inspect(temp.path());
+            for name in ["checkers", "panics"] {
+                assert!(
+                    errors.iter().any(|error| error.contains(name)
+                        && error.contains(&format!(
+                            "unsupported distributed-query language {language:?}"
+                        ))),
+                    "{errors:#?}"
+                );
+            }
+            assert!(
+                sites.get("requirements.rule").is_none_or(Vec::is_empty),
+                "{sites:?}"
+            );
+        }
+    }
+
+    // {test}`requirements.references.distributed`
+    #[test]
+    fn query_names_share_a_namespace_and_both_kinds_require_a_requirement() {
+        for (chapter, expected) in [
+            (
+                RULE.replacen("{sites} checkers", "{sites}", 1),
+                "single identifier segment",
+            ),
+            (
+                RULE.replacen("{violations} panics", "{violations}   ", 1),
+                "single identifier segment",
+            ),
+            (
+                RULE.replacen("{sites} checkers", "{sites} bad name", 1),
+                "single identifier segment",
+            ),
+            (
+                RULE.replace("{violations} panics", "{violations} checkers"),
+                "query name checkers is declared more than once",
+            ),
+        ] {
+            let temp = project(&chapter, SOURCE);
+            let (errors, _) = inspect(temp.path());
+            assert!(
+                errors.iter().any(|error| error.contains(expected)),
+                "{errors:#?}"
+            );
+        }
+        for kind in ["sites", "violations"] {
+            let chapter = format!(
+                ":::{{{kind}}} outside\n```yaml\nlanguage: rust\nrule: {{kind: function_item}}\n```\n:::\n"
+            );
+            let temp = project(&chapter, SOURCE);
+            let (errors, _) = inspect(temp.path());
+            let expected = format!("{{{kind}}} query outside must appear inside a {{req}} body");
+            assert!(
+                errors.iter().any(|error| error.contains(&expected)),
+                "{errors:#?}"
+            );
+        }
+    }
+
+    // {test}`requirements.references.distributed`
+    #[test]
+    fn query_matches_preserve_noncanonical_original_source_text() {
+        let source = r#"fn   check_one ( ) { panic!  ( "x" ) ; }"#;
+        let temp = project(RULE, source);
+        let (_, sites) = inspect(temp.path());
+        let site = &sites["requirements.rule"][0];
+        assert_eq!(site.matches.len(), 2);
+        assert_eq!(site.matches[0].text, source);
+        assert_eq!(site.matches[1].text, r#"panic!  ( "x" )"#);
+    }
+
+    // {test}`requirements.references.distributed`
+    #[test]
+    fn declared_queries_run_through_each_supported_language() {
+        for (language, file, source, kind, selector) in [
+            ("rust", "sample.rs", "fn f() {}", "function_item", "fn[f]"),
+            (
+                "python",
+                "sample.py",
+                "def f():\n    pass\n",
+                "function_definition",
+                "def[f]",
+            ),
+            (
+                "typescript",
+                "sample.ts",
+                "function f() {}",
+                "function_declaration",
+                "function[f]",
+            ),
+            (
+                "tsx",
+                "sample.tsx",
+                "function f() {}",
+                "function_declaration",
+                "function[f]",
+            ),
+            (
+                "css",
+                "sample.css",
+                "a { color: red; }",
+                "rule_set",
+                "rule[a]",
+            ),
+            (
+                "markdown",
+                "sample.md",
+                "# Heading\n",
+                "atx_heading",
+                "section[Heading]",
+            ),
+            (
+                "toml",
+                "sample.toml",
+                "[group]\nvalue = 1\n",
+                "table",
+                "table[group]",
+            ),
+            (
+                "yaml",
+                "sample.yaml",
+                "key: value\n",
+                "block_mapping_pair",
+                "pair[key]",
+            ),
+        ] {
+            let (stem, extension) = file.rsplit_once('.').unwrap();
+            for file in [
+                file.to_owned(),
+                format!("{stem}.{}", extension.to_ascii_uppercase()),
+            ] {
+                let query = json!({"language":language, "paths":[format!("src/{file}")], "rule":{"kind":kind}, "match":[source], "no_match":[""]});
+                let chapter = format!(
+                    "::::{{req}} rule\nSites hold.\n:::{{sites}} A_z-09\n```yaml\n{query}\n```\n:::\n::::\n"
+                );
+                let temp = project(&chapter, "");
+                fs::write(temp.path().join("src").join(&file), source).unwrap();
+                let (errors, sites) = inspect(temp.path());
+                assert!(
+                    !errors
+                        .iter()
+                        .any(|error| error.starts_with("md/") && error.contains("query")),
+                    "{language}: {errors:#?}"
+                );
+                let found = &sites["requirements.rule"];
+                assert_eq!(found.len(), 1, "{language}");
+                assert_eq!(found[0].item, selector, "{language}");
+                assert_eq!(found[0].file, format!("src/{file}"));
+                assert_eq!(found[0].queries(), ["A_z-09"]);
+                assert_eq!(found[0].matches.len(), 1);
+                assert!(!found[0].matches[0].text.is_empty());
+            }
+        }
+    }
+
+    // {test}`requirements.references.distributed`
+    #[test]
+    fn query_names_are_local_to_their_requirement() {
+        let second = RULE.replace("{req} rule", "{req} rule_two");
+        let temp = project(&format!("{RULE}\n{second}"), SOURCE);
+        let (errors, sites) = inspect(temp.path());
+        assert!(
+            !errors
+                .iter()
+                .any(|error| error.starts_with("md/") && error.contains("query")),
+            "{errors:#?}"
+        );
+        assert_eq!(sites["requirements.rule"].len(), 3);
+        assert_eq!(sites["requirements.rule_two"].len(), 3);
+        let second = second.replace("{sites} checkers", "{sites} local");
+        fs::write(
+            temp.path().join("md/requirements.md"),
+            format!("{RULE}\n{second}"),
+        )
+        .unwrap();
+        let (errors, _) = inspect(temp.path());
+        assert!(
+            errors.iter().any(
+                |error| error.contains("query panics of requirements.rule_two")
+                    && error.contains("within names no site query")
+            ),
+            "{errors:#?}"
+        );
+        fs::write(
+            temp.path().join("md/requirements.md"),
+            RULE.replace("{sites} checkers", "{sites} chéckers"),
+        )
+        .unwrap();
+        let (errors, _) = inspect(temp.path());
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.contains("single identifier segment")),
+            "{errors:#?}"
+        );
+    }
+
+    // {test}`requirements.references.distributed`
+    #[test]
+    fn snippet_fields_require_nonempty_lists_of_source_snippets() {
+        for field in ["match", "no_match"] {
+            for invalid in [
+                json!("fn run() {}"),
+                json!({"snippet":"fn run() {}"}),
+                json!([{}]),
+                json!([]),
+            ] {
+                let mut query = json!({"language":"rust", "rule":{"kind":"function_item"}, "match":["fn run() {}"], "no_match":["struct S;"]});
+                query[field] = invalid;
+                let chapter = format!(
+                    "::::{{req}} rule\nSites hold.\n:::{{sites}} q\n```yaml\n{query}\n```\n:::\n::::\n"
+                );
+                let temp = project(&chapter, "fn run() {}");
+                let (errors, _) = inspect(temp.path());
+                assert!(
+                    errors
+                        .iter()
+                        .any(|error| error.starts_with("md/") && error.contains("query q")),
+                    "{field}: {query}: {errors:#?}"
+                );
+            }
+        }
     }
 
     // {test}`requirements.references.distributed`
@@ -1556,6 +1911,38 @@ no_match: ["struct S;"]
             .collect()
     }
 
+    // {test}`requirements.references.distributed`
+    // {test}`requirements.references.site_review`
+    #[test]
+    fn reviewed_sites_need_no_implementation_or_test_reference() {
+        let source = "fn check_two() {}";
+        assert!(!source.contains("{impl}"));
+        assert!(!source.contains("{test}"));
+        let temp = project(RULE, source);
+        let root = temp.path();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"fixture\"\nversion = \"0.0.0\"\n[workspace]\n",
+        )
+        .unwrap();
+        let (config, content) = crate::execution_coverage::configure(root).unwrap();
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(config, content).unwrap();
+        let definitions = crate::evidence::load_definitions(root).unwrap();
+        let requirement = &definitions.get("requirements.rule").unwrap().text;
+        fs::write(root.join("evidence/requirements.rule.json"),
+            json!({"requirement":requirement, "determination":true, "rationale":"Fixture distributed rule.", "inputs":[]}).to_string()).unwrap();
+        crate::evidence::tests::stamp_reference_sets(root);
+        write_review(root, "fn[check_two]", json!({}));
+        let (errors, sites) = inspect(root);
+        assert_eq!(sites["requirements.rule"].len(), 1);
+        assert!(
+            errors.is_empty(),
+            "reference-free reviewed site must be accepted: {errors:#?}"
+        );
+    }
+
+    // {test}`requirements.references.distributed`
     // {test}`requirements.references.site_review`
     // {test}`requirements.ci.orphans`
     #[test]
@@ -1675,9 +2062,11 @@ no_match: ["struct S;"]
             );
         let temp = project(RULE, &source);
         let root = temp.path();
+        let definitions = crate::evidence::load_definitions(root).unwrap();
+        let requirement = &definitions.get("requirements.rule").unwrap().text;
         fs::write(
             root.join("evidence/requirements.rule.json"),
-            json!({"requirement": "x", "determination": true, "rationale": "Fine.", "inputs": []})
+            json!({"requirement": requirement, "determination": true, "rationale": "Fine.", "inputs": []})
                 .to_string(),
         )
         .unwrap();
@@ -1703,6 +2092,37 @@ no_match: ["struct S;"]
         // Editing the in-site `{fixme}` leaves the requirement's reference
         // set unchanged; editing the other changes it.
         let digest = crate::evidence::reference_set_digest_for(root, "requirements.rule").unwrap();
+        for variant in [source.replace(&fixme("1"), ""), source.clone()] {
+            fs::write(root.join("src/lib.rs"), variant).unwrap();
+            assert_eq!(
+                crate::evidence::reference_set_digest_for(root, "requirements.rule").unwrap(),
+                digest
+            );
+            let (errors, _) = inspect(root);
+            assert!(
+                !errors
+                    .iter()
+                    .any(|error| error.starts_with("evidence/requirements.rule.json:")),
+                "{errors:#?}"
+            );
+        }
+        for kind in ["impl", "test"] {
+            let marked = source.replace(
+                "fn check_two() {",
+                &format!("fn check_two() {{\n    // {{{kind}}}`requirements.rule`"),
+            );
+            fs::write(root.join("src/lib.rs"), marked).unwrap();
+            assert_ne!(
+                crate::evidence::reference_set_digest_for(root, "requirements.rule").unwrap(),
+                digest
+            );
+            let (errors, _) = inspect(root);
+            assert!(
+                errors.iter().any(|error| error
+                    .starts_with("evidence/requirements.rule.json: reference set changed")),
+                "{errors:#?}"
+            );
+        }
         fs::write(
             root.join("src/lib.rs"),
             source.replacen("Panics instead", "Still panics instead", 1),

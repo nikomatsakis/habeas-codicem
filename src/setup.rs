@@ -80,6 +80,7 @@ fn needs_setup_write(
     }
 }
 
+// {impl}`requirements.integration.validate.optimized`
 pub(crate) fn run(local_crate: Option<&Path>) -> Result<(), Box<dyn Error>> {
     let root = project_root()?;
     let book_path = root.join("book.toml");
