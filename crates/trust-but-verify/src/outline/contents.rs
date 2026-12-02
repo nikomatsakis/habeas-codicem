@@ -233,6 +233,7 @@ pub enum AttachmentKind {
     Other(String),
 }
 
+// {impl}`requirements.sdk.outlines.language_provider.outline`
 // {impl}`requirements.sdk.outlines.language_provider`
 /// Language rules for producing selectable source items.
 ///
@@ -250,6 +251,11 @@ pub trait OutlineLang: Clone + Send + Sync {
 
     // {impl}`requirements.sdk.outlines.language_provider.fingerprint_scheme`
     /// The structural-hash rules and version used by this language.
+    ///
+    /// Providers choose this identifier and must change it when they change
+    /// their hash calculation. TBV retains the supplied identifier; it cannot
+    /// infer changes to an external provider's algorithm or version it automatically.
+    // {impl}`requirements.sdk.outlines.language_provider.fingerprint_scheme.version`
     fn fingerprint_scheme(&self) -> &str;
 
     /// Character used to parse dollar-prefixed ast-grep metavariables.
@@ -346,6 +352,7 @@ impl OutlineContent {
         Ok(Some(text))
     }
 
+    // {impl}`requirements.sdk.outlines.parser.from_id`
     /// Read the addressed file, then select its item.
     pub fn from_id(
         cache: &ValidationCache<impl crate::domain::Domain>,
@@ -375,6 +382,7 @@ impl OutlineContent {
         Self::parse_source(path, source)
     }
 
+    // {impl}`requirements.sdk.outlines.defaults.extensions`
     // {impl}`requirements.sdk.sources.plain-text.language`
     pub(crate) fn parse_source(
         filename: impl AsRef<Path>,
@@ -450,6 +458,10 @@ impl OutlineContent {
         Self::parse_with(language, path, source)
     }
 
+    // {impl}`requirements.sdk.outlines.language_provider.parsing.syntax_only`
+    // {impl}`requirements.sdk.outlines.language_provider.parsing.input`
+    // {impl}`requirements.sdk.outlines.language_provider.parsing.failure`
+    // {impl}`requirements.sdk.outlines.language_provider.parsing.abi`
     // {impl}`requirements.sdk.outlines.language_provider.parsing`
     // {impl}`requirements.sdk.outlines.language_provider.recovery`
     fn parse_with<L: OutlineLang>(
@@ -469,6 +481,8 @@ impl OutlineContent {
         )
     }
 
+    // {impl}`requirements.sdk.sources.redaction`
+    // {impl}`requirements.sdk.outlines.language_provider.fingerprint_scheme.retention`
     // {impl}`requirements.sdk.outlines.snapshot`
     fn prepare(
         filename: &Path,
@@ -511,6 +525,7 @@ impl OutlineContent {
         })
     }
 
+    // {impl}`requirements.sdk.outlines.errors.selection`
     // {impl}`requirements.sdk.outlines.selection`
     /// Select another item from this retained file snapshot.
     pub fn select(&self, selector: &str) -> Result<Self, OutlineError> {
@@ -553,12 +568,14 @@ impl OutlineContent {
         })
     }
 
+    // {impl}`requirements.sdk.outlines.selection.id`
     // {impl}`requirements.sdk.outlines.selection`
     /// Address of the selected item.
     pub fn id(&self) -> &OutlineData {
         &self.id
     }
 
+    // {impl}`requirements.sdk.outlines.selection.text`
     // {impl}`requirements.sdk.outlines.selection`
     /// Selected source text, including attached source.
     pub fn text(&self) -> &str {
@@ -576,11 +593,13 @@ impl OutlineContent {
         &self.snapshot.language
     }
 
+    // {impl}`requirements.sdk.outlines.language_provider.fingerprint_scheme.structural_hash`
     /// Retained structural digest of the selected item.
     pub fn structural_hash(&self) -> &str {
         &self.item().structural_hash
     }
 
+    // {impl}`requirements.sdk.outlines.language_provider.fingerprint_scheme.retention`
     // {impl}`requirements.sdk.outlines.language_provider.fingerprint_scheme`
     /// Retained structural-hash rules and their version.
     pub fn fingerprint_scheme(&self) -> &str {
@@ -608,6 +627,7 @@ impl OutlineContent {
         self.snapshot.source.get(span.range())
     }
 
+    // {impl}`requirements.sdk.outlines.source_spans.redacted`
     /// Text at the same file-relative boundaries, with whole-file credential redaction.
     pub fn source_span_redacted(&self, span: Span) -> Option<std::borrow::Cow<'_, str>> {
         self.source_span(span)?;
@@ -680,6 +700,7 @@ impl OutlineContent {
 // {impl}`requirements.sdk.outlines.node_contents`
 // {impl}`requirements.sdk.outlines.parser`
 impl NodeContents for OutlineContent {
+    // {impl}`requirements.sdk.outlines.node_contents.fingerprint`
     fn fingerprint(&self) -> Fingerprint {
         match &self.item().own_hash {
             Some(digest) => Fingerprint::new(
@@ -693,6 +714,7 @@ impl NodeContents for OutlineContent {
         }
     }
 
+    // {impl}`requirements.sdk.outlines.node_contents.format`
     fn format(&self) -> String {
         let bounds = self.item().span;
         let mut cursor = bounds.start;
@@ -724,6 +746,7 @@ impl NodeContents for OutlineContent {
 }
 
 impl Outline {
+    // {impl}`requirements.sdk.outlines.node_contents.fingerprint`
     // {impl}`requirements.sdk.outlines.attachments.comments`
     pub(crate) fn from_legacy(outline: LegacyOutline) -> Self {
         let mut items: Vec<_> = outline

@@ -96,6 +96,22 @@ async fn scoped_text_results_keep_line_numbers_context_and_completeness() {
     let all = sources.search_text(&query).await.unwrap();
     assert!(all.complete);
     assert_eq!(all.matches.len(), 3);
+    let explicit_all = sources
+        .search_text(&TextQuery::new(query.pattern.clone()).scope(SourceScope::all()))
+        .await
+        .unwrap();
+    assert!(explicit_all.complete);
+    assert_eq!(
+        explicit_all
+            .matches
+            .iter()
+            .map(|hit| (&hit.path, hit.line, &hit.excerpt))
+            .collect::<Vec<_>>(),
+        all.matches
+            .iter()
+            .map(|hit| (&hit.path, hit.line, &hit.excerpt))
+            .collect::<Vec<_>>()
+    );
     let bounded = sources
         .search_text(&TextQuery::new(query.pattern.clone()).limit(2))
         .await
@@ -131,6 +147,7 @@ async fn scoped_text_results_keep_line_numbers_context_and_completeness() {
     )
     .unwrap();
     for (lines, excerpt) in [
+        (0, "hit"),
         (1, "second\nhit\nfourth"),
         (2, "first\nsecond\nhit\nfourth\nfifth"),
     ] {
@@ -143,6 +160,7 @@ async fn scoped_text_results_keep_line_numbers_context_and_completeness() {
     assert!(sources.list(&scope).await.is_err(), "{scope:?}");
 }
 
+// {test}`requirements.sdk.graph.search.TextQuery.new`
 // {test}`requirements.sdk.graph.search.TextQuery.scope`
 // {test}`requirements.sdk.graph.search.source_scope.all`
 // {test}`requirements.sdk.graph.search.source_scope.components`
@@ -227,6 +245,17 @@ async fn gitignore_is_shared_by_all_operations_with_or_without_a_git_repository(
             .unwrap();
         assert!(found.complete);
         assert_eq!(found.matches.len(), 3);
+        let mut matched_paths: Vec<_> =
+            found.matches.iter().map(|hit| hit.path.as_path()).collect();
+        matched_paths.sort();
+        assert_eq!(
+            matched_paths,
+            [
+                Path::new(".visible"),
+                Path::new("keep.txt"),
+                Path::new("src/nested.txt")
+            ]
+        );
         let regex = sources
             .search_text(&TextQuery::new("^n[e]{2}dle$".into()))
             .await
@@ -267,6 +296,9 @@ async fn gitignore_is_shared_by_all_operations_with_or_without_a_git_repository(
     }
 }
 
+// {test}`requirements.sdk.graph.search.source_scope.all`
+// {test}`requirements.sdk.graph.search.source_scope.visibility`
+// {test}`requirements.sdk.graph.search.TextQuery.scope`
 // {test}`requirements.sdk.sources.local_provider`
 #[tokio::test]
 async fn a_nested_ignore_file_scopes_all_operations_to_its_own_directory() {
@@ -308,6 +340,9 @@ async fn a_nested_ignore_file_scopes_all_operations_to_its_own_directory() {
     }
 }
 
+// {test}`requirements.sdk.outlines.selection.id`
+// {test}`requirements.sdk.graph.search.source_scope.all`
+// {test}`requirements.sdk.graph.search.TextQuery.limit`
 // {test}`requirements.sdk.sources.provider.errors`
 // {test}`requirements.sdk.sources.provider_results.parse_snapshot`
 // {test}`requirements.sdk.sources.provider_results.search_completeness`
@@ -384,6 +419,8 @@ async fn empty_sources_errors_and_retained_snapshots_remain_distinct() {
     assert!(sources.search_text(&invalid).await.is_err());
 }
 
+// {test}`requirements.sdk.graph.search.source_scope.all`
+// {test}`requirements.sdk.graph.search.StructuralRule.project_search`
 // {test}`requirements.sdk.graph.search.SearchResults`
 // {test}`requirements.sdk.graph.search.source_scope.visibility`
 // {test}`requirements.sdk.outlines.language_provider.fingerprint_scheme`
@@ -420,6 +457,11 @@ async fn built_in_languages_and_structural_search_use_the_project_scope() {
     )
     .unwrap();
     fs::write(root.path().join("visible.rs"), "fn visible() { call(); }\n").unwrap();
+    fs::write(
+        root.path().join("nonmatching.rs"),
+        "fn other() { different(); }\n",
+    )
+    .unwrap();
     fs::write(root.path().join("hidden.rs"), "fn hidden() { call(); }\n").unwrap();
     fs::write(root.path().join("note.unknown"), "first\n\nsecond\n").unwrap();
     let sources = Sources::new(root.path());
@@ -442,6 +484,17 @@ async fn built_in_languages_and_structural_search_use_the_project_scope() {
     assert_eq!(found.matches[0].node.path, Path::new("visible.rs"));
     assert_eq!(found.matches[0].node.selector, "fn[visible]");
     assert_eq!(found.matches[0].excerpt, "call()");
+    let explicit_all = sources
+        .search_structure(
+            &StructuralQuery::new(query.language.clone(), query.rule.clone())
+                .scope(SourceScope::all()),
+        )
+        .await
+        .unwrap();
+    assert!(explicit_all.complete);
+    assert_eq!(explicit_all.matches.len(), 1);
+    assert_eq!(explicit_all.matches[0].node.path, Path::new("visible.rs"));
+    assert_eq!(explicit_all.matches[0].excerpt, "call()");
     for (limit, complete) in [(0, false), (1, true)] {
         let bounded = StructuralQuery::new(query.language.clone(), query.rule.clone()).limit(limit);
         let result = sources.search_structure(&bounded).await.unwrap();
@@ -460,8 +513,20 @@ async fn built_in_languages_and_structural_search_use_the_project_scope() {
     }
     fs::write(root.path().join("another.rs"), "fn other() { call(); }\n").unwrap();
     fs::write(root.path().join("script.py"), "def script():\n    call()\n").unwrap();
+    fs::create_dir_all(root.path().join("nested/deep")).unwrap();
+    fs::write(
+        root.path().join("nested/deep/visible.rs"),
+        "fn nested() { call(); }",
+    )
+    .unwrap();
     let all_rust = sources.search_structure(&query).await.unwrap();
-    assert_eq!(all_rust.matches.len(), 2);
+    assert_eq!(all_rust.matches.len(), 3);
+    assert!(
+        all_rust
+            .matches
+            .iter()
+            .any(|hit| hit.node.path == Path::new("nested/deep/visible.rs"))
+    );
     let visible = sources
         .search_structure(
             &StructuralQuery::new(query.language.clone(), query.rule.clone())
@@ -509,6 +574,7 @@ async fn built_in_languages_and_structural_search_use_the_project_scope() {
     );
 }
 
+// {test}`requirements.sdk.graph.search.source_scope.all`
 // {test}`requirements.sdk.graph.search.source_scope.visibility`
 // {test}`requirements.sdk.sources.local_provider`
 #[cfg(unix)]

@@ -65,6 +65,20 @@ fn hashes_include_grammar_kinds_nesting_and_sha256_digests() {
         rust.nodes[0].structural_hash,
         python.nodes[0].structural_hash
     );
+    let encode_kind = |kind| {
+        let mut encoder = super::hash::Encoder::new();
+        encoder.kind(kind);
+        encoder.words("same text");
+        encoder.end();
+        encoder.finish()
+    };
+    assert_ne!(encode_kind("identifier"), encode_kind("string_literal"));
+    let ordered = outline("sample.rs", "fn f() { first(); second(); }");
+    let reordered = outline("sample.rs", "fn f() { second(); first(); }");
+    assert_ne!(
+        ordered.nodes[0].structural_hash,
+        reordered.nodes[0].structural_hash
+    );
     let mut nested = super::hash::Encoder::new();
     nested.kind("a");
     nested.kind("b");
@@ -171,6 +185,7 @@ fn every_profile_mapping_is_documented() {
     assert!(
         reference.contains("`use` declarations and item-position macro invocations are anonymous")
     );
+    assert!(reference.contains("Siblings whose segments would otherwise be identical gain `#1`, `#2`, and so on in source order"));
     assert!(reference.contains("Modules are never resolved across files."));
 }
 
@@ -265,8 +280,6 @@ extern crate core;
         "extern[Rust]/fn[other]",
         "fn[outer]",
         "fn[outer]/fn[inner]",
-        "fn[repeated]#1",
-        "fn[repeated]#2",
         "macro[make]",
         "union[U]",
         "enum[E]",
@@ -334,6 +347,7 @@ fn identity_hashes_include_own_attached_siblings_but_not_descendants() {
     assert_eq!(structural, identity);
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.positions`
 // {test}`requirements.references.selector_use`
 // {test}`requirements.references.outline_selectors`
 // {test}`requirements.references.structural_hash`
@@ -580,6 +594,7 @@ fn third() {
 
 mod m {
     //! Module docs.
+    /*! Nested block docs. */
     // above inner
     fn inner() {}
 
@@ -596,6 +611,7 @@ mod m {
     assert_eq!(owner("inside third"), "fn[third]");
     assert_eq!(owner("floating"), "mod[m]");
     assert_eq!(owner("Module docs"), "mod[m]");
+    assert_eq!(owner("Nested block docs"), "mod[m]");
     assert_eq!(owner("above inner"), "mod[m]/fn[inner]");
     assert_eq!(owner("alone in m"), "mod[m]");
     assert_eq!(owner("final"), "");
@@ -690,12 +706,16 @@ fn line_queries_find_innermost_nodes() {
     assert!(outline.innermost_at_line(99).is_empty());
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.positions`
+// {test}`requirements.sdk.sources.plain-text.items.selectors`
+// {test}`requirements.sdk.outlines.selector_syntax.lines`
 // {test}`requirements.references.outlines`
 // {test}`requirements.references.outline_selectors`
 // {test}`requirements.sdk.sources.plain-text.items`
 // {test}`requirements.sdk.sources.plain-text.fingerprints`
 // {test}`requirements.sdk.outlines.selector_syntax`
 #[test]
+// {test}`requirements.references.structural_hash`
 fn plain_text_lines_are_interchangeable_anonymous_nodes() {
     let outline = outline("notes.txt", "alpha\n\n  beta  \nalpha\n");
     let selectors = selectors(&outline);
@@ -831,9 +851,11 @@ fn css_profile_names_rules_by_normalized_selectors() {
     );
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.positions`
 // {test}`requirements.references.outlines`
 // {test}`requirements.sdk.sources.markdown.sections`
 #[test]
+// {test}`requirements.references.structural_hash`
 fn markdown_profile_nests_sections_by_heading() {
     let source = "---\ntitle: x\n---\nintro\n\n# Head  *one*\npara\n<!-- note -->\n## Sub\ntext\n";
     let outline = outline("a.md", source);
@@ -902,10 +924,12 @@ fn toml_and_yaml_profiles_name_keys() {
     );
 }
 
+// {test}`requirements.sdk.sources.yaml.items`
 // {test}`requirements.sdk.outlines.selector_syntax.anonymous`
 // {test}`requirements.references.outline_selectors`
 // {test}`requirements.sdk.outlines.selector_syntax`
 #[test]
+// {test}`requirements.references.structural_hash`
 fn anonymous_container_selectors_use_identity_hashes_and_survive_descendant_edits() {
     let before = outline("a.yml", "items:\n  - f: 1\n");
     let after = outline("a.yml", "items:\n  - f: 200\n");
@@ -927,6 +951,7 @@ fn anonymous_container_selectors_use_identity_hashes_and_survive_descendant_edit
     assert!(after.resolve(&format!("{}/pair[f]", node.selector)).is_ok());
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.positions`
 // {test}`requirements.references.rust_item_selectors`
 // {test}`requirements.references.selector_nested`
 // {test}`requirements.references.selector_impl_and_trait`
@@ -967,8 +992,6 @@ fn outer() { fn inner() {} }
         "extern[C]/fn[puts]",
         "fn[outer]",
         "fn[outer]/fn[inner]",
-        "fn[repeated]#1",
-        "fn[repeated]#2",
     ] {
         assert!(
             selectors.contains(&selector.to_owned()),
@@ -1141,6 +1164,7 @@ fn comment_runs_follow_the_same_rules_in_every_language() {
     }
 }
 
+// {test}`requirements.sdk.sources.markdown.sections`
 // {test}`requirements.references.outline_comments`
 // {test}`requirements.sdk.outlines.attachments.comments`
 // {test}`requirements.sdk.sources.markdown.fingerprints`
@@ -1172,13 +1196,15 @@ fn markdown_comments_are_html_comment_blocks_not_inline_comments() {
 // {test}`requirements.sdk.outlines.attachments.comments`
 #[test]
 fn a_comment_after_another_comment_on_its_line_forms_its_own_run() {
-    let source = "fn a() {}\n/* first */ /* second */\nfn b() {}\n";
+    let source =
+        "fn a() {}\n/* first */ /* second */\nfn b() {\n/* inner first */ /* inner second */\n}\n";
     let outline = outline("src/lib.rs", source);
     assert_eq!(comment_owner(&outline, source, "first"), "fn[b]");
     // The second comment follows other text on its line, so it forms a run
     // by itself and belongs to the innermost node containing that line; no
     // item contains line 2, so that is the root.
     assert_eq!(comment_owner(&outline, source, "second"), "");
+    assert_eq!(comment_owner(&outline, source, "inner second"), "fn[b]");
 }
 
 // {test}`requirements.sdk.outlines.selector_syntax.positions`
@@ -1218,6 +1244,7 @@ fn duplicate_names_are_numbered_in_source_order_without_line_numbers() {
     );
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.positions`
 // {test}`requirements.references.rust_item_selectors`
 // {test}`requirements.references.outlines`
 // {test}`requirements.sdk.sources.rust.items`
@@ -1452,6 +1479,7 @@ fn inner_and_outer_doc_comments_hash_in_separate_groups() {
     );
 }
 
+// {test}`requirements.sdk.outlines.language_provider.metavariables`
 // {test}`requirements.sdk.graph.search.StructuralRule.extensions`
 // {test}`requirements.sdk.outlines.language_provider`
 #[test]

@@ -56,6 +56,7 @@ pub async fn author_sites_with_options(
     run_batch(root, selection, options, Some(requirement)).await
 }
 
+// {impl}`requirements.authoring.corrections.apply`
 /// Runs a batch over every subject, or, with `sites_of`, over the site
 /// reviews of one distributed requirement.
 async fn run_batch(

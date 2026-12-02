@@ -302,6 +302,8 @@ async fn published_tool_descriptions_match_the_contract() {
     }
 }
 
+// {test}`requirements.sdk.graph.validation-context.ValidationContext`
+// {test}`requirements.sdk.graph.search.source_identity.unconfigured`
 // {test}`requirements.sdk.graph.validation-context.pages.mcp.description`
 // {test}`requirements.sdk.graph.agent-calls.judge.submission`
 // {test}`requirements.sdk.graph.agent-harness.submission`
@@ -1401,6 +1403,7 @@ async fn one_submission_accepts_only_its_value_and_skips_other_calls_and_prose()
     assert!(!graph.cache().usage().tools.contains_key("read_node"));
 }
 
+// {test}`requirements.sdk.graph.running-criteria.ToolUsage.result_bytes`
 // {test}`requirements.sdk.graph.agent-harness.submission.acceptance`
 // {test}`requirements.sdk.graph.agent-harness.submission.reminder`
 #[tokio::test]
@@ -1513,7 +1516,9 @@ async fn zero_and_multiple_submissions_share_one_reminder_and_a_second_violation
 // {test}`requirements.authoring.redaction`
 // {test}`requirements.authoring.redaction_notice`
 async fn queued_contents_and_graph_read_tools_redact_credentials_before_delivery() {
-    let secret = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890";
+    // Keep the synthetic credential inspectable by source tools that redact
+    // complete tokens before delivering test source to a reviewer.
+    let secret = concat!("ghp_", "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890");
     let original = format!("credential = {secret}\n");
     let graph = Memory::new(original.clone());
     let agent = ToolAgent::new(Script::new(vec![
@@ -1997,6 +2002,94 @@ async fn retries_and_cut_off_tools_preserve_inputs_and_submission_skips_other_re
     assert!(agent.provider.turns.lock().unwrap().is_empty());
 }
 
+// {test}`requirements.authoring.output_limit`
+#[tokio::test]
+async fn truncated_prose_continues_without_an_empty_tool_result_message() {
+    let graph = Memory::new("source".into());
+    let truncated = CompletionResponse::new(
+        vec![AssistantContent::text("Partial review")],
+        Usage::default(),
+        Origin::new("test", "test", "test"),
+        Value::Null,
+    )
+    .with_finish_reason(FinishReason::Length);
+    let agent = ToolAgent::new(Scenario::new(vec![
+        Ok(truncated),
+        Ok(tool_turn(
+            FinishReason::ToolCalls,
+            vec![("submit_result", json!({"result":true}))],
+        )),
+    ]));
+    let ctx = ValidationContext::with_agent(&graph, graph.cache().intern_node(Node(1)), &agent);
+    assert!(
+        ctx.ask::<bool>()
+            .context("review".to_owned())
+            .await
+            .unwrap()
+    );
+    let requests = agent.provider.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    requests[1].validate_message_content().unwrap();
+    assert_eq!(
+        requests[1].chat_history.last().unwrap().as_ref(),
+        &Message::user(
+            "The response was cut off at 32 tokens. Continue with a shorter response and finish with submit_result."
+        )
+    );
+    let continuation = serde_json::to_string(&requests[1].chat_history).unwrap();
+    assert!(continuation.contains("Partial review"));
+    assert!(continuation.contains("32 tokens"));
+}
+
+// {test}`requirements.sdk.graph.search.finish_search.behavior.submission`
+#[tokio::test]
+async fn open_search_submission_delivers_a_tool_error() {
+    struct Provider(Mutex<usize>);
+    impl CompletionProvider for Provider {
+        async fn complete(&self, request: CompletionRequest) -> io::Result<CompletionResponse> {
+            let mut turn = self.0.lock().unwrap();
+            let calls = match *turn {
+                0 => vec![("search_text", json!({"pattern":"absent"}))],
+                1 => vec![("submit_result", json!({"result":true}))],
+                2 => {
+                    let Message::User { content } = request.chat_history.last().unwrap().as_ref()
+                    else {
+                        panic!("expected feedback");
+                    };
+                    let [UserContent::ToolResult(result)] = content.as_slice() else {
+                        panic!("expected tool result");
+                    };
+                    assert_eq!(result.name.as_str(), "submit_result");
+                    assert!(result.is_error);
+                    assert!(
+                        serde_json::to_string(result)
+                            .unwrap()
+                            .contains("Call finish_search for every open search_id")
+                    );
+                    return Err(io::Error::other("observed blocked submission"));
+                }
+                _ => panic!("unexpected request"),
+            };
+            *turn += 1;
+            Ok(tool_turn(FinishReason::ToolCalls, calls))
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let graph = Memory::new("source".into());
+    let sources = crate::sources::SourceProject::new(
+        graph.clone(),
+        crate::sources::Sources::new(root.path()),
+    );
+    let agent = ToolAgent::new(Provider(Mutex::new(0))).with_tools(sources);
+    let ctx = ValidationContext::with_agent(&graph, graph.cache().intern_node(Node(1)), &agent);
+    let error = ctx
+        .ask::<bool>()
+        .context("review".to_owned())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("observed blocked submission"));
+}
+
 // {cite}`habeas:util`
 #[derive(Default)]
 struct MinimalConversation {
@@ -2122,6 +2215,7 @@ async fn truncation_without_a_provider_output_limit_fails_before_dispatch() {
     assert_eq!(session.dispatched, 0);
 }
 
+// {test}`requirements.sdk.graph.running-criteria.ToolUsage.result_bytes`
 // {test}`requirements.sdk.graph.agent-calls.author_procedure`
 // {test}`requirements.authoring.provider_backoff`
 // {test}`requirements.authoring.output_limit`

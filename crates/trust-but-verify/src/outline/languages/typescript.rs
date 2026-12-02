@@ -72,9 +72,11 @@ const TYPESCRIPT: Profile = Profile {
 };
 
 // {impl}`requirements.references.outlines`
+// {impl}`requirements.references.outline_comments`
 pub static PROFILE: Profile = TYPESCRIPT;
 
 // {impl}`requirements.references.outlines`
+// {impl}`requirements.references.outline_comments`
 pub static TSX_PROFILE: Profile = Profile {
     name: "tsx",
     fingerprint_scheme: "tsx-structural-v3",

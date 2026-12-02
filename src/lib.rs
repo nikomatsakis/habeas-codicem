@@ -92,6 +92,7 @@ fn installed_validator() -> Option<std::process::Command> {
     .then(|| Command::new("habeas"))
 }
 
+// {impl}`requirements.integration.validate.test_annotations`
 // {impl}`requirements.integration.validate`
 // {impl}`requirements.integration.validate.optimized`
 // {impl}`requirements.integration.validate.installed`
@@ -716,6 +717,7 @@ fn replace_definitions(
 /// Renders each query directive in a requirement body as a badge naming its
 /// kind and name, followed by its code block. Directives in code blocks
 /// stay literal.
+// {impl}`requirements.references.distributed`
 fn replace_query_directives(body: &str) -> String {
     let code = code_block_ranges(body);
     let mut result = String::with_capacity(body.len());
@@ -2858,7 +2860,12 @@ mod tests {
             rendered.contains("<span class=\"habeas-query-badge\"><img class=\"habeas-shield\" src=\"https://img.shields.io/badge/sites-checks-6c4f8a?style=flat-square&amp;labelColor=555\" alt=\"sites checks\" loading=\"lazy\"></span>\n\n```yaml\nlanguage: rust\n```\n\n<span class=\"habeas-query-badge\">"),
             "{rendered}"
         );
-        assert!(rendered.contains("alt=\"violations risky\""), "{rendered}");
+        assert!(
+            rendered.contains(
+                "alt=\"violations risky\" loading=\"lazy\"></span>\n\n```yaml\nwithin: checks\n```"
+            ),
+            "{rendered}"
+        );
         assert!(!rendered.contains(":::{sites} checks"), "{rendered}");
         assert!(!rendered.contains("\n:::\n"), "{rendered}");
         assert!(

@@ -126,21 +126,44 @@ pub(crate) fn declared_queries(declaration: &Declaration) -> Result<Vec<Declared
 // {cite}`habeas:util`
 /// Whether a declaration contains a query directive, well-formed or not.
 pub(crate) fn has_query_directive(declaration: &Declaration) -> bool {
+    let literal = literal_query_lines(declaration);
     declaration
         .raw_lines
         .iter()
+        .enumerate()
         .skip(1)
-        .any(|line| query_fence(line).is_some())
+        .any(|(index, line)| !literal[index] && query_fence(line).is_some())
+}
+
+/// Markdown code blocks contain examples, not active query directives.
+fn literal_query_lines(declaration: &Declaration) -> Vec<bool> {
+    let content = declaration.raw_lines.join("\n");
+    let ranges = crate::code_block_ranges(&content);
+    let mut offset = 0;
+    declaration
+        .raw_lines
+        .iter()
+        .map(|line| {
+            let literal = ranges.iter().any(|range| range.contains(&offset));
+            offset += line.len() + 1;
+            literal
+        })
+        .collect()
 }
 
 /// The well-formed queries a requirement declaration contains, in
 /// declaration order, and a problem for each malformed one.
 pub(crate) fn parse_queries(declaration: &Declaration) -> (Vec<DeclaredQuery>, Vec<String>) {
     let lines = &declaration.raw_lines;
+    let literal = literal_query_lines(declaration);
     let mut queries = Vec::new();
     let mut errors = Vec::new();
     let mut index = 1;
     while index < lines.len() {
+        if literal[index] {
+            index += 1;
+            continue;
+        }
         let Some((fence, kind, name)) = query_fence(&lines[index]) else {
             index += 1;
             continue;
@@ -173,6 +196,9 @@ pub(crate) fn parse_queries(declaration: &Declaration) -> (Vec<DeclaredQuery>, V
             continue;
         };
         match serde_saphyr::from_str::<QueryBody>(&yaml) {
+            Ok(body) if body.paths.iter().flatten().chain(body.exclude.iter()).any(|entry| Path::new(entry).is_absolute()) => {
+                errors.push(format!("{}:{line}: query {name}: paths and exclude must be project-relative", declaration.file));
+            }
             Ok(body) => queries.push(DeclaredQuery {
                 name: name.to_owned(),
                 kind,
@@ -201,7 +227,9 @@ pub(crate) fn query_fence(line: &str) -> Option<(&str, QueryKind, &str)> {
         None => (QueryKind::Violations, rest.strip_prefix("{violations}")?),
     };
     let name = name.trim();
-    (!name.is_empty() && !name.contains(char::is_whitespace)).then_some((fence, kind, name))
+    // Retain invalid names so validation can diagnose them rather than silently
+    // treating a malformed query directive as ordinary prose.
+    Some((fence, kind, name))
 }
 
 /// The text of the one fenced `yaml` code block that makes up a query body.
@@ -480,7 +508,7 @@ mod tests {
             assert_eq!(errors.len(), 1);
             assert!(errors[0].contains(field), "{errors:?}");
         }
-        for yaml in ["42", "[one, two]", "plain scalar"] {
+        for yaml in ["42", "[one, two]", "plain scalar", "language: [unclosed"] {
             let body = format!("```yaml\n{yaml}\n```");
             let (queries, errors) = parse_queries(&declaration(&body));
             assert!(queries.is_empty(), "accepted non-mapping {body:?}");
@@ -525,6 +553,54 @@ mod tests {
 
 #[cfg(test)]
 mod language_tests {
+    // {test}`requirements.references.distributed`
+    #[test]
+    fn ast_grep_upgrades_require_deliberate_match_review() {
+        // Changing this baseline requires reviewing distributed-query matches,
+        // including the per-language and snippet fixtures in sites::tests.
+        const REVIEW_BASELINE: &str = "0.51.1";
+        let gate = |manifest: &str, lockfile: &str| -> Result<(), String> {
+            let manifest: toml::Value = toml::from_str(manifest).unwrap();
+            let lockfile: toml::Value = toml::from_str(lockfile).unwrap();
+            let pin = manifest["dependencies"]["ast-grep-config"]
+                .as_str()
+                .unwrap();
+            let versions: Vec<_> = lockfile["package"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|package| package["name"].as_str() == Some("ast-grep-config"))
+                .map(|package| package["version"].as_str().unwrap())
+                .collect();
+            if pin != format!("={REVIEW_BASELINE}") || versions != [REVIEW_BASELINE] {
+                return Err("Review distributed-query match changes and update the ast-grep review baseline deliberately".to_owned());
+            }
+            Ok(())
+        };
+        let manifest = include_str!("../crates/trust-but-verify/Cargo.toml");
+        let lockfile = include_str!("../Cargo.lock");
+        gate(manifest, lockfile).unwrap();
+        let upgraded_manifest = manifest.replace(
+            "ast-grep-config = \"=0.51.1\"",
+            "ast-grep-config = \"=0.51.2\"",
+        );
+        let upgraded_lockfile = lockfile.replace(
+            "name = \"ast-grep-config\"\nversion = \"0.51.1\"",
+            "name = \"ast-grep-config\"\nversion = \"0.51.2\"",
+        );
+        for (manifest, lockfile) in [
+            (upgraded_manifest.as_str(), lockfile),
+            (manifest, upgraded_lockfile.as_str()),
+            (upgraded_manifest.as_str(), upgraded_lockfile.as_str()),
+        ] {
+            assert!(
+                gate(manifest, lockfile)
+                    .unwrap_err()
+                    .contains("Review distributed-query match changes")
+            );
+        }
+    }
+
     // {test}`requirements.references.distributed`
     #[test]
     fn distributed_queries_keep_the_documented_language_set() {

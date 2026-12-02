@@ -286,6 +286,7 @@ fn digest(root: &Path, source: &str) -> String {
 
 // {test}`requirements.ci.reference_set`
 #[test]
+// {test}`requirements.references.roles`
 fn fenced_commentary_outside_the_book_contributes_to_the_reference_set() {
     let temp = project();
     let root = temp.path();

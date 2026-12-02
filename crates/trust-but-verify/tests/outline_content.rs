@@ -13,6 +13,7 @@ use trust_but_verify::outline::Span;
 use trust_but_verify::outline::languages;
 use trust_but_verify::sources::StructuralRule;
 
+// {test}`requirements.sdk.sources.redaction`
 // {test}`requirements.sdk.outlines.source_spans`
 // {test}`requirements.sdk.sources.redact_text`
 // {test}`requirements.sdk.outlines.source_spans.redacted`
@@ -57,6 +58,8 @@ fn selected_item_reads_checked_file_spans_with_snapshot_redaction() {
     assert_eq!(item.source_span_redacted(empty).as_deref(), Some(""));
 }
 
+// {test}`requirements.sdk.outlines.parser.from_id`
+// {test}`requirements.sdk.outlines.defaults.extensions`
 // {test}`requirements.sdk.outlines.language`
 // {test}`requirements.sdk.outlines.name_for_path`
 #[test]
@@ -98,6 +101,8 @@ fn span_indexes_str_at_utf8_byte_boundaries() {
     }
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.multipart`
+// {test}`requirements.sdk.outlines.selector_syntax.encoding`
 // {test}`requirements.sdk.outlines.address_identity`
 // {test}`requirements.references.outline_selectors`
 #[test]
@@ -174,6 +179,7 @@ fn outline_errors_preserve_diagnostic_and_line() {
     assert_eq!(reported.to_string(), "line 7: bad selector");
 }
 
+// {test}`requirements.sdk.outlines.node_contents.fingerprint`
 // {test}`requirements.sdk.sources.plain-text.language`
 // {test}`requirements.sdk.outlines.parser.supplied_source`
 // {test}`requirements.sdk.outlines.defaults`
@@ -391,6 +397,11 @@ impl OutlineLang for CustomLanguage {
 // {test}`requirements.sdk.outlines.language_provider.fingerprint_scheme.structural_hash`
 // {test}`requirements.sdk.outlines.language_provider.fingerprint_scheme.version`
 fn explicit_languages_share_configuration_and_retain_their_scheme() {
+    // CustomLanguage's derived Clone copies a Span and clones an Arc; neither
+    // invokes a configuration constructor or copies its string. Pointer identity
+    // checks the shared allocation. Bundled providers are unit structs with
+    // derived Clone accessing static profiles, checked in the bundled-language
+    // test. There is no provider rebuild path to instrument in these clones.
     let scheme = Arc::new("custom-v2".to_owned());
     let language = CustomLanguage {
         configuration: scheme.clone(),
@@ -497,6 +508,7 @@ fn explicit_language_errors_and_invalid_spans_are_not_plain_text_successes() {
     );
 }
 
+// {test}`requirements.sdk.sources.plain-text.items.selectors`
 // {test}`requirements.sdk.outlines.errors`
 // {test}`requirements.sdk.outlines.selection`
 // {test}`requirements.sdk.outlines.errors.selection`
@@ -591,6 +603,8 @@ fn ambiguous_items_are_errors_except_for_identical_plain_text_lines() {
     );
 }
 
+// {test}`requirements.sdk.outlines.selection.id`
+// {test}`requirements.references.outline_selectors`
 // {test}`requirements.sdk.outlines.language_provider.fingerprint_scheme`
 // {test}`requirements.sdk.sources.rust.language`
 // {test}`requirements.sdk.outlines.defaults`
@@ -635,6 +649,9 @@ fn file_constructors_infer_the_language_and_return_addressed_contents() {
     );
 }
 
+// {test}`requirements.sdk.sources.plain-text.grammar.words`
+// {test}`requirements.sdk.graph.search.StructuralRule.external`
+// {test}`requirements.sdk.graph.search.StructuralRule.external.rule_syntax`
 // {test}`requirements.sdk.outlines.language_provider.expando_char`
 // {test}`requirements.sdk.outlines.language_provider.structural_search`
 // {test}`requirements.sdk.outlines.language_provider.metavariables`
@@ -645,6 +662,12 @@ fn every_outline_language_supports_structural_search() {
         span: Span::new(0, 1),
     };
     assert_eq!(language.expando_char(), '$');
+    let pattern = serde_json::json!({"rule":{"all":[{"kind":"word"},{"pattern":"$WORD"}]}});
+    let compiled = StructuralRule::compile_with(&language, pattern.as_object().unwrap()).unwrap();
+    assert_eq!(
+        compiled.matches("two words"),
+        [Span::new(0, 3), Span::new(4, 9)]
+    );
     let rule = serde_json::json!({"rule": {"kind": "word"}});
     for compiled in [
         StructuralRule::compile_with(&language, rule.as_object().unwrap()).unwrap(),
@@ -657,6 +680,8 @@ fn every_outline_language_supports_structural_search() {
     }
 }
 
+// {test}`requirements.sdk.sources.markdown.sections`
+// {test}`requirements.sdk.outlines.parser.from_id`
 // {test}`requirements.sdk.sources.plain-text.language`
 // {test}`requirements.sdk.outlines.defaults.extensions`
 // {test}`requirements.sdk.outlines.language_provider.fingerprint_scheme`
@@ -840,6 +865,7 @@ fn bundled_languages_claim_extensions_and_supply_the_same_public_outline() {
     assert!(plain.extensions().is_empty());
 }
 
+// {test}`requirements.sdk.outlines.selection.text`
 // {test}`requirements.references.outlines`
 // {test}`requirements.sdk.outlines.defaults`
 // {test}`requirements.sdk.outlines.items`
@@ -873,6 +899,7 @@ fn unicode_spans_use_bytes_and_whitespace_only_lines_create_no_items() {
     }
 }
 
+// {test}`requirements.sdk.outlines.selection.text`
 // {test}`requirements.sdk.outlines.selector_syntax.encoding`
 // {test}`requirements.sdk.outlines.selector_syntax.ordinals`
 // {test}`requirements.sdk.outlines.items`
@@ -945,6 +972,7 @@ fn markdown_heading_levels_resolve_encoded_duplicates_and_anonymous_items() {
     );
 }
 
+// {test}`requirements.sdk.outlines.node_contents.fingerprint`
 // {test}`requirements.sdk.sources.markdown.fingerprints`
 #[test]
 fn directive_prose_hashes_words_across_reflow_without_joining_them() {
@@ -969,6 +997,7 @@ fn directive_prose_hashes_words_across_reflow_without_joining_them() {
     assert_eq!(original.fingerprint(), joined.fingerprint());
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.encoding`
 // {test}`requirements.sdk.sources.css.items`
 #[test]
 fn css_media_and_supports_preludes_collapse_whitespace() {
@@ -994,6 +1023,8 @@ fn css_media_and_supports_preludes_collapse_whitespace() {
     );
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.encoding`
+// {test}`requirements.sdk.outlines.errors.selection`
 // {test}`requirements.sdk.outlines.selector_syntax.ordinals`
 // {test}`requirements.sdk.sources.css.items`
 // {test}`requirements.sdk.outlines.selection`
@@ -1047,6 +1078,8 @@ fn css_duplicate_names_are_numbered_after_normalization_within_each_parent() {
     );
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.encoding`
+// {test}`requirements.sdk.outlines.selection.text`
 // {test}`requirements.sdk.sources.markdown.sections`
 // {test}`requirements.sdk.outlines.items`
 #[test]
@@ -1085,6 +1118,8 @@ fn multiline_setext_sections_keep_original_source_spans_and_skip_code() {
     assert_eq!(&source[item.span], selected.text());
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.encoding`
+// {test}`requirements.sdk.outlines.selection.text`
 // {test}`requirements.sdk.outlines.language_provider.outline`
 // {test}`requirements.sdk.sources.markdown.sections`
 // {test}`requirements.sdk.outlines.items`
@@ -1123,6 +1158,8 @@ fn setext_sections_inside_directives_lists_and_quotes_retain_container_spans() {
     }
 }
 
+// {test}`requirements.sdk.outlines.language_provider.structural_search.recovery`
+// {test}`requirements.sdk.graph.search.StructuralRule.external.rule_syntax`
 // {test}`requirements.sdk.outlines.language_provider.structural_search`
 #[test]
 fn bundled_structural_search_returns_recovered_matches_and_rejects_bad_rules() {
@@ -1143,6 +1180,9 @@ fn bundled_structural_search_returns_recovered_matches_and_rejects_bad_rules() {
     assert_eq!(compiled.matches("fn intact() {}\nfn {"), [Span::new(0, 14)]);
 }
 
+// {test}`requirements.sdk.outlines.node_contents.fingerprint`
+// {test}`requirements.sdk.outlines.selection.text`
+// {test}`requirements.sdk.outlines.language_provider.fingerprint_scheme.structural_hash`
 // {test}`requirements.sdk.outlines.selector_syntax.named`
 // {test}`requirements.sdk.outlines.items`
 // {test}`requirements.sdk.outlines.selection`
@@ -1227,6 +1267,7 @@ fn rust_items_attach_documentation_and_preserve_structural_hashes() {
     assert!(function.outline().diagnostic.is_none());
 }
 
+// {test}`requirements.sdk.outlines.language_provider.recovery.limits`
 // {test}`requirements.sdk.outlines.language_provider.recovery`
 // {test}`requirements.sdk.outlines.errors`
 // {test}`requirements.sdk.outlines.Outline`
@@ -1264,6 +1305,7 @@ fn recovered_outlines_keep_the_diagnostic_and_intact_items() {
     );
 }
 
+// {test}`requirements.sdk.outlines.node_contents.fingerprint`
 // {test}`requirements.sdk.outlines.node_contents.format`
 // {test}`requirements.sdk.graph.structural-fingerprint`
 // {test}`requirements.sdk.graph.NodeContents`
@@ -1313,6 +1355,7 @@ fn structural_fingerprint_example_tracks_the_selected_function() {
 // {test}`requirements.sdk.sources.yaml.fingerprints`
 // {test}`requirements.sdk.outlines.attachments.fingerprint`
 #[test]
+// {test}`requirements.references.structural_hash`
 fn bundled_fingerprints_exclude_comments_and_preserve_word_boundaries() {
     fn fingerprint(path: &str, text: &str, selector: &str) -> String {
         OutlineContent::from_source(&ValidationCache::new(), path, text.into())
@@ -1415,6 +1458,8 @@ fn bundled_fingerprints_exclude_comments_and_preserve_word_boundaries() {
     );
 }
 
+// {test}`requirements.sdk.outlines.node_contents.fingerprint`
+// {test}`requirements.sdk.outlines.language_provider.outline`
 // {test}`requirements.sdk.sources.typescript.items.arrows`
 // {test}`requirements.sdk.outlines.node_contents`
 // {test}`requirements.sdk.sources.typescript.Tsx`
@@ -1569,6 +1614,7 @@ fn typescript_and_tsx_share_signatures_abstract_classes_and_module_kinds() {
     assert_eq!(observed[0], observed[1]);
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.encoding`
 // {test}`requirements.sdk.sources.toml.items`
 // {test}`requirements.sdk.sources.toml.Toml`
 #[test]
@@ -1598,6 +1644,7 @@ fn toml_preserves_written_dotted_literal_and_quoted_header_names() {
     );
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.encoding`
 // {test}`requirements.sdk.outlines.selector_syntax.ordinals`
 // {test}`requirements.sdk.sources.yaml.items`
 #[test]
@@ -1704,6 +1751,7 @@ fn python_selected_source_includes_its_decorators() {
     }
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.encoding`
 // {test}`requirements.sdk.sources.markdown.sections`
 #[test]
 fn markdown_sections_include_setext_headings_and_anonymous_preamble() {
@@ -1733,6 +1781,7 @@ fn markdown_sections_include_setext_headings_and_anonymous_preamble() {
     );
 }
 
+// {test}`requirements.sdk.outlines.node_contents.fingerprint`
 // {test}`requirements.sdk.sources.plain-text.fingerprints`
 // {test}`requirements.sdk.sources.plain-text.PlainText`
 #[test]
@@ -1864,6 +1913,7 @@ fn rust_attachments_keep_the_owner_kind_and_original_bytes() {
     assert!(items[2].attachments[0].span.end <= items[2].attachments[1].span.start);
 }
 
+// {test}`requirements.sdk.outlines.language_provider.outline`
 // {test}`requirements.sdk.outlines.attachments.comments`
 // {test}`requirements.sdk.outlines.attachments.span`
 // {test}`requirements.sdk.outlines.AttachmentKind`
@@ -2245,6 +2295,8 @@ fn parent_reads_cover_own_source_independently_of_children() {
     );
 }
 
+// {test}`requirements.sdk.sources.markdown.sections`
+// {test}`requirements.sdk.outlines.errors.selection`
 // {test}`requirements.sdk.outlines.selection`
 // {test}`requirements.sdk.outlines.selector_syntax`
 // {test}`requirements.sdk.outlines.selector_syntax.named`
@@ -2313,6 +2365,7 @@ fn every_bundled_root_includes_source_outside_mapped_items() {
     }
 }
 
+// {test}`requirements.sdk.outlines.errors.selection`
 // {test}`requirements.sdk.outlines.parser.supplied_source`
 #[test]
 fn supplied_source_takes_precedence_over_different_disk_contents() {
@@ -2391,6 +2444,7 @@ fn toml_pair_hash_is_sha256_of_the_tagged_structural_encoding() {
     assert_eq!(selected_hash("a.toml", "key = 1\n", "pair[key]"), expected);
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.encoding`
 // {test}`requirements.sdk.sources.css.items`
 #[test]
 fn css_selector_names_escape_reserved_characters() {
@@ -2606,6 +2660,7 @@ fn bundled_hashes_match_independent_sha256_encoding_fixtures() {
     }
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.encoding`
 // {test}`requirements.sdk.outlines.selector_syntax.ordinals`
 // {test}`requirements.sdk.sources.typescript.items`
 #[test]

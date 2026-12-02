@@ -58,6 +58,7 @@ const KINDS: &[KindRule] = &[
 ];
 
 // {impl}`requirements.references.outlines`
+// {impl}`requirements.references.outline_comments`
 pub static PROFILE: Profile = Profile {
     name: "css",
     fingerprint_scheme: "css-structural-v1",

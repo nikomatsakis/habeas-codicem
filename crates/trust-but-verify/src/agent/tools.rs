@@ -51,6 +51,7 @@ impl<'a, D: Domain> SessionTools<'a, D> {
         self.pages.outstanding()
     }
 
+    // {impl}`requirements.sdk.sources.redaction`
     // {impl}`requirements.sdk.graph.agent-calls.judge.rendering`
     pub(super) fn read_node(
         &mut self,
@@ -313,6 +314,7 @@ where
         }
         Ok(tools)
     }
+    // {impl}`requirements.sdk.graph.search.finish_search.behavior.submission`
     // {cite}`habeas:util`
     fn submit(&mut self, _: &str, arguments: &Value) -> io::Result<Submission<Value>> {
         let outstanding = self.tools.outstanding_searches();
@@ -378,12 +380,14 @@ where
     }
     // {cite}`habeas:util`
     fn cut_off(&mut self, response: &CompletionResponse, limit: u64) -> Vec<Message> {
-        let results = response
+        let results: Vec<_> = response
             .tool_calls()
             .map(|call| tool_error(call, "not run: the call was cut off at the output limit"))
             .collect();
         let mut messages: Vec<Message> = response.message().into_iter().collect();
-        messages.push(Message::tool_results(results));
+        if !results.is_empty() {
+            messages.push(Message::tool_results(results));
+        }
         messages.push(Message::user(format!("The response was cut off at {limit} tokens. Continue with a shorter response and finish with submit_result.")));
         messages
     }

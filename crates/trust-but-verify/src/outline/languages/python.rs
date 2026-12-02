@@ -21,6 +21,7 @@ const KINDS: &[KindRule] = &[
 ];
 
 // {impl}`requirements.references.outlines`
+// {impl}`requirements.references.outline_comments`
 pub static PROFILE: Profile = Profile {
     name: "python",
     fingerprint_scheme: "python-structural-v1",

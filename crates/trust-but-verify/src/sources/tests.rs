@@ -116,6 +116,7 @@ impl SourceProvider for Memory {
     }
 }
 
+// {test}`requirements.sdk.graph.search.TextQuery.context_lines`
 // {test}`requirements.sdk.sources.provider`
 // {test}`requirements.sdk.sources.provider_defaults`
 // {test}`requirements.sdk.sources.provider_defaults.composition`

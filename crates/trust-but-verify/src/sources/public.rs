@@ -52,12 +52,14 @@ pub struct SourceScope {
 }
 
 impl SourceScope {
+    // {impl}`requirements.sdk.graph.search.source_scope.all`
     // {impl}`requirements.sdk.graph.search.source_scope`
     /// Select all visible project files. This is also the default scope.
     pub fn all() -> Self {
         Self::default()
     }
 
+    // {impl}`requirements.sdk.graph.search.source_scope.under`
     // {impl}`requirements.sdk.graph.search.source_scope`
     /// Select a project-relative file or the files beneath a directory.
     pub fn under(path: impl Into<String>) -> Self {
@@ -145,6 +147,7 @@ impl From<std::io::Error> for SourceError {
     }
 }
 
+// {impl}`requirements.sdk.graph.search.TextQuery.limit`
 // {impl}`requirements.sdk.graph.search.TextQuery`
 // {impl}`requirements.sdk.public_api`
 // {cite}`habeas:util`
@@ -159,6 +162,7 @@ pub struct TextQuery {
 // {impl}`requirements.sdk.public_api`
 impl TextQuery {
     // {impl}`requirements.sdk.graph.search.TextQuery`
+    // {impl}`requirements.sdk.graph.search.TextQuery.new`
     pub fn new(pattern: String) -> Self {
         Self {
             scope: SourceScope::all(),
@@ -169,18 +173,21 @@ impl TextQuery {
     }
 
     // {impl}`requirements.sdk.graph.search.TextQuery`
+    // {impl}`requirements.sdk.graph.search.TextQuery.scope`
     pub fn scope(mut self, scope: SourceScope) -> Self {
         self.scope = scope;
         self
     }
 
     // {impl}`requirements.sdk.graph.search.TextQuery`
+    // {impl}`requirements.sdk.graph.search.TextQuery.context_lines`
     pub fn context_lines(mut self, context_lines: usize) -> Self {
         self.context_lines = context_lines;
         self
     }
 
     // {impl}`requirements.sdk.graph.search.TextQuery`
+    // {impl}`requirements.sdk.graph.search.TextQuery.limit`
     pub fn limit(mut self, limit: usize) -> Self {
         self.limit = Some(limit);
         self
@@ -216,17 +223,21 @@ pub struct StructuralRule {
 // {impl}`requirements.sdk.graph.search.StructuralRule`
 impl StructuralRule {
     /// Names accepted by the structural rule compiler.
+    // {impl}`requirements.sdk.graph.search.StructuralRule.languages`
     pub fn languages() -> Vec<&'static str> {
         crate::structural::QueryLanguage::names()
     }
 
     /// Compile an ast-grep rule core before searching any source.
+    // {impl}`requirements.sdk.graph.search.StructuralRule.compile`
     pub fn compile(language: &str, rule: &Map<String, Value>) -> Result<Self, SourceError> {
         let inner = crate::structural::StructuralRule::compile(language, rule)
             .map_err(SourceError::Invalid)?;
         Ok(Self { inner })
     }
 
+    // {impl}`requirements.sdk.graph.search.StructuralRule.external.invalid_rule`
+    // {impl}`requirements.sdk.graph.search.StructuralRule.external.configuration`
     /// Compile using a provider directly, retaining its grammar and configuration.
     // {impl}`requirements.sdk.graph.search.StructuralRule.external`
     pub fn compile_with<L: crate::outline::OutlineLang>(
@@ -239,11 +250,13 @@ impl StructuralRule {
     }
 
     /// Filename extensions of the rule's language, without the leading dot.
+    // {impl}`requirements.sdk.graph.search.StructuralRule.extensions`
     pub fn extensions(&self) -> &[&str] {
         self.inner.extensions()
     }
 
     /// Distinct half-open byte spans in the supplied text, in source order.
+    // {impl}`requirements.sdk.graph.search.StructuralRule.matches`
     pub fn matches(&self, source: &str) -> Vec<crate::outline::Span> {
         self.inner
             .matches(source)
@@ -258,6 +271,7 @@ impl StructuralRule {
 // {impl}`requirements.sdk.sources.language_id`
 // {cite}`habeas:util`
 #[non_exhaustive]
+// {impl}`requirements.sdk.graph.search.StructuralQuery.limit`
 pub struct StructuralQuery {
     pub scope: SourceScope,
     pub language: LanguageId,
@@ -268,6 +282,7 @@ pub struct StructuralQuery {
 // {impl}`requirements.sdk.public_api`
 impl StructuralQuery {
     // {impl}`requirements.sdk.graph.search.StructuralQuery`
+    // {impl}`requirements.sdk.graph.search.StructuralQuery.new`
     pub fn new(language: LanguageId, rule: Map<String, Value>) -> Self {
         Self {
             scope: SourceScope::all(),
@@ -278,12 +293,14 @@ impl StructuralQuery {
     }
 
     // {impl}`requirements.sdk.graph.search.StructuralQuery`
+    // {impl}`requirements.sdk.graph.search.StructuralQuery.scope`
     pub fn scope(mut self, scope: SourceScope) -> Self {
         self.scope = scope;
         self
     }
 
     // {impl}`requirements.sdk.graph.search.StructuralQuery`
+    // {impl}`requirements.sdk.graph.search.StructuralQuery.limit`
     pub fn limit(mut self, limit: usize) -> Self {
         self.limit = Some(limit);
         self

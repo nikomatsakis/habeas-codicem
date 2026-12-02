@@ -4,6 +4,7 @@ use trust_but_verify::outline::{OutlineContent, OutlineLang, languages};
 mod stored_graph;
 type Cache = trust_but_verify::domain::ValidationCache<stored_graph::StoredGraph>;
 
+// {test}`requirements.sdk.sources.markdown.sections`
 // {test}`requirements.sdk.outlines.outline_file`
 // {test}`requirements.sdk.outlines.language_provider.name`
 // {test}`requirements.sdk.outlines.name_for_path`
@@ -15,7 +16,18 @@ fn file_loading_and_name_lookup_agree_for_every_claimed_extension() {
         assert_eq!(language.name(), expected_name);
         let directory = tempfile::tempdir().unwrap();
         for extension in language.extensions() {
-            for spelling in [extension.to_string(), extension.to_uppercase()] {
+            let mixed: String = extension
+                .chars()
+                .enumerate()
+                .map(|(i, c)| {
+                    if i % 2 == 0 {
+                        c.to_ascii_uppercase()
+                    } else {
+                        c.to_ascii_lowercase()
+                    }
+                })
+                .collect();
+            for spelling in [extension.to_string(), extension.to_uppercase(), mixed] {
                 let path = directory.path().join(format!("source.{spelling}"));
                 assert_eq!(languages::name_for_path(&path), language.name());
                 std::fs::write(&path, source).unwrap();
@@ -160,6 +172,7 @@ fn python_hashes_preserve_word_and_expression_order() {
     }
 }
 
+// {test}`requirements.sdk.graph.search.source_scope.under`
 // {test}`requirements.sdk.graph.search.StructuralQuery.scope`
 // {test}`requirements.sdk.graph.search.source_scope.components`
 #[tokio::test]
@@ -192,6 +205,7 @@ async fn structural_directory_scope_excludes_similarly_named_siblings() {
     assert_eq!(paths, ["src/nested/two.rs", "src/one.rs"]);
 }
 
+// {test}`requirements.sdk.outlines.source_spans.redacted`
 // {test}`requirements.sdk.outlines.source_spans.composition`
 #[test]
 fn multiline_redacted_portions_retain_their_own_newlines() {
@@ -249,6 +263,7 @@ fn multiline_redacted_portions_retain_their_own_newlines() {
     );
 }
 
+// {test}`requirements.sdk.outlines.language_provider.recovery.limits`
 // {test}`requirements.sdk.outlines.outline_file`
 // {test}`requirements.sdk.outlines.language_provider.recovery`
 #[test]
@@ -343,6 +358,11 @@ fn markdown_paragraph_hash_uses_sha256_of_tagged_structural_encoding() {
 // {test}`requirements.sdk.outlines.language_provider.fingerprint_scheme.version`
 #[test]
 fn bundled_fingerprint_schemes_pin_structural_compatibility_vectors() {
+    // These vectors guard representative calculations and their scheme names.
+    // Scheme changes are a provider-maintenance obligation, not a runtime
+    // operation: TBV cannot detect an arbitrary external algorithm change.
+    // A test of a fixture that chooses its own new scheme would only test that
+    // fixture's choice; retention of the supplied scheme is tested separately.
     for (file, source, scheme, digest) in [
         (
             "a.rs",
@@ -409,6 +429,8 @@ fn bundled_fingerprint_schemes_pin_structural_compatibility_vectors() {
     }
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.ordinals`
+// {test}`requirements.sdk.outlines.selector_syntax.encoding`
 // {test}`requirements.sdk.sources.typescript.items`
 #[test]
 fn typescript_construct_kinds_encoded_names_and_duplicate_order() {
@@ -503,6 +525,7 @@ fn unnamed_non_arrow_expressions_have_nested_identity_selectors() {
     }
 }
 
+// {test}`requirements.sdk.outlines.node_contents.fingerprint`
 // {test}`requirements.sdk.sources.typescript.items.arrows`
 #[test]
 fn arrows_are_transparent_and_follow_enclosing_item_fingerprints() {

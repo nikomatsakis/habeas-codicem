@@ -75,6 +75,8 @@ impl<D: Domain> SourceProject<D> {
         .await
     }
 
+    // {impl}`requirements.sdk.sources.plain-text.structural_search`
+    // {impl}`requirements.sdk.graph.search.StructuralRule.project_search`
     // {impl}`requirements.sdk.graph.search.occurrence`
     // {impl}`requirements.sdk.sources.SourceProject`
     // {impl}`requirements.sdk.graph.search.agent_search_accounting.direct`

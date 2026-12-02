@@ -254,6 +254,7 @@ pub async fn author_evidence_with_output(
     .await
 }
 
+// {impl}`requirements.authoring.corrections.apply`
 /// Assesses one subject under its assessment policy, returning `None`
 /// without resolving configuration or invoking a model when, under
 /// `--missing`, its evidence is current. `--stdout` implies `--force`.
@@ -1124,6 +1125,7 @@ mod tests {
         }
     }
 
+    // {test}`requirements.authoring.structural_prompt`
     // {test}`requirements.ci.review_criteria`
     // {test}`requirements.authoring.requirement_task`
     // {test}`requirements.authoring.testing_bar`
@@ -1553,6 +1555,7 @@ mod tests {
     // {test}`requirements.definitions.authoring_inputs`
     #[tokio::test]
     // {test}`requirements.authoring.line_numbers.rejection`
+    // {test}`requirements.authoring.citation_prompt`
     async fn citation_and_example_assessments_record_selected_and_explicit_reads() {
         let project = inputs::tests::project();
         fs::write(project.path().join("md/requirements.md"), ":::{req} ready\nThe project MUST be ready.\n:::\n:::{example} sample\nA ready case. {cite}`requirements.ready`\n:::\n").unwrap();
@@ -1595,13 +1598,33 @@ mod tests {
             }
             turns.push(("submit_result", json!({"result":answer})));
             let provider = RecordingProvider::new(turns);
-            let inputs = assess(&provider, &mut sources, &mut log)
+            let record = assess(&provider, &mut sources, &mut log)
                 .await
                 .unwrap()
-                .record["inputs"]
-                .as_array()
-                .unwrap()
-                .clone();
+                .record;
+            let inputs = record["inputs"].as_array().unwrap().clone();
+            if !example {
+                use trust_but_verify::domain::{Domain, NodeContents};
+                use trust_but_verify::graph::Dependency;
+                let subject_node =
+                    crate::sdk::HabeasNode::review_subject(&AuthoringSubject::parse(subject));
+                let dependencies = crate::evidence_format::decode(&record, &subject_node)
+                    .unwrap()
+                    .dependencies;
+                for selector in ["fn[first]", "fn[second]"] {
+                    let node =
+                        crate::sdk::HabeasNode::from(&crate::inputs::InputSelector::Outline {
+                            file: "src/lib.rs".into(),
+                            item: selector.into(),
+                        });
+                    let id = sources.domain.cache().intern_node(node.clone());
+                    let fingerprint = sources.domain.node_content(&id).unwrap().fingerprint();
+                    assert!(
+                        dependencies.contains(&Dependency::Node(node, fingerprint)),
+                        "{dependencies:?}"
+                    );
+                }
+            }
             if example {
                 let requests = provider.requests.lock().unwrap();
                 assert_eq!(requests.len(), 6);
@@ -1723,6 +1746,7 @@ mod tests {
 
     // {test}`requirements.authoring.line_numbers.citation`
     #[tokio::test]
+    // {test}`requirements.authoring.citation_prompt`
     async fn a_citation_review_fails_when_the_revised_rationale_still_uses_line_numbers() {
         let project = inputs::tests::project();
         fs::write(
@@ -1880,6 +1904,7 @@ mod tests {
     // {test}`requirements.authoring.citation_prompt`
     #[tokio::test]
     // {test}`requirements.sdk.habeas.citation_criterion`
+    // {test}`requirements.authoring.delivered_inputs`
     async fn coverage_explanations_use_standard_citation_authoring_and_freshness() {
         let project = inputs::tests::project();
         let source = "// :::{cite} habeas:coverage\n// Defensive invariant abort, inaccessible through the API.\n// :::\nfn helper() {}\n";
@@ -2071,6 +2096,44 @@ mod tests {
         )]);
         let Assessment { record, .. } = assess(&provider, &mut sources, &mut usage).await.unwrap();
         let prompt = provider.prompts()[0].0.clone();
+        let request: Value = serde_json::from_str(&prompt).unwrap();
+        let messages = request["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[1]["role"], "user");
+        let opening = initial_prompt(&sources).unwrap();
+        assert_eq!(messages[0]["content"], opening.system);
+        let user = messages[1]["content"].as_str().unwrap();
+        assert!(user.contains("Review kind: book_commentary"));
+        assert!(user.contains("Readiness is measured in units."));
+        assert!(user.contains("A unit."));
+        let citations = user
+            .lines()
+            .find_map(|line| line.strip_prefix("Citations to check: "))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(citations).unwrap(),
+            record["citations"]
+        );
+        for tool in [
+            "read_node",
+            "outgoing_edges",
+            "list_sources",
+            "outline_source",
+            "search_text",
+            "search_structure",
+        ] {
+            assert!(provider.prompts()[0].1.iter().any(|name| name == tool));
+        }
+        fs::write(
+            project.path().join("src/lib.rs"),
+            "// {cite}`requirements.ready`\nfn helper() {}\n",
+        )
+        .unwrap();
+        let source = AuthoringSubject::parse("citations:src/lib.rs#fn[helper]")
+            .sources(project.path())
+            .unwrap();
+        assert_eq!(opening.system, initial_prompt(&source).unwrap().system);
         for text in [
             "Review kind: book_commentary",
             "Readiness is measured in units.",
@@ -2274,6 +2337,16 @@ mod tests {
             {"role": "cite", "name": "habeas:util", "commentary": "Formats output for the caller."}
         ]);
         let request: Value = serde_json::from_str(prompt).unwrap();
+        let messages = request["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[1]["role"], "user");
+        assert!(
+            messages[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains(approved_text("habeas_background", 0))
+        );
         // Compare the actual placeholder payload, rather than text which
         // could also appear independently in the mandatory source inputs.
         let user = request["messages"]
@@ -2326,7 +2399,14 @@ mod tests {
         let sources = AuthoringSubject::parse("citations:notes.txt")
             .sources(project.path())
             .unwrap();
-        let prompt = initial_prompt(&sources).unwrap().joined();
+        let opening = initial_prompt(&sources).unwrap();
+        assert!(
+            opening
+                .subject
+                .contains("Item under review: notes.txt <root>")
+        );
+        assert!(!opening.system.contains("notes.txt"));
+        let prompt = opening.joined();
         assert!(
             prompt.contains("Item under review: notes.txt <root>"),
             "{prompt}"
@@ -3183,6 +3263,7 @@ no_match:
         assert!(inputs.iter().all(|input| input.get("file").is_none()));
     }
 
+    // {test}`requirements.authoring.structural_prompt`
     // {test}`requirements.ci.review_criteria`
     // {test}`requirements.references.authoring_inputs`
     // {test}`requirements.authoring.structural_review`
@@ -3395,6 +3476,49 @@ no_match:
                 assessment.record["criteria"]["behavioral"]["output"],
                 second.1["result"]
             );
+        }
+    }
+
+    // {test}`requirements.authoring.structural_prompt`
+    #[tokio::test]
+    async fn structural_and_behavioral_reviews_share_terms_but_not_tool_conversations() {
+        let root = inputs::tests::project();
+        fs::write(
+            root.path().join("md/terms.md"),
+            ":::{definition} shared\n:phrase: shared unit\nA shared vocabulary declaration.\n:::\n:::{definition} structural\n:phrase: structural note\nSTRUCTURAL_CONVERSATION_ONLY\n:::\n:::{definition} behavioral\n:phrase: behavioral note\nBEHAVIORAL_CONVERSATION_ONLY\n:::\n",
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("md/requirements.md"),
+            ":::{req} ready\nThe API MUST accept a {term}`terms.shared`.\n:::\n",
+        )
+        .unwrap();
+        fs::write(root.path().join("src/lib.rs"), "// {impl}`requirements.ready`\npub fn api() {}\n// {test}`requirements.ready`\n#[test]\nfn checks_ready() {}\n").unwrap();
+        let mut sources = AssessmentSources::prepare(root.path(), "requirements.ready").unwrap();
+        let provider = RecordingProvider::script(
+            vec![
+                (
+                    "read_node",
+                    json!({"data":{"Definition":"terms.structural"}}),
+                ),
+                judgment(json!(true), "Structural contract checked."),
+                (
+                    "read_node",
+                    json!({"data":{"Definition":"terms.behavioral"}}),
+                ),
+                judgment(json!(true), "Behavioral contract checked."),
+            ],
+            true,
+        );
+        let state = tempfile::tempdir().unwrap();
+        let mut usage = UsageLog::start(state.path(), root.path(), "requirements.ready").unwrap();
+        assess(&provider, &mut sources, &mut usage).await.unwrap();
+        let prompts = provider.prompts();
+        assert_eq!(prompts.len(), 4);
+        for (index, (prompt, _)) in prompts.iter().enumerate() {
+            assert!(prompt.contains("A shared vocabulary declaration."));
+            assert_eq!(prompt.contains("STRUCTURAL_CONVERSATION_ONLY"), index == 1);
+            assert_eq!(prompt.contains("BEHAVIORAL_CONVERSATION_ONLY"), index == 3);
         }
     }
 

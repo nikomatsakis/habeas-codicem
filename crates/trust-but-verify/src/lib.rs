@@ -14,6 +14,7 @@ pub mod graph;
 /// Selectable source contents and bundled language rules.
 #[path = "outline/contents.rs"]
 pub mod outline;
+// {impl}`requirements.sdk.graph.validation-context.ValidationContext`
 /// Typed agent requests and their execution context.
 #[path = "procedure.rs"]
 pub mod request;

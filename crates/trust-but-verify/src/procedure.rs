@@ -329,6 +329,7 @@ where
 }
 
 impl<'d, D: Domain> ValidationContext<'d, D> {
+    // {impl}`requirements.sdk.graph.validation-context.ValidationContext`
     // {impl}`requirements.sdk.graph.agent-calls.author_procedure`
     // {impl}`requirements.sdk.graph.agent-calls.judge.phases`
     // {impl}`requirements.sdk.graph.agent-calls.judge`
@@ -478,6 +479,7 @@ where
     D::EdgeLabel: DeserializeOwned + JsonSchema + PartialEq,
     'd: 'a,
 {
+    // {impl}`requirements.sdk.sources.redaction`
     // {impl}`requirements.sdk.graph.agent-harness.submission.mcp`
     // {impl}`requirements.sdk.graph.agent-harness.with_agent`
     // {impl}`requirements.sdk.graph.agent-calls.judge.submission.decoding`

@@ -169,6 +169,9 @@ impl StructuralRule {
         Self::compile_provider(provider, rule)
     }
 
+    // {impl}`requirements.sdk.outlines.language_provider.metavariables`
+    // {impl}`requirements.sdk.outlines.language_provider.metavariables.patterns`
+    // {impl}`requirements.sdk.graph.search.StructuralRule.external.lifetime`
     // {impl}`requirements.sdk.graph.search.StructuralRule.external`
     pub fn compile_with<L: OutlineLang>(
         provider: &L,
@@ -181,6 +184,8 @@ impl StructuralRule {
         )
     }
 
+    // {impl}`requirements.sdk.outlines.language_provider.metavariables`
+    // {impl}`requirements.sdk.outlines.language_provider.metavariables.patterns`
     pub(crate) fn compile_provider(
         provider: &'static dyn crate::outline_engine::LanguageProvider,
         rule: &Map<String, Value>,
@@ -232,6 +237,7 @@ impl StructuralRule {
         self.extensions.borrow_dependent()
     }
 
+    // {impl}`requirements.sdk.outlines.language_provider.structural_search.recovery`
     /// The byte ranges of every match in a source, in source order.
     // {cite}`habeas:util`
     // {impl}`requirements.sdk.outlines.language_provider.structural_search`
@@ -321,6 +327,8 @@ mod tests {
         ));
     }
 
+    // {test}`requirements.sdk.outlines.language_provider.metavariables`
+    // {test}`requirements.sdk.graph.search.StructuralRule.compile`
     // {test}`requirements.sdk.graph.search.StructuralRule.extensions`
     // {test}`requirements.sdk.graph.search.StructuralRule.languages`
     // {test}`requirements.sdk.graph.search.StructuralRule`

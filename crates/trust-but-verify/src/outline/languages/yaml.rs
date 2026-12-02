@@ -13,6 +13,7 @@ const KINDS: &[KindRule] = &[
 ];
 
 // {impl}`requirements.references.outlines`
+// {impl}`requirements.references.outline_comments`
 pub static PROFILE: Profile = Profile {
     name: "yaml",
     fingerprint_scheme: "yaml-structural-v1",

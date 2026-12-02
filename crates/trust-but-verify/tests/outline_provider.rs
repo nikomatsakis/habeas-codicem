@@ -156,6 +156,7 @@ fn external_grammar_and_borrowed_configuration_outlive_provider_without_registra
     assert!(StructuralRule::compile("same-name", &core(json!({"regex": "."}))).is_err());
 }
 
+// {test}`requirements.sdk.sources.plain-text.grammar.words`
 // {test}`requirements.sdk.graph.search.StructuralRule.external.rule_syntax`
 // {test}`requirements.sdk.outlines.language_provider.grammar`
 // {test}`requirements.sdk.outlines.language_provider.structural_search`
@@ -232,6 +233,46 @@ fn external_rules_validate_before_any_source_is_searched() {
             "{invalid}"
         );
     }
+    let provider = external(languages::Rust.grammar());
+    for valid in [
+        json!({"pattern":"fn $NAME() {}"}),
+        json!({"kind":"function_item", "regex":"^fn"}),
+    ] {
+        let rule = core(valid);
+        let bundled = StructuralRule::compile("rust", &rule).unwrap();
+        let supplied = StructuralRule::compile_with(&provider, &rule).unwrap();
+        let source = "fn one() {} struct Two;";
+        assert_eq!(bundled.matches(source), [Span::new(0, 11)]);
+        assert_eq!(supplied.matches(source), bundled.matches(source));
+    }
+    for invalid in [json!({"pattern":true}), json!({"regex":"["})] {
+        let rule = core(invalid);
+        assert!(matches!(
+            StructuralRule::compile("rust", &rule),
+            Err(SourceError::Invalid(_))
+        ));
+        assert!(matches!(
+            StructuralRule::compile_with(&provider, &rule),
+            Err(SourceError::Invalid(_))
+        ));
+    }
+    let composite = core(json!({"any": [
+        {"kind": "function_item"}, {"kind": "struct_item"}
+    ]}));
+    let bundled = StructuralRule::compile("rust", &composite).unwrap();
+    let external = StructuralRule::compile_with(&provider, &composite).unwrap();
+    let source = "fn one() {} struct Two;";
+    assert_eq!(bundled.matches(source).len(), 2);
+    assert_eq!(external.matches(source), bundled.matches(source));
+    let malformed = core(json!({"any": [{"kind": "function_item"}, {"bogus": true}]}));
+    assert!(matches!(
+        StructuralRule::compile("rust", &malformed),
+        Err(SourceError::Invalid(_))
+    ));
+    assert!(matches!(
+        StructuralRule::compile_with(&provider, &malformed),
+        Err(SourceError::Invalid(_))
+    ));
 }
 
 unsafe extern "C" {
@@ -335,6 +376,7 @@ fn missing_nodes_and_multiple_errors_preserve_earliest_byte_diagnostic() {
     }
 }
 
+// {test}`requirements.sdk.graph.search.StructuralRule.compile`
 // {test}`requirements.sdk.outlines.language_provider.parsing`
 // {test}`requirements.sdk.sources.plain-text.grammar`
 // {test}`requirements.sdk.sources.plain-text.grammar.lines`
@@ -405,6 +447,8 @@ fn plain_grammar_preserves_boundaries_and_unicode_words() {
     assert_eq!(words.matches(source), [Span::new(2, 4), Span::new(9, 11)]);
 }
 
+// {test}`requirements.sdk.sources.plain-text.structural_search`
+// {test}`requirements.sdk.sources.plain-text.grammar.acceptance`
 // {test}`requirements.sdk.sources.plain-text.grammar.words`
 #[test]
 fn plain_grammar_whitespace_classification_matches_rust() {
@@ -457,6 +501,8 @@ fn selected_fingerprints_ignore_unrelated_items() {
     assert_ne!(plain.structural_hash(), changed.structural_hash());
 }
 
+// {test}`requirements.sdk.graph.search.source_scope.under`
+// {test}`requirements.sdk.graph.search.StructuralQuery.new`
 // {test}`requirements.sdk.graph.search.StructuralQuery`
 // {test}`requirements.sdk.sources.provider_defaults`
 // {test}`requirements.sdk.sources.plain-text.structural_search`
@@ -497,6 +543,8 @@ async fn plain_project_search_selects_fallback_files_within_scope() {
     assert_eq!(result.matches[0].excerpt, "hello!");
 }
 
+// {test}`requirements.sdk.outlines.errors.selection`
+// {test}`requirements.sdk.graph.search.StructuralRule.external`
 // {test}`requirements.sdk.outlines.language_provider.parsing`
 // {test}`requirements.sdk.outlines.language_provider.parsing.syntax_only`
 // {test}`requirements.sdk.outlines.language_provider.parsing.input`

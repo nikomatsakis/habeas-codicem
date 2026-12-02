@@ -111,6 +111,7 @@ impl std::error::Error for ResolveError {}
 /// source's redacted text pieces; the outline itself is built from the
 /// original source.
 #[doc(hidden)]
+// {impl}`requirements.references.rust_item_selectors`
 pub fn parse(path: &std::path::Path, source: &str) -> Result<LegacyOutline, OutlineError> {
     parse_redacted(profile_for_path(path), source, &Redaction::of_text(source))
 }
@@ -267,7 +268,9 @@ impl LineIndex {
     }
 }
 
+// {impl}`requirements.sdk.outlines.node_contents.fingerprint`
 /// The plain-text profile: one anonymous `line` node per non-blank line.
+// {impl}`requirements.references.structural_hash`
 fn plain_text(
     profile: &'static Profile,
     source: &str,
@@ -472,6 +475,7 @@ impl<'tree, 'source> Builder<'tree, 'source> {
     }
 
     // {cite}`habeas:util`
+    // {impl}`requirements.references.outline_comments`
     fn walk(&mut self, node: Node<'tree>, parent: usize) {
         let mut cursor = node.walk();
         let children = node.children(&mut cursor).collect::<Vec<_>>();
@@ -628,9 +632,11 @@ impl<'tree, 'source> Builder<'tree, 'source> {
         self.redaction.slice(self.source, start..end)
     }
 
+    // {impl}`requirements.sdk.outlines.node_contents.fingerprint`
     /// Builds the root and outline nodes, linking parents and children, and
     /// assigns hashes, selectors, line ranges including attached siblings,
     /// and comment owners.
+    // {impl}`requirements.references.structural_hash`
     fn finish(self, lines: &LineIndex, diagnostic: Option<OutlineError>) -> LegacyOutline {
         let mut nodes = Vec::with_capacity(self.drafts.len());
         nodes.push(root_node(
@@ -727,6 +733,7 @@ fn disambiguate(nodes: &mut [OutlineNode]) {
     }
 }
 
+// {impl}`requirements.references.outline_comments`
 /// Groups comments into runs, assigns each run's owner under the comment
 /// rules, and widens owners' line ranges to cover their comments.
 // {cite}`habeas:util`

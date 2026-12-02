@@ -96,6 +96,7 @@ fn paragraphs_and_nested_directives_have_independent_source_ranges() {
     assert_eq!(outline.owner_at_line(14), 7);
 }
 
+// {test}`requirements.sdk.sources.markdown.sections`
 // {test}`requirements.sdk.sources.markdown.paragraphs`
 #[test]
 fn paragraphs_in_transparent_lists_and_quotes_are_selectable() {
@@ -120,6 +121,7 @@ fn paragraphs_in_transparent_lists_and_quotes_are_selectable() {
     assert_eq!(outline.nodes[1].kind, "section");
 }
 
+// {test}`requirements.sdk.sources.markdown.sections`
 // {test}`requirements.sdk.sources.markdown.fenced_blocks`
 // {test}`requirements.sdk.sources.markdown.fenced_blocks.contents`
 // {test}`requirements.sdk.sources.markdown.fence_precedence`
@@ -225,6 +227,7 @@ fn nested_fence_lengths_and_closer_whitespace_preserve_the_right_containers() {
     assert_eq!(outline.nodes[outline.owner_at_line(12)].kind, "block");
 }
 
+// {test}`requirements.sdk.sources.markdown.sections`
 // {test}`requirements.sdk.sources.markdown.fence_precedence`
 // {test}`requirements.sdk.sources.markdown.fenced_blocks`
 // {test}`requirements.sdk.sources.markdown.fenced_blocks.contents`
@@ -305,6 +308,7 @@ fn two_colons_and_inline_directive_text_do_not_open_containers() {
     }
 }
 
+// {test}`requirements.sdk.outlines.selector_syntax.positions`
 // {test}`requirements.sdk.sources.markdown.paragraphs`
 // {test}`requirements.sdk.sources.markdown.fenced_blocks`
 // {test}`requirements.sdk.sources.markdown.fingerprints`

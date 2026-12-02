@@ -216,7 +216,17 @@ impl Server {
                         .filter(|r| r.get("matches").is_some())
                         .nth(index as usize)
                         .expect("delivered search page");
-                    let used = if response["use_first"] == true {
+                    let used = if let Some(count) = response["use_count"].as_u64() {
+                        json!(
+                            search["matches"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .take(count as usize)
+                                .map(|hit| hit["tag"].clone())
+                                .collect::<Vec<_>>()
+                        )
+                    } else if response["use_first"] == true {
                         json!([search["matches"][0]["tag"]])
                     } else {
                         json!([])
@@ -1392,6 +1402,7 @@ fn false_is_a_completed_assessment() {
     assert!(rejection.contains("without acknowledging"), "{rejection}");
 }
 
+// {test}`requirements.authoring.delivered_inputs`
 // {test}`requirements.authoring.negative_assessment`
 // {test}`requirements.sdk.habeas.assessment_policy`
 #[test]
@@ -2247,6 +2258,7 @@ fn either_existing_configuration_file_can_omit_its_authoring_section() {
     }
 }
 
+// {test}`requirements.authoring.delivered_inputs`
 // {test}`requirements.definitions.dependencies`
 #[test]
 fn optional_reviewed_terms_must_be_read_before_accepting_the_answer() {
@@ -2530,7 +2542,7 @@ fn relying_on_a_helper_excerpt_makes_edits_to_that_helper_stale() {
                     json!({"path":"src/lib.rs","location":"fn[read_me]"}),
                 ),
             ]),
-            json!({"__finish_search":0,"use_first":true}),
+            json!({"__finish_search":0,"use_count":2}),
             reply(vec![call(
                 "submit",
                 "submit_result",
@@ -2549,18 +2561,20 @@ fn relying_on_a_helper_excerpt_makes_edits_to_that_helper_stale() {
     let file = fixture.project.join("src/lib.rs");
     let source = fs::read_to_string(&file).unwrap().replace(
         "fn ready_test() {}",
-        "fn ready_test() { assert_refusal(); }\nfn assert_refusal() { assert_eq!(1, 1); }\nfn unselected() { assert_eq!(2, 2); }\nfn read_me() { original(); }",
+        "fn ready_test() { assert_refusal(); }\nfn assert_refusal() { assert_eq!(1, 1); }\nfn also_selected() { assert_eq!(3, 3); }\nfn unselected() { assert_eq!(2, 2); }\nfn read_me() { original(); }",
     );
     fs::write(&file, &source).unwrap();
     let expected =
         |selector| habeas::outline_input(&fixture.project, "src/lib.rs", selector).unwrap();
     let selected = expected("fn[assert_refusal]");
+    let second = expected("fn[also_selected]");
     let read = expected("fn[read_me]");
     sender
         .send((
             file.clone(),
             source
                 .replace("assert_eq!(1, 1);", "updated();")
+                .replace("assert_eq!(3, 3);", "updated_second();")
                 .replace("original();", "changed();"),
         ))
         .unwrap();
@@ -2574,7 +2588,7 @@ fn relying_on_a_helper_excerpt_makes_edits_to_that_helper_stale() {
     let evidence: Value = serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
     let inputs = evidence["inputs"].as_array().unwrap();
     assert!(
-        inputs.contains(&selected) && inputs.contains(&read),
+        inputs.contains(&selected) && inputs.contains(&second) && inputs.contains(&read),
         "{inputs:?}"
     );
     assert!(!inputs.iter().any(|input| input["item"] == "fn[unselected]"));
@@ -2648,6 +2662,7 @@ fn submission_reports_every_open_search_until_the_last_page_is_finished() {
     assert_eq!(fixture.usage()["outcome"], "completed");
 }
 
+// {test}`requirements.authoring.delivered_inputs`
 // {test}`requirements.authoring.file_discovery_usage`
 // {test}`requirements.authoring.usage_inputs`
 #[test]
@@ -7786,6 +7801,7 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
     }
 }
 
+// {test}`requirements.authoring.delivered_inputs`
 // {test}`requirements.authoring.reassessment`
 // {test}`requirements.authoring.corrections.apply`
 // {test}`requirements.authoring.submission`
@@ -8216,6 +8232,8 @@ fn applying_a_reference_preserves_intervening_edits_to_other_items_in_the_file()
     assert_eq!(fs::read_to_string(path).unwrap(), expected);
 }
 
+// {test}`requirements.authoring.corrections.apply`
+// {test}`requirements.authoring.delivered_inputs`
 // {test}`requirements.authoring.persistence.fingerprints`
 #[test]
 fn an_applied_reference_keeps_the_original_read_and_reassessment_records_the_edit() {

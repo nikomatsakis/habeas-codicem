@@ -6,6 +6,7 @@ use std::fmt;
 /// Number of identity-hash hex digits in an anonymous segment.
 pub const HASH_DIGITS: usize = 12;
 
+// {impl}`requirements.sdk.outlines.selector_syntax.encoding`
 /// Percent-encodes `%`, `[`, `]`, `/`, `#`, `@`, and whitespace as UTF-8 bytes.
 // {cite}`habeas:util`
 pub(crate) fn encode_name(name: &str) -> String {
@@ -284,6 +285,8 @@ mod tests {
         assert!(decode_name("a b").is_err());
     }
 
+    // {test}`requirements.sdk.outlines.selector_syntax.multipart`
+    // {test}`requirements.sdk.outlines.selector_syntax.encoding`
     // {test}`requirements.sdk.outlines.selector_parser`
     // {test}`requirements.sdk.outlines.selector_syntax`
     // {test}`requirements.sdk.outlines.Label`

@@ -165,6 +165,7 @@ impl<N: Clone, L: Clone> Pages<N, L> {
             .collect()
     }
 
+    // {impl}`requirements.sdk.graph.search.finish_search.behavior.arguments`
     // {impl}`requirements.sdk.graph.search.finish_search.mcp`
     pub(super) fn finish_search(&mut self, args: &Value) -> io::Result<ToolDelivery<N, L>> {
         #[derive(serde::Deserialize)]

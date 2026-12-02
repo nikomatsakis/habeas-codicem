@@ -55,6 +55,7 @@ pub trait SourceProvider: Send + Sync {
     }
 }
 
+// {impl}`requirements.sdk.sources.redaction`
 // {impl}`requirements.sdk.sources.provider_results.parse_snapshot`
 /// Interpret bytes from one observation without refetching the resource.
 pub fn parse_snapshot(

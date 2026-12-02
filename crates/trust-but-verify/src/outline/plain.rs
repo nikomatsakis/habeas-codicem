@@ -11,6 +11,7 @@
 use super::profile::{Profile, kind_is_comment, never};
 
 // {impl}`requirements.references.outlines`
+// {impl}`requirements.references.outline_comments`
 pub static PROFILE: Profile = Profile {
     expando_char: '$',
     name: "plain-text",

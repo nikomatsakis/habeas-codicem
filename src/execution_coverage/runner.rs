@@ -1134,6 +1134,7 @@ pub fn run(project: &Path, supplied: &[String]) -> io::Result<i32> {
     }
 }
 
+// {impl}`requirements.integration.validate.optimized`
 pub fn collect_process(args: &[OsString]) -> io::Result<i32> {
     let executable = args
         .first()

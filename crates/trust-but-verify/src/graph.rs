@@ -418,6 +418,7 @@ impl UsageStats {
     }
 }
 
+// {impl}`requirements.sdk.graph.running-criteria.ToolUsage.result_bytes`
 // {impl}`requirements.sdk.graph.running-criteria.ToolUsage`
 // {impl}`requirements.sdk.public_api`
 /// Invocations and UTF-8 result bytes accumulated for one tool.
@@ -533,6 +534,7 @@ impl<'d, D: Domain> Validator<'d, D> {
         dependencies_are_current(self.domain, &inputs.dependencies)
     }
 
+    // {impl}`requirements.sdk.graph.validation-context.ValidationContext`
     /// Execute the criterion and return its completed answer and observed inputs.
     // {impl}`requirements.sdk.graph.running-criteria.verify`
     pub fn verify<V: Criterion<D>>(

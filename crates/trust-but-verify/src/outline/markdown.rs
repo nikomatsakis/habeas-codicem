@@ -164,11 +164,14 @@ struct Builder<'a> {
     diagnostic: Option<OutlineError>,
 }
 
+// {impl}`requirements.sdk.sources.markdown.sections`
+// {impl}`requirements.sdk.outlines.node_contents.fingerprint`
 // {impl}`requirements.sdk.sources.markdown.fingerprints`
 // {impl}`requirements.sdk.sources.markdown.paragraphs`
 // {impl}`requirements.sdk.sources.markdown.fenced_blocks`
 // {impl}`requirements.sdk.sources.markdown.fenced_blocks.contents`
 // {impl}`requirements.sdk.sources.markdown.fence_precedence`
+// {impl}`requirements.references.structural_hash`
 pub(super) fn parse(
     profile: &'static Profile,
     grammar: tree_sitter_language::LanguageFn,
@@ -274,6 +277,7 @@ impl Builder<'_> {
         }
     }
 
+    // {impl}`requirements.references.outline_comments`
     // {cite}`habeas:util`
     fn copy(
         &mut self,

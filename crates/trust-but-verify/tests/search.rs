@@ -46,6 +46,7 @@ fn outline_addresses_validate_selectors_without_reading_paths() {
     }
 }
 
+// {test}`requirements.sdk.sources.plain-text.structural_search`
 // {test}`requirements.sdk.outlines.language_provider.structural_search`
 // {test}`requirements.sdk.graph.search.StructuralRule`
 // {test}`requirements.sdk.graph.search.StructuralRule.languages`
@@ -77,6 +78,13 @@ fn compile_once_and_search_supplied_source() {
     }
     assert!(rule.matches("").is_empty());
     assert!(matches!(
+        StructuralRule::compile("unknown-language", core),
+        Err(SourceError::Invalid(_))
+    ));
+    let plain = serde_json::json!({"rule": {"kind": "word"}});
+    assert!(StructuralRule::compile("plain-text", plain.as_object().unwrap()).is_ok());
+    // A Rust syntax kind is invalid for the plain-text grammar.
+    assert!(matches!(
         StructuralRule::compile("plain-text", core),
         Err(SourceError::Invalid(_))
     ));
@@ -86,6 +94,7 @@ fn compile_once_and_search_supplied_source() {
     ));
 }
 
+// {test}`requirements.sdk.graph.search.StructuralRule.matches`
 // {test}`requirements.sdk.outlines.language_provider.structural_search`
 // {test}`requirements.sdk.graph.search.StructuralRule`
 // {test}`requirements.sdk.graph.search.StructuralRule.matches.unique`

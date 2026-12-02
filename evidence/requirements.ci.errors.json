@@ -1,8 +1,8 @@
 {
   "requirement": "Repository validation MUST continue after a failed check and report every failed\ncheck it finds in one run, each as a {term}`requirements.ci.validation_error`.\nThis is a convention for every validation error; the requirement for each check\nstates which conditions that check reports. A file that cannot be parsed, such as\na malformed `habeas.toml`, `book.toml`, or evidence file, is one failed check:\nits error MAY report only the first parse or decoding problem in that file, and\nchecks that do not depend on its contents MUST still run.\n\nThe code that sequences the repository's checks carries out the first paragraph.\nA repository-validation function that collects validation errors MUST hold them\nin a parameter or local variable named `errors`, and a function with such a\nvariable is a site below; authoring code that collects errors only to abort is\nnot one. After one of its checks fails, a site MUST still run every later check\nthat does not depend on the failed check's result, including later checks in the\nsame loop iteration, and MUST NOT report one failure twice.\n\n::::{sites} error_accumulators\n```yaml\nlanguage: rust\npaths: [src, crates/trust-but-verify/src]\nexclude: [src/authoring/inputs.rs, src/authoring/tools.rs]\nrule:\n  kind: function_item\n  has:\n    stopBy: { kind: function_item }\n    any:\n      - kind: parameter\n        has: { field: pattern, regex: \"^errors$\" }\n      - kind: let_declaration\n        has: { field: pattern, regex: \"^errors$\" }\n  not:\n    inside:\n      stopBy: end\n      kind: mod_item\n      has: { field: name, regex: \"^tests$\" }\nmatch:\n  - \"fn check(value: &str, errors: &mut Vec<String>) {}\"\n  - |\n    fn run() {\n        let mut errors: BTreeSet<String> = BTreeSet::new();\n        check(\"\", &mut errors);\n    }\nno_match:\n  - \"fn check(value: &str, discovery_errors: &mut Vec<String>) {}\"\n  - |\n    fn run() {\n        let mut problems = Vec::new();\n        check(\"\", &mut problems);\n    }\n  - |\n    mod tests {\n        fn check(errors: &mut Vec<String>) {}\n    }\n```\n::::\n\n::::{violations} early_exits\n```yaml\nlanguage: rust\npaths: [src, crates/trust-but-verify/src]\nwithin: error_accumulators\nrule:\n  any:\n    - kind: try_expression\n    - kind: return_expression\n    - kind: continue_expression\n    - kind: break_expression\nmatch:\n  - |\n    fn check(v: &Value, errors: &mut Vec<String>) -> Option<u8> {\n        let n = v.as_u64()?;\n        if v.is_null() { errors.push(\"null\".into()); }\n        Some(n as u8)\n    }\n  - |\n    fn check(items: &[Value], errors: &mut Vec<String>) {\n        for item in items {\n            if !item.is_object() { errors.push(\"object\".into()); continue; }\n            if item.is_null() { errors.push(\"null\".into()); }\n        }\n    }\n  - |\n    fn check(v: &Value, errors: &mut Vec<String>) {\n        if !v.is_object() { errors.push(\"object\".into()); return; }\n        if v.is_null() { errors.push(\"null\".into()); }\n    }\n  - |\n    fn check(items: &[Value], errors: &mut Vec<String>) {\n        for item in items {\n            if !item.is_object() { errors.push(\"object\".into()); break; }\n        }\n        if items.is_empty() { errors.push(\"empty\".into()); }\n    }\nno_match:\n  - |\n    fn parse(v: &Value) -> Option<u8> {\n        let n = v.as_u64()?;\n        Some(n as u8)\n    }\n```\n::::",
-  "determination": false,
-  "rationale": "Refine the `error_accumulators` site query so it does not select authoring source-discovery helpers, including `src/authoring/access.rs#fn[discovery_files]` and `src/authoring/access/policy.rs#fn[discover_files]`. — I ran `requirements.ci.errors/error_accumulators`: both functions are selected because their parameter is named `errors`. Their source performs authoring-time reference-source discovery, not repository validation; the query excludes `src/authoring/inputs.rs` and `src/authoring/tools.rs` but not these access helpers. They are outside the requirement's described site scope. The query's snippets otherwise demonstrate parameter/local accumulators, renamed variables, and exclusion of test modules. The `early_exits` query has examples for `?`, `continue`, `return`, and `break`, with a non-site no-match example. It remains a heuristic and will miss indirect or conditional ways of skipping checks, which is not a violation-query gap.\n\nAdd or strengthen tests to assert that validation errors begin with the affected evidence file, requirement, or source location, including for malformed-file errors; do not rely only on substring checks for this convention. — `requirements.ci.errors` requires each failed check to be a `requirements.ci.validation_error`, whose definition says the message begins with the affected location. Tests such as `src/evidence.rs#mod[tests]/fn[configuration_and_dependency_failures_do_not_stop_later_checks]`, `src/evidence.rs#mod[tests]/fn[collects_missing_orphan_format_false_and_changed_line_errors]`, and `src/evidence.rs#mod[tests]/fn[inspection_progress_preserves_validation_and_finishes_each_phase]` assert error details with `contains`; they do not enforce the required prefix for malformed-file errors. For example, a validator could prepend `Validation: ` to `evidence/ghost.json: invalid JSON` and those assertions would still pass, although the error would no longer begin with the affected evidence file. I read `src/evidence.rs#fn[inspect_repository_with_progress]` to identify the repository-check sequencer; the referenced tests exercise continued checks after evidence, configuration, dependency, and discovery failures, and assert non-duplication in representative cases.",
-  "references": "cc95d08910fcd377217d9bc6560b844445fe9c4762a92ac7f059aaf2efac1604",
+  "determination": true,
+  "rationale": "The MUSTs are adequately covered. `src/evidence.rs#mod[tests]/fn[failed_checks_do_not_hide_later_independent_checks]` exercises several failures together, asserts the independent later findings—including other checks on malformed inputs—and checks that findings are not duplicated. `src/evidence.rs#mod[tests]/fn[configuration_and_dependency_failures_do_not_stop_later_checks]` and `src/evidence.rs#mod[tests]/fn[git_index_failure_is_reported_once_and_later_checks_still_run]` cover failed configuration, dependency, and Git-index checks followed by independent checks; they assert expected findings and once-only reporting. `src/evidence.rs#mod[tests]/fn[discovery_errors_are_retained_while_independent_validation_continues]` verifies discovery and malformed-evidence findings both survive and that a discovery error appears once. The malformed-file allowance is exercised alongside independent work in `src/evidence.rs#mod[tests]/fn[inspection_progress_preserves_validation_and_finishes_each_phase]`; `src/evidence.rs#mod[tests]/fn[schema_rejects_each_malformed_field_and_input_form]` and `src/evidence.rs#mod[tests]/fn[collects_missing_orphan_format_false_and_changed_line_errors]` assert many individual failed checks. `src/index.rs#mod[tests]/fn[an_unreadable_record_is_reported_once]` specifically checks that a failure already present in the report is not added twice, and `src/sites.rs#mod[tests]/fn[failed_site_queries_do_not_repeat_errors_through_dependent_violations]` covers avoiding duplicate downstream findings after a failed query. `src/execution_coverage/check.rs#mod[tests]/fn[accepted_exceptions_cannot_waive_invalid_measurement_and_checks_still_collect_errors]` also exercises continued collection after measurement failures. These assertions check the relevant reported details and/or counts, rather than mere execution.\n\nI ran `requirements.ci.errors/error_accumulators` and `requirements.ci.errors/early_exits` once each and searched the source trees for the described `errors` accumulators. The site query’s positive snippets show both parameter and local-variable sites; its negatives distinguish other variable names and test-module code, matching the stated naming and test exclusion. The search found no in-scope site omitted by the query; shared discovery helpers in `src/authoring/access.rs#fn[discovery_files]` and `src/authoring/access/policy.rs#fn[discover_files]` are used by repository validation, not authoring-only accumulation. The violation query’s examples show `?`, `continue`, `return`, and `break` in error-collecting functions with later checks that can be skipped; its no-match example uses `?` without an error accumulator. The query snippets therefore illustrate the relevant selections and a nearby non-selection. No applicable SHOULD or unresolved ambiguity leaves a gap.",
+  "references": "eef16b29f82ba34e1350ac91370d3cec6cc61a247ab95f56c7e5dfff9b4e362e",
   "inputs": [
     {
       "requirements": "requirements.ci.errors",
@@ -122,13 +122,18 @@
     },
     {
       "file": "src/evidence.rs",
+      "item": "mod[tests]/fn[discovery_errors_are_retained_while_independent_validation_continues]",
+      "hash": "5c13a8a0c5d8a55e33fc36964795d1e82d64b5c2b62caf589f8fb79e998c35dd"
+    },
+    {
+      "file": "src/evidence.rs",
       "item": "mod[tests]/fn[inspection_progress_preserves_validation_and_finishes_each_phase]",
       "hash": "f4f374b0316621acf78ea36311982a0fb7c3edd6cd164359dfeb024322b4ede6"
     },
     {
       "file": "src/evidence.rs",
       "item": "mod[tests]/fn[collects_missing_orphan_format_false_and_changed_line_errors]",
-      "hash": "d22a60f7a038e49720ffe5bf4ed6ef6475086b500ea4095738ebd3125ffd5758"
+      "hash": "3841115f144ab4eafd77a1df45f5ef0b63b3e089517d816267f6dbd008a4406d"
     },
     {
       "file": "src/evidence.rs",
@@ -143,7 +148,7 @@
     {
       "file": "src/evidence.rs",
       "item": "mod[tests]/fn[git_index_failure_is_reported_once_and_later_checks_still_run]",
-      "hash": "46ccfbc33b4b44d40014c39420e9f6cebb6dc96345f6ba4758f6680eb297294b"
+      "hash": "e352f6053c5cb1b4de7deb2746c81b329e44cb12e8d8f46c135dfa6949d7a746"
     },
     {
       "file": "src/evidence.rs",
@@ -215,46 +220,6 @@
       ]
     },
     {
-      "file": "src/evidence.rs",
-      "item": "fn[inspect_repository_with_progress]",
-      "hash": "fafd1033d47561d69d842f2d9cb33cd240bcc0ef634ba1e22ccad14e39ddbfed"
-    },
-    {
-      "file": "src/citations.rs",
-      "item": "fn[validate]",
-      "hash": "ec1f12e5fcc8cd879e6b8832fc07d80f9b175c0e396e1e3cad623f29717b3f8e"
-    },
-    {
-      "file": "src/sites.rs",
-      "item": "fn[discover]",
-      "hash": "72c113bb6f15432eb36083d4e98ee9da9e30ad4fc353cd83a9cc96668396dde4"
-    },
-    {
-      "file": "src/sites.rs",
-      "item": "fn[validate]",
-      "hash": "3f62bdbc7523a376d3c91d3aef1b758be33f5212a8b997aec39b2c1d32c1fa3f"
-    },
-    {
-      "file": "src/evidence.rs",
-      "item": "fn[validate_evidence_file]",
-      "hash": "06aee80cdc5e4955408999608ed902ba5c094d70c781808fa8847899dfb3dad7"
-    },
-    {
-      "file": "src/index.rs",
-      "item": "impl[LoadedDetailEvidence]/fn[load_record_path]",
-      "hash": "e0c63cf02bba451db1cb42cbd0ed7135550f81c4dd1f22a4992bb32502df21b6"
-    },
-    {
-      "file": "src/citations.rs",
-      "item": "fn[parse_citation]",
-      "hash": "e06e41bc068f80a71cb9369b808f9894279b4f5b0127721051d0656016a9ff52"
-    },
-    {
-      "file": "src/citations.rs",
-      "item": "fn[validate_review]",
-      "hash": "09aed3609e550928542063c3a7cbbf60d23efd6ecbaf6de854795e5dbceb75e3"
-    },
-    {
       "file": "src/authoring/access.rs",
       "item": "fn[discovery_files]",
       "hash": "6fbb0e1a6000f0fd2ba9cbc9900a682e6bbef6834898fabda0d7a55d17c542f2"
@@ -263,6 +228,81 @@
       "file": "src/authoring/access/policy.rs",
       "item": "fn[discover_files]",
       "hash": "bc9a1c9e5aacb70bd0f7b6e10d2ac87da63611dc670f54a0503d86676103f491"
+    },
+    {
+      "file": "src/citations.rs",
+      "item": "fn[validate]",
+      "hash": "ec1f12e5fcc8cd879e6b8832fc07d80f9b175c0e396e1e3cad623f29717b3f8e"
+    },
+    {
+      "file": "src/citations.rs",
+      "item": "fn[validate_review]",
+      "hash": "09aed3609e550928542063c3a7cbbf60d23efd6ecbaf6de854795e5dbceb75e3"
+    },
+    {
+      "file": "src/citations.rs",
+      "item": "fn[parse_citation]",
+      "hash": "e06e41bc068f80a71cb9369b808f9894279b4f5b0127721051d0656016a9ff52"
+    },
+    {
+      "file": "src/evidence.rs",
+      "item": "fn[inspect_repository_with_progress]",
+      "hash": "fafd1033d47561d69d842f2d9cb33cd240bcc0ef634ba1e22ccad14e39ddbfed"
+    },
+    {
+      "file": "src/execution_coverage/book.rs",
+      "item": "fn[load_saved]",
+      "hash": "93eedf9c5b01642403c3f7b8da72b9d99e3a9a700b840b7d00605edf815f1e34"
+    },
+    {
+      "file": "src/execution_coverage/check.rs",
+      "item": "fn[exceptions]",
+      "hash": "6e9ad89de2f027e7bda75b14b557fe7e10abecf524317a8d99499957470d8f95"
+    },
+    {
+      "file": "src/execution_coverage/check.rs",
+      "item": "fn[check_saved]",
+      "hash": "bbae7b76bced08c28f2ddc8d3f73c223c7c2fd07c9523213370a6fbafab4543c"
+    },
+    {
+      "file": "src/sites.rs",
+      "item": "fn[discover]",
+      "hash": "72c113bb6f15432eb36083d4e98ee9da9e30ad4fc353cd83a9cc96668396dde4"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "fn[parse_queries]",
+      "hash": "53cd29a778c36a670da0517c3ee0c48b8e3bd3e8fb81d127dfdc7908c3b6a232"
+    },
+    {
+      "file": "src/evidence.rs",
+      "item": "fn[book_source_dir]",
+      "hash": "33a30a969160c640c89ec3b77e79f820241805f4eb9813279a89ebb9a8b7f4a8"
+    },
+    {
+      "file": "src/evidence.rs",
+      "item": "fn[collect_definitions]",
+      "hash": "fae86f441ce79d8199378cb91b10723aa3d661e64f6b71a945e8cd7b5ee361b7"
+    },
+    {
+      "file": "src/evidence.rs",
+      "item": "fn[validate_evidence_file]",
+      "hash": "06aee80cdc5e4955408999608ed902ba5c094d70c781808fa8847899dfb3dad7"
+    },
+    {
+      "file": "src/evidence.rs",
+      "item": "fn[validate_input]",
+      "hash": "ba071d68ab65d0a7893dd005cc03d35444c368ee68181a7835b3ed2806d2ebf0"
+    },
+    {
+      "file": "src/evidence.rs",
+      "item": "fn[validate_outline_input]",
+      "hash": "c35b3ea35864a24c2250898ecb8a90409ee1e3de86a21da57bbeed7782475804"
+    },
+    {
+      "file": "src/evidence.rs",
+      "item": "fn[validate_resolved_input]",
+      "hash": "4f589686b3a09710c4bcb7ab5b175b27e89ddb01e5f6b76a7c239729ccbbb44f"
     },
     {
       "file": "src/evidence.rs",
@@ -280,46 +320,44 @@
       "hash": "2eebdc599a26a3f546a2b0e7f22d2e4f9e14b00491da2482e462cd817dc9d7e8"
     },
     {
-      "file": "src/evidence.rs",
-      "item": "fn[collect_references]",
-      "hash": "62beec2bc1709dd1eadc17c435a837154c099bbdaf73f1f87c8c86e60557cddb"
+      "file": "src/authoring/batch.rs",
+      "item": "fn[run_batch]",
+      "hash": "35aac1b30154b4a8a4e4994e58708eb9159ee307cb1f3fd2cfd6a166c8f08ee6"
     },
     {
       "file": "src/evidence.rs",
-      "item": "fn[collect_references_with_progress]",
-      "hash": "970faeaa9e4365cf6446b32872b5cca4133eed200d182794e8d777ca63c1ad9d"
+      "item": "fn[validate_repository]",
+      "hash": "f2052cf4a6e46c972d3d01cb902f0b784a9701ea210a47fd574690be652b4df7"
     },
     {
-      "file": "src/structural.rs",
-      "item": "fn[parse_queries]",
-      "hash": "96f1a821a28e2be27e0416fb500c36ea27fb5f46decab42bb51838046453e190"
+      "file": "src/evidence.rs",
+      "item": "fn[inspect_repository]",
+      "hash": "099721be82616919a987c094e264cf3a95e050f1e0d8ad30feef44c43a4e3e32"
     },
     {
-      "file": "tests/authoring_batch.rs",
-      "item": "fn[batch_reauthors_a_false_judgment_when_its_reference_set_changes]",
-      "hash": "7634f18bc183a360a10aba125882618117402f824decaa6960d4f776a71aa94e"
+      "file": "src/evidence.rs",
+      "item": "mod[tests]/fn[reports_unknown_references_and_uncovered_lines]",
+      "hash": "95c0a66ddaf07588bdfabdc7927e98f4f7c9f0262a15d461523868293b9fcf3c"
     },
     {
-      "file": "tests/authoring_cli.rs",
-      "item": "fn[completed_inadequate_expiration_review_is_current_and_reported_by_status]",
-      "hash": "2290801ab65a7da2c4a4fd4247a617b499cae944eadf11784dda663e888d1943"
+      "file": "src/index.rs",
+      "item": "impl[LoadedDetailEvidence]/fn[load_record_path]",
+      "hash": "e0c63cf02bba451db1cb42cbd0ed7135550f81c4dd1f22a4992bb32502df21b6"
     },
     {
-      "file": "tests/references.rs",
-      "item": "fn[has]",
-      "hash": "b164cc55495f939f9354c30779946b2b644fdd5738452b94b7b35b0dc7d06dce"
-    }
-  ],
-  "corrections": [
-    {
-      "kind": "manual",
-      "instruction": "Refine the `error_accumulators` site query so it does not select authoring source-discovery helpers, including `src/authoring/access.rs#fn[discovery_files]` and `src/authoring/access/policy.rs#fn[discover_files]`.",
-      "rationale": "I ran `requirements.ci.errors/error_accumulators`: both functions are selected because their parameter is named `errors`. Their source performs authoring-time reference-source discovery, not repository validation; the query excludes `src/authoring/inputs.rs` and `src/authoring/tools.rs` but not these access helpers. They are outside the requirement's described site scope. The query's snippets otherwise demonstrate parameter/local accumulators, renamed variables, and exclusion of test modules. The `early_exits` query has examples for `?`, `continue`, `return`, and `break`, with a non-site no-match example. It remains a heuristic and will miss indirect or conditional ways of skipping checks, which is not a violation-query gap."
+      "file": "src/github.rs",
+      "item": "fn[add_issue_findings]",
+      "hash": "ecf213af1b5adaaf33f6e73958d6248c8891428275ca7f9bacdfa58d84680454"
     },
     {
-      "kind": "manual",
-      "instruction": "Add or strengthen tests to assert that validation errors begin with the affected evidence file, requirement, or source location, including for malformed-file errors; do not rely only on substring checks for this convention.",
-      "rationale": "`requirements.ci.errors` requires each failed check to be a `requirements.ci.validation_error`, whose definition says the message begins with the affected location. Tests such as `src/evidence.rs#mod[tests]/fn[configuration_and_dependency_failures_do_not_stop_later_checks]`, `src/evidence.rs#mod[tests]/fn[collects_missing_orphan_format_false_and_changed_line_errors]`, and `src/evidence.rs#mod[tests]/fn[inspection_progress_preserves_validation_and_finishes_each_phase]` assert error details with `contains`; they do not enforce the required prefix for malformed-file errors. For example, a validator could prepend `Validation: ` to `evidence/ghost.json: invalid JSON` and those assertions would still pass, although the error would no longer begin with the affected evidence file. I read `src/evidence.rs#fn[inspect_repository_with_progress]` to identify the repository-check sequencer; the referenced tests exercise continued checks after evidence, configuration, dependency, and discovery failures, and assert non-duplication in representative cases."
+      "file": "src/execution_coverage/check.rs",
+      "item": "fn[check_in]",
+      "hash": "5454988db253b92cac55cc43ea228f1fc180d397fd43165d136f4af917311a4d"
+    },
+    {
+      "file": "src/commands.rs",
+      "item": "fn[status_markdown_with_github]",
+      "hash": "47e426386f3388e52577bc93745e008151d3fd0d5dcb26f390da59951d330d60"
     }
   ],
   "format_version": 1,
@@ -332,7 +370,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "cc95d08910fcd377217d9bc6560b844445fe9c4762a92ac7f059aaf2efac1604"
+          "value": "eef16b29f82ba34e1350ac91370d3cec6cc61a247ab95f56c7e5dfff9b4e362e"
         }
       ]
     },
@@ -344,7 +382,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "2a351172bc55e8455dd9c54443387e44001f3afd36b90f75b9f7303a4171760b"
+          "value": "c53be00024d4ffbbb131cc2dca43aeab992142b9c3035656b3f58f28f543de45"
         }
       ]
     },
@@ -384,6 +422,23 @@
               "scheme": "repo",
               "location": "src/evidence.rs"
             },
+            "selector": "mod[tests]/fn[discovery_errors_are_retained_while_independent_validation_continues]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5c13a8a0c5d8a55e33fc36964795d1e82d64b5c2b62caf589f8fb79e998c35dd"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
             "selector": "mod[tests]/fn[inspection_progress_preserves_validation_and_finishes_each_phase]"
           }
         },
@@ -406,7 +461,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "d22a60f7a038e49720ffe5bf4ed6ef6475086b500ea4095738ebd3125ffd5758"
+          "value": "3841115f144ab4eafd77a1df45f5ef0b63b3e089517d816267f6dbd008a4406d"
         }
       ]
     },
@@ -457,7 +512,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "46ccfbc33b4b44d40014c39420e9f6cebb6dc96345f6ba4758f6680eb297294b"
+          "value": "e352f6053c5cb1b4de7deb2746c81b329e44cb12e8d8f46c135dfa6949d7a746"
         }
       ]
     },
@@ -660,178 +715,6 @@
       ]
     },
     {
-      "OutgoingEdges": [
-        {
-          "Requirement": "requirements.ci.errors"
-        },
-        "Implements",
-        {
-          "scheme": "node-path-set-sha256-v1",
-          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
-        }
-      ]
-    },
-    {
-      "OutgoingEdges": [
-        {
-          "Requirement": "requirements.ci.errors"
-        },
-        "Tests",
-        {
-          "scheme": "node-path-set-sha256-v1",
-          "value": "eee08e65958b1f78dbbf46e1547dc9ef117c3987a6d5c9639837d20b3596a0d2"
-        }
-      ]
-    },
-    {
-      "OutgoingEdges": [
-        {
-          "Requirement": "requirements.ci.errors"
-        },
-        "AcknowledgedGap",
-        {
-          "scheme": "node-path-set-sha256-v1",
-          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/evidence.rs"
-            },
-            "selector": "fn[inspect_repository_with_progress]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "fafd1033d47561d69d842f2d9cb33cd240bcc0ef634ba1e22ccad14e39ddbfed"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/citations.rs"
-            },
-            "selector": "fn[validate]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "ec1f12e5fcc8cd879e6b8832fc07d80f9b175c0e396e1e3cad623f29717b3f8e"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/sites.rs"
-            },
-            "selector": "fn[discover]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "72c113bb6f15432eb36083d4e98ee9da9e30ad4fc353cd83a9cc96668396dde4"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/sites.rs"
-            },
-            "selector": "fn[validate]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "3f62bdbc7523a376d3c91d3aef1b758be33f5212a8b997aec39b2c1d32c1fa3f"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/evidence.rs"
-            },
-            "selector": "fn[validate_evidence_file]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "06aee80cdc5e4955408999608ed902ba5c094d70c781808fa8847899dfb3dad7"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/index.rs"
-            },
-            "selector": "impl[LoadedDetailEvidence]/fn[load_record_path]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "e0c63cf02bba451db1cb42cbd0ed7135550f81c4dd1f22a4992bb32502df21b6"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/citations.rs"
-            },
-            "selector": "fn[parse_citation]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "e06e41bc068f80a71cb9369b808f9894279b4f5b0127721051d0656016a9ff52"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/citations.rs"
-            },
-            "selector": "fn[validate_review]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "09aed3609e550928542063c3a7cbbf60d23efd6ecbaf6de854795e5dbceb75e3"
-        }
-      ]
-    },
-    {
       "Node": [
         {
           "Source": {
@@ -862,6 +745,261 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "bc9a1c9e5aacb70bd0f7b6e10d2ac87da63611dc670f54a0503d86676103f491"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/citations.rs"
+            },
+            "selector": "fn[validate]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ec1f12e5fcc8cd879e6b8832fc07d80f9b175c0e396e1e3cad623f29717b3f8e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/citations.rs"
+            },
+            "selector": "fn[validate_review]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "09aed3609e550928542063c3a7cbbf60d23efd6ecbaf6de854795e5dbceb75e3"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/citations.rs"
+            },
+            "selector": "fn[parse_citation]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e06e41bc068f80a71cb9369b808f9894279b4f5b0127721051d0656016a9ff52"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
+            "selector": "fn[inspect_repository_with_progress]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "fafd1033d47561d69d842f2d9cb33cd240bcc0ef634ba1e22ccad14e39ddbfed"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/execution_coverage/book.rs"
+            },
+            "selector": "fn[load_saved]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "93eedf9c5b01642403c3f7b8da72b9d99e3a9a700b840b7d00605edf815f1e34"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/execution_coverage/check.rs"
+            },
+            "selector": "fn[exceptions]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "6e9ad89de2f027e7bda75b14b557fe7e10abecf524317a8d99499957470d8f95"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/execution_coverage/check.rs"
+            },
+            "selector": "fn[check_saved]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "bbae7b76bced08c28f2ddc8d3f73c223c7c2fd07c9523213370a6fbafab4543c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "fn[discover]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "72c113bb6f15432eb36083d4e98ee9da9e30ad4fc353cd83a9cc96668396dde4"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "fn[parse_queries]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "53cd29a778c36a670da0517c3ee0c48b8e3bd3e8fb81d127dfdc7908c3b6a232"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
+            "selector": "fn[book_source_dir]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "33a30a969160c640c89ec3b77e79f820241805f4eb9813279a89ebb9a8b7f4a8"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
+            "selector": "fn[collect_definitions]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "fae86f441ce79d8199378cb91b10723aa3d661e64f6b71a945e8cd7b5ee361b7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
+            "selector": "fn[validate_evidence_file]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "06aee80cdc5e4955408999608ed902ba5c094d70c781808fa8847899dfb3dad7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
+            "selector": "fn[validate_input]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ba071d68ab65d0a7893dd005cc03d35444c368ee68181a7835b3ed2806d2ebf0"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
+            "selector": "fn[validate_outline_input]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c35b3ea35864a24c2250898ecb8a90409ee1e3de86a21da57bbeed7782475804"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
+            "selector": "fn[validate_resolved_input]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4f589686b3a09710c4bcb7ab5b175b27e89ddb01e5f6b76a7c239729ccbbb44f"
         }
       ]
     },
@@ -922,14 +1060,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "src/evidence.rs"
+              "location": "src/authoring/batch.rs"
             },
-            "selector": "fn[collect_references]"
+            "selector": "fn[run_batch]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "62beec2bc1709dd1eadc17c435a837154c099bbdaf73f1f87c8c86e60557cddb"
+          "value": "35aac1b30154b4a8a4e4994e58708eb9159ee307cb1f3fd2cfd6a166c8f08ee6"
         }
       ]
     },
@@ -941,12 +1079,12 @@
               "scheme": "repo",
               "location": "src/evidence.rs"
             },
-            "selector": "fn[collect_references_with_progress]"
+            "selector": "fn[validate_repository]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "970faeaa9e4365cf6446b32872b5cca4133eed200d182794e8d777ca63c1ad9d"
+          "value": "f2052cf4a6e46c972d3d01cb902f0b784a9701ea210a47fd574690be652b4df7"
         }
       ]
     },
@@ -956,14 +1094,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "src/structural.rs"
+              "location": "src/evidence.rs"
             },
-            "selector": "fn[parse_queries]"
+            "selector": "fn[inspect_repository]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "96f1a821a28e2be27e0416fb500c36ea27fb5f46decab42bb51838046453e190"
+          "value": "099721be82616919a987c094e264cf3a95e050f1e0d8ad30feef44c43a4e3e32"
         }
       ]
     },
@@ -973,14 +1111,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "tests/authoring_batch.rs"
+              "location": "src/evidence.rs"
             },
-            "selector": "fn[batch_reauthors_a_false_judgment_when_its_reference_set_changes]"
+            "selector": "mod[tests]/fn[reports_unknown_references_and_uncovered_lines]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "7634f18bc183a360a10aba125882618117402f824decaa6960d4f776a71aa94e"
+          "value": "95c0a66ddaf07588bdfabdc7927e98f4f7c9f0262a15d461523868293b9fcf3c"
         }
       ]
     },
@@ -990,14 +1128,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "tests/authoring_cli.rs"
+              "location": "src/index.rs"
             },
-            "selector": "fn[completed_inadequate_expiration_review_is_current_and_reported_by_status]"
+            "selector": "impl[LoadedDetailEvidence]/fn[load_record_path]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "2290801ab65a7da2c4a4fd4247a617b499cae944eadf11784dda663e888d1943"
+          "value": "e0c63cf02bba451db1cb42cbd0ed7135550f81c4dd1f22a4992bb32502df21b6"
         }
       ]
     },
@@ -1007,14 +1145,48 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "tests/references.rs"
+              "location": "src/github.rs"
             },
-            "selector": "fn[has]"
+            "selector": "fn[add_issue_findings]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "b164cc55495f939f9354c30779946b2b644fdd5738452b94b7b35b0dc7d06dce"
+          "value": "4ae6c6e68481827bce104316010cc11688a439dcb22bf95440f201aed985f580"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/execution_coverage/check.rs"
+            },
+            "selector": "fn[check_in]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5454988db253b92cac55cc43ea228f1fc180d397fd43165d136f4af917311a4d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/commands.rs"
+            },
+            "selector": "fn[status_markdown_with_github]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "47e426386f3388e52577bc93745e008151d3fd0d5dcb26f390da59951d330d60"
         }
       ]
     }
