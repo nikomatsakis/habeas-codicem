@@ -1,8 +1,8 @@
 {
   "requirement": "A write-capable conversion atomically replaces the selected file at its existing\nlocation. Readers observe either the original complete record or the converted\ncomplete record. Failure before replacement leaves the original file unchanged.",
   "determination": true,
-  "rationale": "structural: `requirements.sdk.habeas.evidence_conversion.atomic` has no structural obligation that needs implementation evidence. Every clause states observable behavior.\n\n- \"atomically replaces the selected file at its existing location\": this fixes the outcome, which is that the file ends up at the same path. It does not name a library, algorithm, type, signature or interface. Writing a temp file in the same directory and renaming it is one way to do it. An implementation could instead use an OS-level atomic replace call or a platform-specific primitive. All of these give the same observable result, so the mechanism is discretionary.\n- \"Readers observe either the original complete record or the converted complete record\": this is a concurrency-visible property. Tests can check it by observing file contents. It does not say how the property is achieved.\n- \"Failure before replacement leaves the original file unchanged\": this is a failure-path outcome that tests can check. It does not constrain how the code is built.\n\nThe requirement has test edges and no implementation edges. Nothing in the text calls for an `{impl}` root. Whether those tests are adequate is left to the behavioral criterion.\n\nbehavioral: The requirement has three behavioral obligations. The tests cover each one.\n\n1. **Atomic replacement at the existing location.**\n   - `src/evidence_format.rs#mod[tests]/fn[atomic_conversion_replaces_the_file_and_never_exposes_partial_bytes]` converts a legacy file and asserts that the final bytes equal the independently computed converted record at the same path.\n   - On unix it also asserts that the inode changed, which shows replacement rather than in-place rewriting.\n   - `loading_is_read_only_and_conversion_is_in_place_idempotent_and_preserves_failures` converts at the same path and checks the resulting bytes and mtime.\n\n2. **Readers see either the original or the converted complete record.** The atomic test starts a writer thread running `convert_file`. A barrier lines it up with a reader loop. The reader reads the file repeatedly until the writer finishes and asserts that every read equals either the original bytes or the converted bytes. A non-atomic truncate-and-write would be caught. The reader can run before or during the replacement, so it can observe both states.\n\n3. **Failure before replacement leaves the original unchanged.**\n   - In the atomic test, `write_atomic` is pointed at a directory containing a file. The call must return an error. The directory's contents stay intact, and the parent directory has no leftover temp files (the entry count is still 1).\n   - In `loading_is_read_only_and_conversion_is_in_place_idempotent_and_preserves_failures`, `convert_file` on malformed content errors. The file bytes are unchanged and no temp file remains.\n   - `src/sdk.rs#mod[tests]/fn[domain_storage_round_trips_each_review_kind_and_preserves_records_on_errors]` covers the store path. Stores that fail (wrong criterion, inconsistent record, directory in place of the file) leave the existing record bytes unchanged. The stores that fail on the directory leave the directory in place and add no extra entries.\n\nThe tests do not inject a failure partway through the temp-file write. That would need fault injection. The code path only drops the temp file, and the failure scenarios above already check that a failed write leaves the original and the directory untouched. I treat this as not a gap. I found no ambiguity in the requirement text.",
-  "references": "6f90a2b5359ba49da8e98fab8dd449fd42da06cb4da29c35b3944fedd8ee7725",
+  "rationale": "structural: The clause \"atomically replaces the selected file at its existing location. Readers observe either the original complete record or the converted complete record. Failure before replacement leaves the original file unchanged\" prescribes a structural choice. The new content must be written completely elsewhere and swapped in with one replacement step. An alternative that opens the target with truncate-and-write, or writes in place, could produce the same final bytes. It would let readers see partial content, and a failed write would damage the original. So the clause is not purely observable behavior.\n\n`src/evidence_format.rs#fn[write_atomic]` carries `{impl}` and meets the clause. It serializes the value, then creates a `tempfile::NamedTempFile` in the target's parent directory, which keeps the temp file on the same filesystem. It writes all the bytes to the temp file and then calls `persist(path)`, which renames the temp file over the target. If the write or the persist fails, it closes the temp file, which deletes it, and returns the error. The original file is untouched in that case.\n\nThe conversion path reaches this root. `src/evidence_format.rs#fn[convert_file]` only reads and decodes the record, then delegates to `write_atomic(path, &encode(&decode(..)))`. It needs no marker of its own. The other callers, `publish_locked` and `criteria.rs` `save` and `store`, also write through `write_atomic`. I found no other implementation root that is needed.\n\nbehavioral: The reviewed tests cover each obligation in `requirements.sdk.habeas.evidence_conversion.atomic`.\n\n**Atomic replacement at the existing location, and readers seeing only the original or converted record.**\n- `src/evidence_format.rs#mod[tests]/fn[atomic_conversion_replaces_the_file_and_never_exposes_partial_bytes]` runs `convert_file` in a writer thread. A reader thread meanwhile reads the same path in a loop, and every read must equal either the original bytes or the fully converted bytes.\n- On Unix the test also asserts that the inode changes, which shows the file was replaced rather than rewritten in place.\n- It asserts the final contents equal the expected converted bytes at the same path.\n- `src/evidence_format.rs#mod[tests]/fn[loading_is_read_only_and_conversion_is_in_place_idempotent_and_preserves_failures]` checks that conversion changes the file at its existing path and that a repeat conversion leaves the bytes and modification time unchanged.\n\n**Failure before replacement leaves the original unchanged.**\n- The same atomic test makes `write_atomic` fail on a path that is a directory. It then asserts the directory's content is intact and that no temporary files remain.\n- The loading/conversion test makes `convert_file` fail on malformed input. It asserts the bytes are unchanged and the directory holds no stray files.\n- `src/sdk.rs#mod[tests]/fn[domain_storage_round_trips_each_review_kind_and_preserves_records_on_errors]` asserts that rejected stores leave the existing record bytes unchanged. A store that fails because the path is a directory leaves the directory in place with no extra entries.\n- `src/evidence_format/criteria.rs#mod[tests]/fn[failed_publication_keeps_the_previous_pair_and_discards_unpublished_records]` blocks a publication. It asserts the manifest bytes are unchanged and the previous record pair is still readable. It also asserts the unpublished records are discarded, and that a later successful publication is visible to readers.\n\nI found no distinct scenario that the tests miss.",
+  "references": "153f5b7c42095713c43d7831736ca0de184ce7e0b79d33ea077711d084704b77",
   "inputs": [
     {
       "requirements": "requirements.sdk.habeas.evidence_conversion.atomic",
@@ -19,6 +19,21 @@
     },
     {
       "file": "src/evidence_format.rs",
+      "item": "fn[write_atomic]",
+      "hash": "cdf46329bf24d40c1f3857fce19b58646176ce6baf3989ad45a8b9f100a1735d"
+    },
+    {
+      "file": "src/evidence_format.rs",
+      "item": "fn[convert_file]",
+      "hash": "196dddfa0da4eb1a6cbe47d843b68b4eaf6182752098868650c52e1ced074752"
+    },
+    {
+      "file": "src/evidence_format/criteria.rs",
+      "item": "mod[tests]/fn[failed_publication_keeps_the_previous_pair_and_discards_unpublished_records]",
+      "hash": "0f538a0e2b68a606c79b8d1e55e62265256706d1c0d01a68c8b6ae9b70c222af"
+    },
+    {
+      "file": "src/evidence_format.rs",
       "item": "mod[tests]/fn[loading_is_read_only_and_conversion_is_in_place_idempotent_and_preserves_failures]",
       "hash": "55c4f5441645d283ea78aa2e37bb939aedd914d06e57a19cc83935647d86b209"
     },
@@ -31,20 +46,8 @@
       "file": "src/sdk.rs",
       "item": "mod[tests]/fn[domain_storage_round_trips_each_review_kind_and_preserves_records_on_errors]",
       "hash": "9f880086be90a9d7231dc1d91e24cf6b2d5d4a3df9d9ab7c572d23114d757caa"
-    },
-    {
-      "file": "src/evidence_format.rs",
-      "item": "fn[write_atomic]",
-      "hash": "cdf46329bf24d40c1f3857fce19b58646176ce6baf3989ad45a8b9f100a1735d"
-    },
-    {
-      "file": "src/evidence_format.rs",
-      "item": "fn[convert_file]",
-      "hash": "42174045c11fdc1886ef1c374e385e4449bf08aa49379a12ea96aeeb55f43733"
     }
   ],
-  "format_version": 3,
-  "review_version": "habeas-review-v1",
   "dependencies": [
     {
       "Node": [
@@ -53,7 +56,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "6f90a2b5359ba49da8e98fab8dd449fd42da06cb4da29c35b3944fedd8ee7725"
+          "value": "153f5b7c42095713c43d7831736ca0de184ce7e0b79d33ea077711d084704b77"
         }
       ]
     },
@@ -69,14 +72,19 @@
       ]
     },
     {
-      "OutgoingEdges": [
+      "Node": [
         {
-          "Requirement": "requirements.sdk.habeas.evidence_conversion.atomic"
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence_format.rs"
+            },
+            "selector": "fn[write_atomic]"
+          }
         },
-        "Implements",
         {
-          "scheme": "node-path-set-sha256-v1",
-          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cdf46329bf24d40c1f3857fce19b58646176ce6baf3989ad45a8b9f100a1735d"
         }
       ]
     },
@@ -85,10 +93,44 @@
         {
           "Requirement": "requirements.sdk.habeas.evidence_conversion.atomic"
         },
-        "Tests",
+        "Implements",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "a4e3a94957050259a0b4e65ba907277bd33a0d7b5e920623294201baed698fc4"
+          "value": "48b6c726d97e2680db8208a84e15ec087aa7f638bd211954bd81c79c2225c800"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence_format.rs"
+            },
+            "selector": "fn[convert_file]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "196dddfa0da4eb1a6cbe47d843b68b4eaf6182752098868650c52e1ced074752"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence_format/criteria.rs"
+            },
+            "selector": "mod[tests]/fn[failed_publication_keeps_the_previous_pair_and_discards_unpublished_records]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "0f538a0e2b68a606c79b8d1e55e62265256706d1c0d01a68c8b6ae9b70c222af"
         }
       ]
     },
@@ -142,44 +184,12 @@
           "value": "9f880086be90a9d7231dc1d91e24cf6b2d5d4a3df9d9ab7c572d23114d757caa"
         }
       ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/evidence_format.rs"
-            },
-            "selector": "fn[write_atomic]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "cdf46329bf24d40c1f3857fce19b58646176ce6baf3989ad45a8b9f100a1735d"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/evidence_format.rs"
-            },
-            "selector": "fn[convert_file]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "42174045c11fdc1886ef1c374e385e4449bf08aa49379a12ea96aeeb55f43733"
-        }
-      ]
     }
   ],
+  "format_version": 3,
+  "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "8977a9636161601c3d9339e9af5de31c07d5ed950162679518ad0fc25c430972",
-    "behavioral": "32efe3db9e662dce44988b83738917e875f4565cae750eb720fb2c50886d3a26"
+    "structural": "05b73f6e4387b3bfd2ba11a65095b83d604fa02350dc16fb7c5f05fe670747b4",
+    "behavioral": "ee4eeb40fa99c0d9b614933bce869d64cb7b0125d66469c607b882f3e66135f4"
   }
 }

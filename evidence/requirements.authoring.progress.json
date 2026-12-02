@@ -1,7 +1,7 @@
 {
   "requirement": "When stderr is an interactive terminal, `habeas author --all` MUST display an\nupdating progress bar with elapsed time, percentage, finished and total assessment\ncounts, active and queued counts, and separate counts for `true`, `false`, `FIXME`,\nand authoring errors. The total MUST include each scheduled assessment once, including newly queued\nreassessments. A subject assessed twice contributes two completed assessments. A finished assessment\nMUST advance progress whether it writes a judgment or reports an authoring error.\nProgress measures completed work, not satisfaction of requirements.\n\nInspection MUST also show a progress bar for each phase with a known amount of\nwork, including evidence files, reference source files and coverage, Rust\nfunction coverage, and assessment selection. The display MUST label the current phase\nand show its completed and total checks; its percentage measures that phase's\nchecks, not estimated time or overall inspection completion. Discovery and other\nphases whose totals are not yet known MUST use an indeterminate activity display.\nInspection progress MUST NOT change validation results or invoke inference.\nEnabled reports MUST remain readable alongside progress. An\ninterrupted batch MUST retain its actual progress without counting unstarted\nassessments as finished. Empty batches and early errors MUST clear the temporary\ndisplay. When stderr is redirected or `TERM=dumb`, the command MUST retain its\nplain line-oriented reports without terminal control sequences. `NO_COLOR` MUST\ndisable color without disabling progress on a supported terminal. The existing\nstdout completion summary and exit-status rules MUST remain unchanged.\n{cite}`requirements.authoring.batch`\n{cite}`requirements.authoring.reporting`",
   "determination": true,
-  "rationale": "structural: I found no structural obligation in `requirements.authoring.progress`, so no implementation root is needed. The review roots and the `Implements` edges of the requirement are both empty. I checked each clause for a required library, algorithm, signature, type, field, or named interface and found none. Each clause states observable behavior:\n\n- **Progress bar content.** The text requires a progress bar when stderr is an interactive terminal. The bar shows elapsed time, percentage, finished/total counts, active/queued counts, and separate true/false/FIXME/error counts. A different progress library, or hand-written rendering, would give the same visible output and still satisfy the clause.\n- **Counting rules.** Each scheduled assessment counts once, including reassessments. A finished assessment advances progress whether it writes a judgment or reports an error. These are rules about counts, not about how the code is built.\n- **Inspection phases.** Phases with a known amount of work get a labelled bar with completed and total checks. Phases with unknown totals get an indeterminate display. Inspection progress must not change validation results or invoke inference. These are output and behavior constraints, and a different internal structure could satisfy them.\n- **Cleanup and interruption.** An interrupted batch keeps its actual progress. Empty batches and early errors clear the display. These are behavioral.\n- **Plain output.** Redirected stderr or `TERM=dumb` gives plain line output. `NO_COLOR` disables color but not progress. The stdout summary and exit status stay unchanged. These are behavioral.\n\nThe cited `requirements.authoring.batch` and `requirements.authoring.reporting` give context only. Their own obligations belong to those requirements.\n\nbehavioral: I found no unacknowledged gap. Every behavioral obligation in `requirements.authoring.progress` maps to a marked test with assertions that enforce it.\n\n**Batch progress bar on an interactive terminal**\n- `tests/authoring_batch.rs#fn[terminal_progress_distinguishes_judgments_from_authoring_errors]` runs in a PTY with `TERM=xterm-256color`.\n  - It checks for the elapsed-time `[hh:mm:ss]` on the Authoring line, `100%`, `6/6 finished`, and non-zero active and queued counts.\n  - Its final line shows `true 3`, `false 1`, `FIXME 1`, `errors 1`, `0 active` and `0 queued`.\n  - The final line must also end before the command diagnostics.\n  - A mixed run shows that a finished assessment advances progress whether it writes a judgment or reports an authoring error: `errors 1` and `6/6 finished`.\n- `batch_collects_all_shared_file_findings_before_editing` covers the total counting each scheduled assessment once, with queued reassessments included. Four subjects are each assessed twice, and the final screen shows `8/8 finished`, `true 4`, `false 4` and `0 queued`.\n- `batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inputs` checks that a reduced batch shows `1/1 finished` and not `6/6`. It also checks that a no-op run shows no `0/0 finished`.\n\n**Inspection progress**\n- `src/evidence.rs#fn[inspection_progress_preserves_validation_and_finishes_each_phase]` compares results from the progress and plain inspection paths, in both a valid and an invalid fixture. This covers \"MUST NOT change validation results\".\n  - It asserts that indeterminate updates occur, and that evidence files, reference source files and reference coverage each report completed counts 0..=total.\n- `fn[citation_review_validation_reports_counted_progress]` and `src/sites.rs#fn[site_review_validation_reports_counted_progress]` cover the citation-review and site-review phases. Each asserts the exact `(completed, total)` sequence and that results are unchanged.\n- `src/rust_coverage.rs#fn[rust_function_coverage_reports_counted_progress_per_file]` covers the Rust function coverage phase.\n- `src/authoring/batch.rs#fn[selection_counts_definitions_and_citation_reviews_in_one_phase]` covers the assessment selection phase.\n- `fn[inspection_progress_reports_empty_phases_as_complete]` covers empty phases.\n- `src/authoring/progress.rs#fn[inspection_displays_counts_when_same_phase_discovers_its_total]`, with the `RecordingTerm` helper methods, covers the rendering.\n  - An unknown total shows `Phase: Rust function coverage` and no `%`, which is the indeterminate display.\n  - A known total shows `50% 2/4`, which is the phase label with completed and total checks.\n- `fn[percentage_does_not_round_unfinished_work_up_to_one_hundred]` checks that the percentage is phase-check based and not rounded up. Its cases are 1/200 giving 0 and 199/200 giving 99.\n- The PTY test asserts that an `Inspecting evidence` line shows `%` and an `n/m` count before authoring starts.\n- Inference is not invoked by inspection. The inspection unit tests run without any model, and the batch tests show that request counts match only the authored subjects.\n\n**Reports, interruption, clearing, plain mode, color, and unchanged outputs**\n- `fn[verbose_false_rationale_is_readable_above_terminal_progress]` covers reports staying readable alongside progress. In a PTY with `-v` it shows the false judgment line and its rationale on the screen, with `6/6 finished`, and it shows no true lines.\n- `assert_interruption_stops_the_batch`, reached from `fn[interrupted_terminal_progress_keeps_unstarted_work_incomplete]` for concurrency 1 and 2, covers an interrupted batch.\n  - It asserts `Stopped`, `{started}/6 finished`, `errors {concurrency}`, `0 active`, `{remaining} queued`, no `100%`, and no `6/6 finished`.\n  - It also asserts the \"not started\" count and that only one evidence file was written.\n- `fn[empty_batches_and_early_errors_clear_the_terminal_display]` runs the empty, configuration-error and discovery-error cases. Each shows `Phase:` in the raw output, and the final replayed screen has no `Phase:`, `Inspecting` or `finished`. The error cases still show their error.\n- Redirected stderr is covered by `fn[failed_assessment_keeps_other_results_and_reports_failure]`, which asserts no `\\x1b` and no `\\r`. `fn[batch_reports_false_rationales_only_when_verbose]` asserts no `\\x1b`.\n- `fn[dumb_terminal_keeps_plain_batch_diagnostics]` covers `TERM=dumb`. It asserts no escape sequences, plain \"Authoring 6 assessments…\" lines and no `6/6 finished`.\n- `NO_COLOR` is covered by the PTY fixture, which sets `NO_COLOR=1` together with `CLICOLOR_FORCE=1`. The test asserts that no SGR color sequences appear while redraw escapes and counted progress are still present.\n- The unchanged stdout completion summary is asserted in several tests, for example `5 authored; 0 skipped as current; 1 failed; policy once`. The exit statuses (nonzero on failure or interruption, zero on success) are asserted alongside it.\n\nThe cited requirements `requirements.authoring.batch` and `requirements.authoring.reporting` are context, and I did not reassess them.",
+  "rationale": "structural: I found no structural obligation in `requirements.authoring.progress`, so it needs no implementation evidence. The text names no library, algorithm, signature, type, field, or delegation through a named interface. I checked each clause:\n\n- **Interactive progress bar.** The clauses on content, counting and phase labels describe what the terminal shows. These cover elapsed time, percentage, finished, total, active, queued, true, false, FIXME and error counts. They also cover counting each scheduled assessment once, advancing on a judgment or an error, and per-phase checks. An implementation could use any progress library or hand-written rendering, or count in a different way, and show the same output.\n- **Indeterminate display.** The same applies to the indeterminate activity display for phases whose totals are not yet known.\n- **No effect on validation or inference.** The rule that inspection progress must not change validation results or invoke inference restricts behavior. It does not prescribe a structure.\n- **Interruption and clearing.** Retaining actual progress after an interruption, and clearing the display for empty batches and early errors, are runtime behaviors.\n- **Redirected output and `TERM=dumb`.** The plain line-oriented output, the lack of control sequences and the `NO_COLOR` handling are runtime behaviors. The unchanged stdout summary and exit status are also runtime behaviors.\n- **Cited requirements.** `requirements.authoring.batch` and `requirements.authoring.reporting` are cited for context only. Their own text governs any structure they require.\n\nThe subject has no `Implements` edges and the supplied review roots are empty, which is consistent with this.\n\nbehavioral: Every behavioral obligation in `requirements.authoring.progress` maps to a marked test with assertions that enforce it.\n\n**Batch bar on an interactive terminal**\n- `tests/authoring_batch.rs#fn[terminal_progress_distinguishes_judgments_from_authoring_errors]` runs under a PTY with mixed judgments. It checks elapsed time (`[hh:mm:ss]` on the Authoring line), a percentage, `6/6 finished`, nonzero `active` and `queued` counts, and the final counts `true 3`, `false 1`, `FIXME 1`, `errors 1`, `0 active`, `0 queued`.\n- That test also asserts the unchanged stdout summary and the nonzero exit status.\n- The authoring error is counted as finished (6/6 with `errors 1`). Judgments are counted as finished too.\n- The total counts each scheduled assessment once, including reassessments. `batch_collects_all_shared_file_findings_before_editing` asserts `8/8 finished` for 4 subjects assessed twice, and `true 4`, `false 4`, `0 queued`.\n- `batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inputs` asserts `1/1 finished` and not `6/6` when 5 of 6 are current. It also asserts no `0/0 finished` for a no-op batch.\n\n**Inspection phases**\n- Unit tests check the progress updates for each phase:\n  - `src/evidence.rs#mod[tests]/fn[inspection_progress_preserves_validation_and_finishes_each_phase]`: evidence files, reference source files and reference coverage. Completed runs 0..=total, and the discovery update has an unknown total.\n  - `fn[inspection_progress_reports_empty_phases_as_complete]`: empty phases.\n  - `fn[citation_review_validation_reports_counted_progress]`.\n  - `src/sites.rs#mod[tests]/fn[site_review_validation_reports_counted_progress]`.\n  - `src/rust_coverage.rs#mod[tests]/fn[rust_function_coverage_reports_counted_progress_per_file]`.\n  - `src/authoring/batch.rs#mod[tests]/fn[selection_counts_definitions_and_citation_reviews_in_one_phase]`: the assessment selection phase.\n- `src/authoring/progress.rs#mod[tests]/fn[inspection_displays_counts_when_same_phase_discovers_its_total]` checks rendering. It shows the `Phase:` label. The indeterminate display has no `%`. Once the total is known it shows `50% 2/4`.\n- `fn[percentage_does_not_round_unfinished_work_up_to_one_hundred]` checks that the percentage measures the phase's own checks. It never shows 100 for unfinished work.\n- The PTY test asserts an `Inspecting evidence` line with `%` and a count.\n- `inspection_progress_preserves_validation_and_finishes_each_phase` compares reports, errors and discovery errors between the progress and plain inspection, for valid and invalid fixtures. The PTY tests show the server received exactly 6 subjects, so inspection invoked no inference.\n\n**Readability, interruption, early exits, plain mode, colour**\n- Readability: `verbose_false_rationale_is_readable_above_terminal_progress` shows the false rationale in the PTY output alongside the progress. `batch_reports_false_rationales_only_when_verbose` covers the plain output.\n- Interruption: `interrupted_terminal_progress_keeps_unstarted_work_incomplete` reaches `assert_interruption_stops_the_batch` for concurrency 1 and 2. It asserts `Stopped`, `{started}/6 finished`, `{remaining} queued`, `0 active`, no `100%`, and the not-started count.\n- Empty batches and early errors: `empty_batches_and_early_errors_clear_the_terminal_display` covers an empty batch, a configuration error and a discovery error. It asserts the transient `Phase:`, `Inspecting` and `finished` text is gone from the final screen, and that the error stays visible.\n- Plain output: `failed_assessment_keeps_other_results_and_reports_failure` asserts redirected stderr has no ESC or CR. `dumb_terminal_keeps_plain_batch_diagnostics` asserts `TERM=dumb` on a PTY has no ESC, shows the plain `Authoring 6 assessments...` line, and shows no progress counter.\n- Colour: the PTY helper sets `NO_COLOR=1` and `CLICOLOR_FORCE=1`. The tests assert no SGR colour sequences while the cursor-redraw escapes and the progress are still present.\n\nThe `RecordingTerm` trait methods in `src/authoring/progress.rs` are helpers for the marked inspection display test. I found no unresolved ambiguity and no untested obligation.",
   "references": "42c9d659a29f0275e64650102e4fff9f030cedcda9ca484c6bc2ea3baf95db87",
   "inputs": [
     {
@@ -237,17 +237,20 @@
     },
     {
       "file": "tests/authoring_batch.rs",
-      "item": "fn[assert_interruption_stops_the_batch]",
-      "hash": "cc56dc41a1f68048b326f7d54b3d94633093de5cd7c6d8ec138edf6d29751739"
+      "item": "impl[Fixture]/fn[run_in_pty_with_args]",
+      "hash": "cb43404f19291494f0eb23cb1f3aa7df4150406665029381f6727bc52bc9556b"
     },
     {
       "file": "tests/authoring_batch.rs",
-      "item": "impl[Fixture]/fn[run_in_pty_with_args]",
-      "hash": "cb43404f19291494f0eb23cb1f3aa7df4150406665029381f6727bc52bc9556b"
+      "item": "fn[assert_interruption_stops_the_batch]",
+      "hash": "a6c73c0e102e532ae8fd48083dd5bf26281de149b390d5259b99f5cc0644fd8a"
+    },
+    {
+      "file": "tests/authoring_batch.rs",
+      "item": "impl[Fixture]/fn[run_in_pty]",
+      "hash": "40d87b871076683d3fd69b0ea42a468c83100b01291f3ea8cd6bd0375425cb40"
     }
   ],
-  "format_version": 3,
-  "review_version": "habeas-review-v1",
   "dependencies": [
     {
       "Node": [
@@ -721,12 +724,12 @@
               "scheme": "repo",
               "location": "tests/authoring_batch.rs"
             },
-            "selector": "fn[assert_interruption_stops_the_batch]"
+            "selector": "impl[Fixture]/fn[run_in_pty_with_args]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "cc56dc41a1f68048b326f7d54b3d94633093de5cd7c6d8ec138edf6d29751739"
+          "value": "cb43404f19291494f0eb23cb1f3aa7df4150406665029381f6727bc52bc9556b"
         }
       ]
     },
@@ -738,18 +741,37 @@
               "scheme": "repo",
               "location": "tests/authoring_batch.rs"
             },
-            "selector": "impl[Fixture]/fn[run_in_pty_with_args]"
+            "selector": "fn[assert_interruption_stops_the_batch]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "cb43404f19291494f0eb23cb1f3aa7df4150406665029381f6727bc52bc9556b"
+          "value": "a6c73c0e102e532ae8fd48083dd5bf26281de149b390d5259b99f5cc0644fd8a"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_batch.rs"
+            },
+            "selector": "impl[Fixture]/fn[run_in_pty]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "40d87b871076683d3fd69b0ea42a468c83100b01291f3ea8cd6bd0375425cb40"
         }
       ]
     }
   ],
+  "format_version": 3,
+  "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "72a0b6eb3e0482b12d751e3d2423c167d86c0305cad6e9bb4aed3e5b8b377446",
-    "behavioral": "a7b3dd422c108b61f575f01c8cbc866820fa8824fc5d2457e3dd05d13ae4e0e8"
+    "structural": "1daba2de3202909e8fca299c5d5bf0b22c5f9381e38371ab7373212ea1d359a8",
+    "behavioral": "e88fba3a2638ec880d1e83060602013b4e07362a4f21b635422b4e3c33b3ff42"
   }
 }
