@@ -1,7 +1,7 @@
 {
   "requirement": "Habeas MUST resolve its saved configuration before constructing Rig provider\nclients and completion models. The Habeas data structures MUST remain the saved\nformat. Rig model references MAY be reused internally without discarding the\nconnection settings they do not represent.\n\nThe Bedrock adapter MUST pass the chosen AWS profile and region through AWS SDK\nconfiguration, or use explicitly configured credentials. The Ollama adapter MUST use the chosen server, exact model ID,\nand optional authentication; the server MAY be local or remote. The OpenAI adapter MUST use the Responses API, selected endpoint, exact model\nID, and resolved API key. All adapters\nMUST supply the same tools and initial prompt.",
   "determination": true,
-  "rationale": "structural: Structural obligations and where they are met:\n\n- \"Habeas MUST resolve its saved configuration before constructing Rig provider clients and completion models.\" An alternative would build the Rig clients from raw saved fields and resolve them afterwards. `crates/trust-but-verify/src/agent/providers.rs#impl[RigProvider]/fn[connect]` is marked `{impl}`. It calls `resolved_api_key()`, `resolved_endpoint()` and `resolved_model()` on the saved records before it constructs the OpenAI and Ollama clients. For Bedrock it builds the SDK config first, through `bedrock_sdk_config`.\n\n- \"The Habeas data structures MUST remain the saved format.\" An alternative would replace the saved records with Rig's own config types. `src/config.rs#enum[BackendConfig]` is marked `{impl}` and is the serde-tagged saved enum, with the Bedrock, Ollama and OpenAI records as its variants. `connect` takes `&BackendConfig` directly. The record types are reached through the marked enum, so they need no separate marker.\n\n- Bedrock: \"MUST pass the chosen AWS profile and region through AWS SDK configuration, or use explicitly configured credentials.\" An alternative would set environment variables or ignore the profile and region. `connect` calls `bedrock_sdk_config`, which calls `bedrock_sdk_loader`. That loader applies `profile_name`, `region` and an explicit `credentials_provider` to an `aws_config::ConfigLoader`. `connect` then builds the `aws_sdk_bedrockruntime::Client` from the loaded SDK config. These helpers are reached from the marked `connect`, so they need no marker.\n\n- Ollama: \"MUST use the chosen server, exact model ID, and optional authentication.\" `connect` uses `with_base_url(config.resolved_endpoint())`, `with_api_key` only when a key is configured, and `native_completion(&config.model)`.\n\n- OpenAI: \"MUST use the Responses API, selected endpoint, exact model ID, and resolved API key.\" `connect` builds the client from the resolved key and `with_base_url(resolved_endpoint())`, then calls `.responses(config.resolved_model())`. Using `.responses` is the structural choice of the Responses API over chat completions.\n\n- \"All adapters MUST supply the same tools and initial prompt.\" This is observable behavior. Whether each adapter takes them from one shared path or a separate one, the requests carry the same tools and prompt, so nothing is prescribed about how the code is built. It is a behavioral obligation, and tests cover it.\n\n- \"Rig model references MAY be reused internally...\" is a MAY, so it imposes nothing.\n\nThe two supplied roots, `connect` and `BackendConfig`, cover every structural obligation. The helpers are reached from `connect`, and the record types are reached from `BackendConfig`. No missing root was found.\n\nbehavioral: I found no test-adequacy gap for `requirements.authoring.rig_configuration_mapping`. I did not request implementation source. The mapping is judged from the requirement text and the supplied tests.\n\n- **Resolve saved configuration first, and keep the saved format.**\n  - `tests/configuration.rs#fn[explicit_project_and_default_selections_choose_whole_configs]` checks that explicit, project and default selections each pick a whole saved config. It checks the Bedrock, Ollama and endpoint fields, and the error cases for a wrong name or a missing config.\n  - `tests/authoring_cli.rs#fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]` checks that the nearest workspace config is used (the model `workspace-model` and its literal key reach the request) and that the config files are not rewritten.\n  - `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]` asserts that the user config file is byte-identical after a run.\n  - `providers.rs#mod[tests]/fn[explicit_bedrock_credentials_reach_the_sdk_without_the_default_chain]` checks that the config file, credentials file and environment are unchanged.\n- **Bedrock profile and region through the AWS SDK config.** `tests/authoring_cli.rs#fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]` checks that:\n  - the request is signed with the selected profile's key (`FAKE_PROFILE_ACCESS_KEY`) and not the default profile's key;\n  - the configured region `us-west-2` is used, not the profile's `eu-west-1`;\n  - the exact model ID appears in the path.\n  It runs both with and without typed tool-call replies. `tests/authoring_cli.rs#fn[all_adapters_preserve_prompt_tools_and_evidence_with_default_connections]` covers the default SDK chain, with the access key and region taken from the environment.\n- **Bedrock explicit credentials.** `providers.rs#mod[tests]/fn[explicit_bedrock_credentials_reach_the_sdk_without_the_default_chain]` runs in an isolated process that has conflicting environment and profile credentials. It asserts that the SDK config's credentials provider returns the configured key, secret and session token. It also checks permanent credentials with no session token, and the configured region.\n- **Ollama.**\n  - `ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free` checks the `/api/chat` endpoint, the exact model, and the bearer authorization header.\n  - `all_adapters_preserve_prompt_tools_and_evidence_with_default_connections` checks that no authorization header is sent when no auth is configured.\n  - `authoring_uses_nearest_workspace_configuration_without_a_user_file` checks a literal API key.\n  - Local or remote is only a MAY, and the mock endpoint exercises the configured-server path.\n- **OpenAI.** `tests/authoring_cli.rs#fn[openai_responses_replays_tool_calls_and_records_usage]` checks the `POST /responses` path, the model, a bearer key resolved from `api_key_env`, and replay of the tool-call history. `all_adapters_preserve_prompt_tools_and_evidence_with_default_connections` checks the key from the default `OPENAI_API_KEY` variable and the configured endpoint.\n- **Same tools and initial prompt for all adapters.** `all_adapters_preserve_prompt_tools_and_evidence_with_default_connections` runs the Ollama, Bedrock and OpenAI adapters on the same project. It asserts that `prompt_and_tools` is equal across all three, that there are 12 tools, and that the evidence documents are equal. The Bedrock and OpenAI tests also assert the 12-tool list and the prompt content.\n- **Bedrock option and call normalization.** `providers.rs#mod[tests]/fn[bedrock_native_option_types_are_checked_and_only_max_tokens_is_defaulted]`, `providers.rs#mod[tests]/fn[typed_client_calls_preserve_order_and_native_history]` and `providers.rs#mod[tests]/fn[malformed_typed_client_calls_are_reported]` are additional supporting evidence. They are not required by the text.",
+  "rationale": "structural: The previous judgment stands. The only change is that `src/authoring/mod.rs#fn[configured_record]` was consulted as context. It is not an attached root, and the old rationale did not rely on it. That rationale rested on two roots: `crates/trust-but-verify/src/agent/providers.rs#impl[RigProvider]/fn[connect]` and `src/config.rs#enum[BackendConfig]`.\n\nI read `configured_record` in its current form. It prepares the sources, then either takes the adaptive branch or calls `assess_subject` with `&config.backend`. It does not build Rig clients or models, and it does not change how the saved configuration is resolved. Nothing in it contradicts a premise of the old rationale.\n\nThe current `connect` still meets the structural obligations the old rationale credited to it:\n- **Resolution before construction:** it calls `resolved_api_key()`, `resolved_endpoint()` and `resolved_model()` before it constructs the OpenAI and Ollama clients. For Bedrock it builds the client from `bedrock_sdk_config`.\n- **OpenAI:** it uses `.responses(...)` with the resolved endpoint and key.\n- **Ollama:** it uses `with_base_url(resolved_endpoint())`, adds the key only if one is configured, and uses `native_completion(&config.model)`.\n\n`BackendConfig` remains the saved serde-tagged enum, so the saved format is unchanged.\n\nThe obligation that all adapters supply the same tools and initial prompt is behavioral, and the old rationale did not treat it as structural. The new context does not change that. The MAY clause imposes nothing.\n\nbehavioral: I found no test-adequacy gap for `requirements.authoring.rig_configuration_mapping`, and I am keeping the earlier judgment. The only change is a consulted-context observation on `src/authoring/mod.rs#fn[configured_record]`. The earlier rationale never relied on implementation source. It judged the requirement from its text and the attached tests, so no premise it used is touched. The requirement text is unchanged, and the attached tests are unchanged.\n\nI read `configured_record` to check. It records the backend and model, loads the mandatory sources, then calls `assess_subject` with the resolved `config.backend`. An `adaptive` OpenAI model takes a separate path, `adaptive::assess`. This does not change what the requirement obliges. The attached tests still cover each obligation:\n- Saved configuration is resolved first, and the saved format stays unchanged. `tests/configuration.rs#fn[explicit_project_and_default_selections_choose_whole_configs]` covers selection. The config files are checked as unrewritten in `tests/authoring_cli.rs#fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]` and `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]`.\n- Bedrock uses the chosen profile and region, or the explicit credentials. `tests/authoring_cli.rs#fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]`, `tests/authoring_cli.rs#fn[all_adapters_preserve_prompt_tools_and_evidence_with_default_connections]` and the `providers.rs` credential test cover this.\n- Ollama uses the chosen server, the exact model ID, and optional authentication. `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]` and `tests/authoring_cli.rs#fn[all_adapters_preserve_prompt_tools_and_evidence_with_default_connections]` cover this.\n- OpenAI uses the Responses API, the selected endpoint, the exact model ID, and the resolved API key. `tests/authoring_cli.rs#fn[openai_responses_replays_tool_calls_and_records_usage]` covers this.\n- All adapters get the same tools and initial prompt. `tests/authoring_cli.rs#fn[all_adapters_preserve_prompt_tools_and_evidence_with_default_connections]` covers this.\n\nThe `adaptive` path was never a premise of the earlier decision, and I did not audit it as a missed test.",
   "references": "bf33c7c26d58867b682fdbbd762d98ab82858b32c0e8709ab104cacd73df6e3f",
   "inputs": [
     {
@@ -35,19 +35,9 @@
       "hash": "021d3215d0c12d74640c3ca5707ac7430c183ef7654f3d5c25909d839124e06f"
     },
     {
-      "file": "crates/trust-but-verify/src/agent/providers.rs",
-      "item": "",
-      "hash": "9a5dc0a66762e38aaec00e8ed59186ca54e12660789b472a7111d1c0be9ab146"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/providers.rs",
-      "item": "fn[bedrock_sdk_config]",
-      "hash": "7ab162b0d655b45cb67e7829a19541bbff5e40b7e91f6943a66eb0fc37167a8e"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/providers.rs",
-      "item": "fn[bedrock_sdk_loader]",
-      "hash": "00149b3270a8dd337fa000357dd3b4d553b3cc65fc102a921444757205b85be3"
+      "file": "src/authoring/mod.rs",
+      "item": "fn[configured_record]",
+      "hash": "cf3a138880e37cef097fc6da3854eddfa089d544cbe9579bca72785d53db3415"
     },
     {
       "file": "crates/trust-but-verify/src/agent/providers.rs",
@@ -98,43 +88,168 @@
       "file": "tests/configuration.rs",
       "item": "fn[explicit_project_and_default_selections_choose_whole_configs]",
       "hash": "9b6f26d17ac393e367ff3451e746631a7acd51e4122fcb0a23647daeb9643285"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/config.rs",
-      "item": "impl[OpenAiConfig]#2/fn[resolved_model]",
-      "hash": "f7e57a2f08f1d3ba7b83674fb30c6fa84fbe7331681e82dfcf3e3161ad433120"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/config.rs",
-      "item": "impl[OpenAiConfig]#2/fn[resolved_endpoint]",
-      "hash": "06c590b97769cef48952bd17ddcbd98d3837a9ba62a7f8c6ad4318408aa613f6"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/config.rs",
-      "item": "impl[OpenAiConfig]#2/fn[resolved_api_key]",
-      "hash": "43f42d4d5287019add933486f552da99a65d00dc2f47b97588ad92b10048e7b4"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/config.rs",
-      "item": "impl[OllamaConfig]#2/fn[resolved_endpoint]",
-      "hash": "ac4db7d97bb583f43eb93de82f26f212141857401a1b6b46e2de8e75d1ede25c"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/config.rs",
-      "item": "impl[OllamaConfig]#2/fn[resolved_api_key]",
-      "hash": "d9a60fa454f65f944343299d30f6285b0b4990e954734553ea17449cbc520d79"
-    },
-    {
-      "file": "src/authoring/mod.rs",
-      "item": "fn[configured_record]",
-      "hash": "957347e05fb24e26ebfb92559c0386e2e009762e8308070d080e627f824c1bb1"
-    },
-    {
-      "file": "src/authoring/domain_tools.rs",
-      "item": "fn[configure]",
-      "hash": "78be5e82a699379ac95254e91f5f71d2fe9f4b688a44a5633600c32676de0c95"
     }
   ],
+  "review_context": {
+    "attachments": [
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "impl[RigProvider]/fn[connect]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "enum[BackendConfig]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[explicit_bedrock_credentials_reach_the_sdk_without_the_default_chain]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[bedrock_native_option_types_are_checked_and_only_max_tokens_is_defaulted]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[typed_client_calls_preserve_order_and_native_history]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[malformed_typed_client_calls_are_reported]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[all_adapters_preserve_prompt_tools_and_evidence_with_default_connections]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[openai_responses_replays_tool_calls_and_records_usage]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[explicit_project_and_default_selections_choose_whole_configs]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "structural": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "The previous judgment stands. The only change is that `src/authoring/mod.rs#fn[configured_record]` was consulted as context. It is not an attached root, and the old rationale did not rely on it. That rationale rested on two roots: `crates/trust-but-verify/src/agent/providers.rs#impl[RigProvider]/fn[connect]` and `src/config.rs#enum[BackendConfig]`.\n\nI read `configured_record` in its current form. It prepares the sources, then either takes the adaptive branch or calls `assess_subject` with `&config.backend`. It does not build Rig clients or models, and it does not change how the saved configuration is resolved. Nothing in it contradicts a premise of the old rationale.\n\nThe current `connect` still meets the structural obligations the old rationale credited to it:\n- **Resolution before construction:** it calls `resolved_api_key()`, `resolved_endpoint()` and `resolved_model()` before it constructs the OpenAI and Ollama clients. For Bedrock it builds the client from `bedrock_sdk_config`.\n- **OpenAI:** it uses `.responses(...)` with the resolved endpoint and key.\n- **Ollama:** it uses `with_base_url(resolved_endpoint())`, adds the key only if one is configured, and uses `native_completion(&config.model)`.\n\n`BackendConfig` remains the saved serde-tagged enum, so the saved format is unchanged.\n\nThe obligation that all adapters supply the same tools and initial prompt is behavioral, and the old rationale did not treat it as structural. The new context does not change that. The MAY clause imposes nothing."
+      },
+      "behavioral": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "I found no test-adequacy gap for `requirements.authoring.rig_configuration_mapping`, and I am keeping the earlier judgment. The only change is a consulted-context observation on `src/authoring/mod.rs#fn[configured_record]`. The earlier rationale never relied on implementation source. It judged the requirement from its text and the attached tests, so no premise it used is touched. The requirement text is unchanged, and the attached tests are unchanged.\n\nI read `configured_record` to check. It records the backend and model, loads the mandatory sources, then calls `assess_subject` with the resolved `config.backend`. An `adaptive` OpenAI model takes a separate path, `adaptive::assess`. This does not change what the requirement obliges. The attached tests still cover each obligation:\n- Saved configuration is resolved first, and the saved format stays unchanged. `tests/configuration.rs#fn[explicit_project_and_default_selections_choose_whole_configs]` covers selection. The config files are checked as unrewritten in `tests/authoring_cli.rs#fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]` and `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]`.\n- Bedrock uses the chosen profile and region, or the explicit credentials. `tests/authoring_cli.rs#fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]`, `tests/authoring_cli.rs#fn[all_adapters_preserve_prompt_tools_and_evidence_with_default_connections]` and the `providers.rs` credential test cover this.\n- Ollama uses the chosen server, the exact model ID, and optional authentication. `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]` and `tests/authoring_cli.rs#fn[all_adapters_preserve_prompt_tools_and_evidence_with_default_connections]` cover this.\n- OpenAI uses the Responses API, the selected endpoint, the exact model ID, and the resolved API key. `tests/authoring_cli.rs#fn[openai_responses_replays_tool_calls_and_records_usage]` covers this.\n- All adapters get the same tools and initial prompt. `tests/authoring_cli.rs#fn[all_adapters_preserve_prompt_tools_and_evidence_with_default_connections]` covers this.\n\nThe `adaptive` path was never a premise of the earlier decision, and I did not audit it as a missed test."
+      }
+    }
+  },
   "dependencies": [
     {
       "Node": [
@@ -198,48 +313,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/providers.rs"
+              "location": "src/authoring/mod.rs"
             },
-            "selector": ""
+            "selector": "fn[configured_record]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "195eafe199e7841201ffe12b8b6e83b1f2862993575799c3b2822f0498fe9613"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/providers.rs"
-            },
-            "selector": "fn[bedrock_sdk_config]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "7ab162b0d655b45cb67e7829a19541bbff5e40b7e91f6943a66eb0fc37167a8e"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/providers.rs"
-            },
-            "selector": "fn[bedrock_sdk_loader]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "00149b3270a8dd337fa000357dd3b4d553b3cc65fc102a921444757205b85be3"
+          "value": "cf3a138880e37cef097fc6da3854eddfa089d544cbe9579bca72785d53db3415"
         }
       ]
     },
@@ -412,143 +493,12 @@
           "value": "9b6f26d17ac393e367ff3451e746631a7acd51e4122fcb0a23647daeb9643285"
         }
       ]
-    },
-    {
-      "OutgoingEdges": [
-        {
-          "Requirement": "requirements.authoring.rig_configuration_mapping"
-        },
-        "Implements",
-        {
-          "scheme": "node-path-set-sha256-v1",
-          "value": "d17dff4d0513f8ee6c5a219f2a0db6fc4a1fc39bdced422b0f5bdc95e6fed2f9"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/config.rs"
-            },
-            "selector": "impl[OpenAiConfig]#2/fn[resolved_model]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "f7e57a2f08f1d3ba7b83674fb30c6fa84fbe7331681e82dfcf3e3161ad433120"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/config.rs"
-            },
-            "selector": "impl[OpenAiConfig]#2/fn[resolved_endpoint]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "06c590b97769cef48952bd17ddcbd98d3837a9ba62a7f8c6ad4318408aa613f6"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/config.rs"
-            },
-            "selector": "impl[OpenAiConfig]#2/fn[resolved_api_key]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "43f42d4d5287019add933486f552da99a65d00dc2f47b97588ad92b10048e7b4"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/config.rs"
-            },
-            "selector": "impl[OllamaConfig]#2/fn[resolved_endpoint]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "ac4db7d97bb583f43eb93de82f26f212141857401a1b6b46e2de8e75d1ede25c"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/config.rs"
-            },
-            "selector": "impl[OllamaConfig]#2/fn[resolved_api_key]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "d9a60fa454f65f944343299d30f6285b0b4990e954734553ea17449cbc520d79"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/authoring/mod.rs"
-            },
-            "selector": "fn[configured_record]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "957347e05fb24e26ebfb92559c0386e2e009762e8308070d080e627f824c1bb1"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/authoring/domain_tools.rs"
-            },
-            "selector": "fn[configure]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "78be5e82a699379ac95254e91f5f71d2fe9f4b688a44a5633600c32676de0c95"
-        }
-      ]
     }
   ],
   "format_version": 3,
   "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "ded7b63d6cad60f5d7b03daab5115e8259084d1ee849abaa30d52e63681045c1",
-    "behavioral": "6bef476435309a1e74b2f90c769f4a53f701d50ef566d4345dbba9ce02374341"
+    "structural": "3f14b4c7e14bd1dac19534f4b0283dad69990e8d6f976dad84c9662e0156e98a",
+    "behavioral": "8fb296bf5157ecb414eda82e8a1e565170a324b561da1d1fe213a5483bc169cf"
   }
 }
