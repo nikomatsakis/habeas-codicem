@@ -42,7 +42,7 @@ During local development, `habeas setup --path /path/to/habeas-codicem` uses a l
 
 Run `mdbook build` to render requirement badges and linked references. The badge images load from Shields.io when the book is viewed. Run `habeas test` for workspace tests, coverage collection, and post-suite coverage checking. CI can separate `habeas coverage -- --workspace` and `habeas coverage-check`.
 
-Use `habeas status` to list requirements with missing, false, or invalid evidence, including changed requirement text or changed source inputs. Use `habeas status --all` to list every requirement. To inspect the current requirement, validation findings, rationale, and inputs as Markdown, use a definition selection: an exact full name, or a glob where `*` matches any characters including dots:
+Use `habeas status` for counts of false, stale, and missing evidence. Combine `--false`, `--stale`, and `--missing` to list matching files with one brief line each. Use `habeas status --verbose` for validation details or `habeas status --all` to include every requirement. `habeas author --stale` and `habeas author --missing` reassess only those categories, and can be combined. To inspect the current requirement, validation findings, rationale, and inputs as Markdown, use a definition selection: an exact full name, or a glob where `*` matches any characters including dots:
 
 ```sh
 habeas info requirements.ci.outline_inputs

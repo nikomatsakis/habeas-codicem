@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `habeas status` now summarizes false, stale, and missing evidence counts. Combine
+  `--false`, `--stale`, and `--missing` to list matching files with one brief line
+  each; `--verbose` and `--all` retain the detailed report without category filters.
+- `habeas author --stale` and `--missing` select existing invalid records and absent
+  records respectively, and can be combined or used without a subject. Explicit
+  `--missing` no longer refreshes stale evidence; the unfiltered default still does.
+
 ## [0.2.0](https://github.com/nikomatsakis/habeas-codicem/compare/v0.1.0...v0.2.0) - 2026-10-28
 
 ### Other

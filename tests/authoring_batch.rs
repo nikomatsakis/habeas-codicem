@@ -681,6 +681,18 @@ fn batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inp
     }
     let usage = fixture.usage();
     assert_eq!(usage.len(), 6);
+    let mut recorded = usage
+        .iter()
+        .map(|run| run["subject"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    recorded.sort();
+    let subjects = server.subjects();
+    let mut assessed = subjects
+        .iter()
+        .map(|subject| subject.split_once(' ').unwrap().1)
+        .collect::<Vec<_>>();
+    assessed.sort();
+    assert_eq!(recorded, assessed);
     assert!(
         usage
             .iter()
@@ -698,12 +710,31 @@ fn batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inp
         );
     }
 
+    let orphan = fixture
+        .project
+        .join("evidence/citations/removed.rs/fn[old].json");
+    fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+    fs::write(&orphan, "obsolete review").unwrap();
     fs::write(&fixture.config, "invalid TOML [").unwrap();
-    let no_op = fixture.run(&["author", "--all"]);
+    let no_op = fixture
+        .command()
+        .args(["author", "--all"])
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("AWS_ACCESS_KEY_ID")
+        .env_remove("AWS_SECRET_ACCESS_KEY")
+        .env_remove("AWS_SESSION_TOKEN")
+        .env_remove("OLLAMA_API_KEY")
+        .output()
+        .unwrap();
     assert!(
         no_op.status.success(),
         "{}",
         String::from_utf8_lossy(&no_op.stderr)
+    );
+    assert!(!orphan.exists());
+    assert!(
+        String::from_utf8_lossy(&no_op.stderr)
+            .contains("Deleted orphaned review evidence/citations/removed.rs/fn[old].json")
     );
     fs::remove_file(&fixture.config).unwrap();
     let no_config = fixture.run(&["author", "--all"]);
@@ -800,6 +831,15 @@ fn batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inp
     assert_eq!(fixture.evidence("requirements.gamma_case"), gamma_case);
     let report = habeas::validate_repository(&fixture.project).unwrap();
     assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let forced_fixme = fixture.run(&["author", "requirements.beta", "--force"]);
+    assert!(forced_fixme.status.success(), "{forced_fixme:?}");
+    assert_eq!(server.subjects().len(), 8);
+    assert_eq!(
+        server.subjects().last().unwrap(),
+        "requirement requirements.beta"
+    );
+    assert_ne!(fixture.evidence("requirements.beta"), beta);
+    assert_eq!(fixture.evidence("requirements.beta")["determination"], true);
 }
 
 // {test}`requirements.authoring.concurrency`
@@ -820,6 +860,7 @@ fn ollama_batches_are_serial_by_default() {
 
 // {test}`requirements.authoring.concurrency`
 #[test]
+// {test}`requirements.authoring.batch`
 fn concurrent_assessments_keep_their_own_continuing_histories() {
     let server = Server::start_with(false, Behavior::ReadEachSubject);
     let fixture = Fixture::new(&server.endpoint, Some(4));
@@ -990,6 +1031,44 @@ fn failed_assessment_keeps_other_results_and_reports_failure() {
     assert!(
         diagnostics.contains("fixture model rejected"),
         "{diagnostics}"
+    );
+}
+
+// {test}`requirements.authoring.batch`
+#[test]
+fn batch_reports_every_independent_connection_failure() {
+    let fixture = Fixture::new("http://127.0.0.1:9", Some(2));
+    let output = fixture.run(&["author", "--all"]);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for subject in [
+        "alpha",
+        "alpha_case",
+        "beta",
+        "gamma",
+        "gamma_case",
+        "delta",
+    ] {
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.starts_with(&format!("requirements.{subject}:"))
+                    && line.contains("error")),
+            "{stderr}"
+        );
+    }
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("0 authored; 0 skipped as current; 6 failed"),
+        "{output:?}"
+    );
+    assert_eq!(
+        fixture
+            .usage()
+            .iter()
+            .filter(|run| run["outcome"] == "failed")
+            .count(),
+        6
     );
 }
 
@@ -1739,7 +1818,9 @@ fn site_reviews_are_authored_by_requirement_and_orphans_deleted_by_all() {
         );
         assert_eq!(
             String::from_utf8_lossy(&output.stdout).trim(),
-            format!("{site}: evidence is current; 1 skipped as current (use --force to reassess)")
+            format!(
+                "{site}: evidence is current or outside the selected categories; 1 skipped (use --force to reassess)"
+            )
         );
     }
     assert_eq!(server.subjects().len(), 2, "no model was invoked");
@@ -1792,8 +1873,27 @@ fn site_reviews_are_authored_by_requirement_and_orphans_deleted_by_all() {
         .project
         .join("evidence/sites/requirements.spread/src/lib.rs/fn[gone].json");
     fs::write(&orphan, "{}").unwrap();
+    let orphan_citation = fixture
+        .project
+        .join("evidence/citations/removed.rs/fn[gone].json");
+    fs::create_dir_all(orphan_citation.parent().unwrap()).unwrap();
+    fs::write(&orphan_citation, "{}").unwrap();
+
     fs::remove_file(&fixture.config).unwrap();
-    let output = fixture.run(&["author", "--all"]);
+    let requests_before = server.subjects().len();
+    let output = fixture
+        .command()
+        .args(["author", "--all"])
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("OLLAMA_API_KEY")
+        .env_remove("AWS_ACCESS_KEY_ID")
+        .env_remove("AWS_SECRET_ACCESS_KEY")
+        .env_remove("AWS_SESSION_TOKEN")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(server.subjects().len(), requests_before);
+
     assert!(!orphan.exists());
     assert!(
         String::from_utf8_lossy(&output.stderr).contains(
@@ -1801,6 +1901,12 @@ fn site_reviews_are_authored_by_requirement_and_orphans_deleted_by_all() {
         ),
         "{}",
         String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!orphan_citation.exists());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("Deleted orphaned review evidence/citations/removed.rs/fn[gone].json"),
+        "{output:?}"
     );
     assert!(review.exists());
 }
@@ -1874,6 +1980,56 @@ fn stale_site_and_citation_reviews_identify_their_inputs_and_prior_judgment() {
     assert!(!record["inputs"].as_array().unwrap().is_empty());
 }
 
+// {test}`requirements.authoring.refresh`
+// {test}`requirements.references.site_review`
+#[test]
+fn site_group_filters_preserve_current_reviews_and_force_reassesses_every_site() {
+    let server = Server::start(false, None);
+    let fixture = Fixture::new(&server.endpoint, None);
+    let chapter = fixture.project.join("md/requirements.md");
+    fs::write(&chapter, format!("{}\n::::{{req}} spread\nEach public function MUST return a constant.\n:::{{sites}} public\n```yaml\nlanguage: rust\nrule: {{ kind: function_item, regex: '^pub fn (alpha|beta|gamma)' }}\nmatch: ['pub fn alpha() {{}}']\nno_match: ['fn alpha() {{}}']\n```\n:::\n::::\n", fs::read_to_string(&chapter).unwrap())).unwrap();
+    let group = "sites:requirements.spread";
+    assert!(fixture.run(&["author", group]).status.success());
+    assert_eq!(server.subjects().len(), 3);
+    let reviews = fixture
+        .project
+        .join("evidence/sites/requirements.spread/src/lib.rs");
+    let current = fs::read(reviews.join("fn[gamma].json")).unwrap();
+    let source = fixture.project.join("src/lib.rs");
+    fs::write(
+        &source,
+        fs::read_to_string(&source)
+            .unwrap()
+            .replace("-> u8 { 1 }", "-> u8 { 1_u8 }"),
+    )
+    .unwrap();
+    fs::remove_file(reviews.join("fn[beta].json")).unwrap();
+    let output = fixture.run(&["author", group, "--stale", "--missing"]);
+    assert!(output.status.success(), "{output:?}");
+    let mut selected = server.subjects()[3..].to_vec();
+    selected.sort();
+    assert_eq!(selected, ["src/lib.rs fn[alpha]", "src/lib.rs fn[beta]"]);
+    assert_eq!(fs::read(reviews.join("fn[gamma].json")).unwrap(), current);
+    for name in ["alpha", "beta"] {
+        let review: Value =
+            serde_json::from_slice(&fs::read(reviews.join(format!("fn[{name}].json"))).unwrap())
+                .unwrap();
+        assert_eq!(review["determination"], true);
+    }
+    let output = fixture.run(&["author", group, "--force"]);
+    assert!(output.status.success(), "{output:?}");
+    let mut selected = server.subjects()[5..].to_vec();
+    selected.sort();
+    assert_eq!(
+        selected,
+        [
+            "src/lib.rs fn[alpha]",
+            "src/lib.rs fn[beta]",
+            "src/lib.rs fn[gamma]"
+        ]
+    );
+}
+
 // {test}`requirements.authoring.batch`
 #[test]
 // {test}`requirements.authoring.batch`
@@ -1893,6 +2049,12 @@ fn batch_stdout_is_rejected_before_authoring() {
 #[test]
 fn discovery_errors_fail_before_configuration_or_inference() {
     for (declarations, source, location, diagnostic) in [
+        (
+            ":::::{req} spread\nEvery function MUST comply.\n::::{sites} all\n```yaml\nlanguage: unsupported\nrule: { kind: function_item }\nmatch: [\"fn ready() {}\"]\nno_match: [\"struct Empty;\"]\n```\n::::\n:::::\n",
+            "fn ready() {}",
+            "md/requirements.md",
+            "unknown structural search language",
+        ),
         ("", "fn broken(", "src/lib.rs", "cannot parse Rust source"),
         (
             ":::{req} unclosed\nThis MUST be valid.\n",
@@ -1936,6 +2098,52 @@ fn unreadable_reference_sources_fail_the_batch_before_inference() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("notes.txt: cannot read reference source"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("no authoring configuration"), "{stderr}");
+    assert!(!fixture.state.exists());
+    assert!(!fixture.project.join("evidence").exists());
+}
+
+// {test}`requirements.authoring.batch`
+#[cfg(unix)]
+#[test]
+fn an_unreadable_site_query_source_aborts_authoring_before_configuration() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new("http://127.0.0.1:9", None);
+    let chapter = fixture.project.join("md/requirements.md");
+    let mut definitions = fs::read_to_string(&chapter).unwrap();
+    definitions.push_str(
+        r#"
+::::{req} spread
+Every function MUST comply.
+:::{sites} all
+```yaml
+language: rust
+rule: { kind: function_item }
+match: ["fn ready() {}"]
+no_match: ["struct Empty;"]
+```
+:::
+::::
+"#,
+    );
+    fs::write(chapter, definitions).unwrap();
+    let unreadable = fixture.project.join("src/other.rs");
+    fs::write(&unreadable, "fn other() {}\n").unwrap();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&unreadable).is_ok() {
+        return; // Permission bits do not restrict privileged users.
+    }
+    fs::remove_file(&fixture.config).unwrap();
+    let output = fixture.run(&["author", "--all"]);
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.contains("cannot run") && line.contains("other.rs")),
         "{stderr}"
     );
     assert!(!stderr.contains("no authoring configuration"), "{stderr}");
@@ -2100,7 +2308,7 @@ fn batch_authors_citation_reviews_and_preserves_current_ones() {
         "0 authored; 7 skipped as current; 0 failed"
     );
     // A single named citation review that is current is kept under
-    // `--missing`, the default, without a model or configuration.
+    // the default selection or `--missing`, without a model or configuration.
     fs::write(&fixture.config, "not toml [").unwrap();
     let citation = "citations:src/lib.rs#fn[helper]";
     for args in [
@@ -2116,7 +2324,7 @@ fn batch_authors_citation_reviews_and_preserves_current_ones() {
         assert_eq!(
             String::from_utf8_lossy(&output.stdout).trim(),
             format!(
-                "{citation}: evidence is current; 1 skipped as current (use --force to reassess)"
+                "{citation}: evidence is current or outside the selected categories; 1 skipped (use --force to reassess)"
             )
         );
     }
@@ -2246,56 +2454,90 @@ fn confirm_with_all_runs_a_second_assessment_for_each_batch_subject() {
     assert_eq!(usage.len(), subjects.len(), "{usage:?}");
 }
 
+// {test}`requirements.authoring.invocation`
 // {test}`requirements.authoring.refresh`
 #[test]
-fn a_single_missing_or_stale_subject_is_assessed_under_default_or_explicit_missing() {
-    let server = Server::start(false, None);
-    let fixture = Fixture::new(&server.endpoint, None);
-    let output = fixture.run(&["author", "requirements.alpha"]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(server.subjects(), ["requirement requirements.alpha"]);
-    let before = fixture.evidence("requirements.alpha");
-    // Changing the supplied subject text makes its assessment stale.
-    let source = fixture.project.join("md/requirements.md");
-    let changed = fs::read_to_string(&source)
-        .unwrap()
-        .replace("alpha MUST return one.", "alpha MUST return exactly one.");
-    fs::write(source, changed).unwrap();
-    let output = fixture.run(&["author", "requirements.alpha", "--missing"]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        server.subjects(),
-        [
-            "requirement requirements.alpha",
-            "requirement requirements.alpha"
-        ]
-    );
-    assert_ne!(
-        fixture.evidence("requirements.alpha")["inputs"],
-        before["inputs"]
-    );
-    let output = fixture.run(&["author", "requirements.alpha"]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        server.subjects().len(),
-        2,
-        "the refreshed subject is skipped"
-    );
+fn a_single_missing_or_stale_subject_is_assessed_under_default_or_explicit_stale() {
+    for (command, missing) in [
+        ("author", false),
+        ("author", true),
+        ("author-evidence", true),
+    ] {
+        let server = Server::start(false, None);
+        let fixture = Fixture::new(&server.endpoint, None);
+        let mut args = vec![command, "requirements.alpha"];
+        if missing {
+            args.push("--missing");
+        }
+        let output = fixture.run(&args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(server.subjects(), ["requirement requirements.alpha"]);
+        let mut before = fixture.evidence("requirements.alpha");
+        before["determination"] = json!(false);
+        before["criteria"]["behavioral"]["output"] = json!({"status":"failed","corrections":[{"kind":"manual","instruction":"Check the changed behavior.","rationale":"The expected behavior is not covered."}]});
+        fs::write(
+            fixture.project.join("evidence/requirements.alpha.json"),
+            before.to_string(),
+        )
+        .unwrap();
+        // Changing the supplied subject text makes its assessment stale.
+        let source = fixture.project.join("md/requirements.md");
+        let changed = fs::read_to_string(&source)
+            .unwrap()
+            .replace("alpha MUST return one.", "alpha MUST return exactly one.");
+        fs::write(source, changed).unwrap();
+        let output = fixture.run(&[command, "requirements.alpha", "--stale"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            server.subjects(),
+            [
+                "requirement requirements.alpha",
+                "requirement requirements.alpha"
+            ]
+        );
+        assert_ne!(
+            fixture.evidence("requirements.alpha")["inputs"],
+            before["inputs"]
+        );
+        let output = fixture.run(&[command, "requirements.alpha"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            server.subjects().len(),
+            2,
+            "the refreshed subject is skipped"
+        );
+
+        let forced = fixture.run(&[command, "requirements.alpha", "--force"]);
+        assert!(forced.status.success(), "{forced:?}");
+        assert_eq!(server.subjects().len(), 3);
+        assert_eq!(
+            fixture.evidence("requirements.alpha")["determination"],
+            true
+        );
+        let path = fixture.project.join("evidence/requirements.alpha.json");
+        let saved = fs::read(&path).unwrap();
+        let stdout = fixture.run(&[command, "requirements.alpha", "--stdout"]);
+        assert!(stdout.status.success(), "{stdout:?}");
+        assert_eq!(server.subjects().len(), 4);
+        let printed: Value = serde_json::from_slice(&stdout.stdout).unwrap();
+        assert_eq!(printed["determination"], true);
+        assert_eq!(fs::read(path).unwrap(), saved);
+    }
 }
 
-/// Under `--missing`, the default, a named subject or `--all` keeps current
+/// By default or under `--missing`, a named subject or `--all` keeps current
 /// records without a model or configuration; `--force` reassesses them, and
 /// `--stdout` implies it.
 // {test}`requirements.authoring.refresh`
@@ -2334,7 +2576,7 @@ fn missing_keeps_current_records_and_force_reassesses_every_selected_subject() {
         assert_eq!(
             String::from_utf8_lossy(&output.stdout).trim(),
             format!(
-                "{}: evidence is current; 1 skipped as current (use --force to reassess)",
+                "{}: evidence is current or outside the selected categories; 1 skipped (use --force to reassess)",
                 args[1]
             )
         );
@@ -2419,7 +2661,7 @@ fn missing_keeps_current_records_and_force_reassesses_every_selected_subject() {
         "{invalid",
     )
     .unwrap();
-    let repaired = fixture.run(&["author", "--all", "--missing"]);
+    let repaired = fixture.run(&["author", "--all"]);
     assert!(repaired.status.success(), "{repaired:?}");
     assert!(String::from_utf8_lossy(&repaired.stderr).contains("invalid evidence"));
     assert_eq!(server.subjects().len(), 15);
@@ -2440,7 +2682,7 @@ fn unreadable_subject_evidence_is_reported_in_named_and_batch_authoring() {
     let path = fixture.project.join("evidence/requirements.alpha.json");
     fs::create_dir_all(&path).unwrap();
     for selection in ["requirements.alpha", "--all"] {
-        let output = fixture.run(&["author", selection, "--missing"]);
+        let output = fixture.run(&["author", selection, "--stale"]);
         let report = String::from_utf8_lossy(&output.stderr);
         assert!(
             report.contains("requirements.alpha.json")
@@ -2688,6 +2930,7 @@ fn initial_acknowledgments_supply_closed_and_missing_issue_states_without_source
 // {test}`requirements.authoring.assessment_kind.fixme`
 // {test}`requirements.authoring.prompt_parts`
 // {test}`requirements.authoring.stale_inputs`
+// {test}`requirements.cli.status`
 // {test}`requirements.ci.fixme_closed_issue`
 // {test}`requirements.cli.fixme_issues`
 // {test}`requirements.authoring.github_reads`
@@ -2749,7 +2992,7 @@ fn closing_an_acknowledged_issue_makes_the_fixme_record_stale_and_reassessed() {
         cache.exists(),
         "GitHub reads are cached under the state root"
     );
-    let status = run(&["status"]);
+    let status = run(&["status", "--verbose"]);
     assert!(!status.contains("stale"), "{status}");
     let chapter = fixture.project.join("md/requirements.md");
     let before = fs::read_to_string(&chapter).unwrap();
@@ -2835,10 +3078,10 @@ fn closing_an_acknowledged_issue_makes_the_fixme_record_stale_and_reassessed() {
 
     *github.state.lock().unwrap() = "closed";
     // The cached open state is reused for an hour.
-    assert!(!run(&["status"]).contains("stale"));
+    assert!(!run(&["status", "--verbose"]).contains("stale"));
     assert_eq!(github.requests(), reads);
     fs::remove_file(&cache).unwrap();
-    let status = run(&["status"]);
+    let status = run(&["status", "--verbose"]);
     assert_eq!(github.requests(), reads + 1);
     let row = status
         .lines()
@@ -2920,6 +3163,147 @@ fn closing_an_acknowledged_issue_makes_the_fixme_record_stale_and_reassessed() {
     }
 }
 
+// {test}`requirements.cli.status`
+// {test}`requirements.cli.fixme_issues`
+#[test]
+fn compact_status_counts_and_lists_closed_and_missing_fixme_issues_as_stale() {
+    for (issue, preceding_open) in [
+        ("example/queue#125", false),
+        ("example/queue#404", false),
+        ("example/queue#404", true),
+    ] {
+        let server = Server::start(false, None);
+        let github = FakeGithub::start();
+        *github.state.lock().unwrap() = if preceding_open { "open" } else { "closed" };
+        let fixture = Fixture::new(&server.endpoint, None);
+        let source = fixture.project.join("src/lib.rs");
+        let first_issue = if preceding_open {
+            "// :github: example/queue#125\n"
+        } else {
+            ""
+        };
+        fs::write(&source, fs::read_to_string(&source).unwrap().replace(
+            "pub fn beta()",
+            &format!("// :::{{fixme}} requirements.beta\n{first_issue}// :github: {issue}\n// Missing a boundary test.\n// :::\npub fn beta()")
+        )).unwrap();
+        assert!(fixture.run(&["author", "--all"]).status.success());
+        let mut beta = fixture.evidence("requirements.beta");
+        beta["determination"] = json!({"FIXME": [issue]});
+        beta["criteria"]["behavioral"]["output"] = json!({"status":"acknowledged_gap", "entries":[issue], "rationale":"Acknowledged test gap."});
+        fs::write(
+            fixture.project.join("evidence/requirements.beta.json"),
+            beta.to_string(),
+        )
+        .unwrap();
+        let _validation = fixture
+            .command()
+            .env("HABEAS_GITHUB_API_URL", &github.endpoint)
+            .arg("validate")
+            .output()
+            .unwrap();
+        assert_eq!(
+            github.requests(),
+            0,
+            "repository validation stays offline with a cold cache"
+        );
+        for flags in [vec![], vec!["--stale"], vec!["--false"], vec!["--missing"]] {
+            let output = fixture
+                .command()
+                .env("HABEAS_GITHUB_API_URL", &github.endpoint)
+                .arg("status")
+                .args(&flags)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let status = String::from_utf8(output.stdout).unwrap();
+            if flags.is_empty() {
+                assert!(status.contains("* 1 evidence files are stale"), "{status}");
+                assert!(status.contains("* 0 evidence files are false"), "{status}");
+                assert!(
+                    status.contains("* 0 evidence files are missing"),
+                    "{status}"
+                );
+            } else if flags == ["--stale"] {
+                assert_eq!(
+                    status,
+                    "* `evidence/requirements.beta.json`: stale: other\n"
+                );
+            } else {
+                assert_eq!(status, "", "{flags:?}");
+            }
+        }
+        if preceding_open {
+            assert_eq!(github.requests(), 2, "both option lines are looked up");
+            let output = fixture
+                .command()
+                .env("HABEAS_GITHUB_API_URL", &github.endpoint)
+                .args(["status", "--verbose"])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let details = String::from_utf8(output.stdout).unwrap();
+            assert!(
+                details.contains(
+                    "src/lib.rs:5: {fixme} names example/queue#404, which does not exist"
+                ),
+                "{details}"
+            );
+            assert!(
+                details.contains(
+                    "src/lib.rs:10: fn beta fails: its {fixme} at line 5 names example/queue#404"
+                ),
+                "{details}"
+            );
+        }
+        assert_eq!(server.subjects().len(), 6, "status never assesses records");
+    }
+}
+
+// {test}`requirements.cli.status`
+// {test}`requirements.cli.fixme_issues`
+#[test]
+fn status_reports_an_unnamed_declaration_fixme_and_its_containing_requirement() {
+    for issue in ["example/queue#125", "example/queue#404"] {
+        let server = Server::start(false, None);
+        let github = FakeGithub::start();
+        *github.state.lock().unwrap() = "closed";
+        let fixture = Fixture::new(&server.endpoint, None);
+        let chapter = fixture.project.join("md/requirements.md");
+        let text = fs::read_to_string(&chapter).unwrap().replace(
+            ":::{req} beta\nbeta MUST return two.\n:::",
+            &format!("::::{{req}} beta\nbeta MUST return two.\n:::{{fixme}}\n:github: {issue}\nMissing a boundary test.\n:::\n::::"));
+        let requirement_line = text
+            .lines()
+            .position(|line| line == "::::{req} beta")
+            .unwrap()
+            + 1;
+        let fixme_line = text.lines().position(|line| line == ":::{fixme}").unwrap() + 1;
+        fs::write(chapter, text).unwrap();
+        assert!(fixture.run(&["author", "--all"]).status.success());
+        let output = fixture
+            .command()
+            .env("HABEAS_GITHUB_API_URL", &github.endpoint)
+            .args(["status", "--verbose"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let details = String::from_utf8(output.stdout).unwrap();
+        let state = if issue.ends_with("#125") {
+            "is closed"
+        } else {
+            "does not exist"
+        };
+        assert!(
+            details.contains(&format!(
+                "md/requirements.md:{fixme_line}: {{fixme}} names {issue}, which {state}"
+            )),
+            "{details}"
+        );
+        assert!(details.contains(&format!("md/requirements.md:{requirement_line}: requirement requirements.beta fails: its {{fixme}} at line {fixme_line} names {issue}, which {state}")), "{details}");
+        assert_eq!(github.requests(), 1);
+    }
+}
+
 /// A state root inside the project, directly or through a symlink, is not
 /// used for the GitHub cache: `status` still reads GitHub, uncached, and
 /// `author` refuses the location before writing anything there.
@@ -2958,7 +3342,7 @@ fn github_reads_do_not_cache_in_a_state_root_inside_the_project() {
                 .unwrap()
         };
         let before = github.requests();
-        let status = run(&["status"]);
+        let status = run(&["status", "--verbose"]);
         assert!(
             status.status.success(),
             "{}",
@@ -3119,6 +3503,7 @@ fn mock_server_waits_for_remaining_request_headers() {
     assert_eq!(server.subjects(), ["requirement requirements.alpha"]);
 }
 
+// {test}`requirements.authoring.refresh`
 // {test}`requirements.authoring.batch`
 // {test}`requirements.authoring.submission`
 #[test]
@@ -3167,11 +3552,24 @@ no_match: ['// unrelated']
         "// {test}`requirements.beta`\n#[test]\nfn shared() {}\n",
     )
     .unwrap();
-    let first = fixture.run(&["author", "requirements.beta"]);
+    fs::write(
+        &fixture.config,
+        fixture
+            .config_text
+            .replace("policy = 'once'", "policy = 'confirm'"),
+    )
+    .unwrap();
+    let first = fixture.run(&["author", "requirements.beta", "--policy", "once"]);
     assert!(first.status.success(), "{first:?}");
-    let site = fixture.run(&["author", "sites:requirements.beta"]);
+    let site = fixture.run(&["author", "sites:requirements.beta", "--policy", "once"]);
     assert!(site.status.success(), "{site:?}");
-    let output = fixture.run(&["author", "requirements.alpha", "--force"]);
+    let output = fixture.run(&[
+        "author",
+        "requirements.alpha",
+        "--force",
+        "--policy",
+        "once",
+    ]);
     assert!(output.status.success(), "{output:?}");
     let seen = server.subjects();
     assert_eq!(seen.len(), 6, "{seen:?} {output:?}");
@@ -3216,8 +3614,11 @@ no_match: ['// unrelated']
             .errors
             .is_empty()
     );
+    assert_eq!(fixture.usage().len(), 5);
+    assert!(fixture.usage().iter().all(|run| run["policy"] == "once"));
 }
 
+// {test}`requirements.authoring.refresh`
 // {test}`requirements.authoring.submission`
 #[test]
 // {test}`requirements.authoring.corrections.apply`
@@ -3297,6 +3698,7 @@ fn batch_collects_all_shared_file_findings_before_editing() {
     }
 }
 
+// {test}`requirements.authoring.refresh`
 // {test}`requirements.authoring.reassessment`
 #[test]
 fn a_changed_shared_input_does_not_resume_a_paused_subject() {
@@ -3345,6 +3747,7 @@ fn a_changed_shared_input_does_not_resume_a_paused_subject() {
     }
 }
 
+// {test}`requirements.authoring.refresh`
 // {test}`requirements.authoring.reassessment`
 #[test]
 // {test}`requirements.authoring.assessment_kind.current_criterion`
@@ -3408,4 +3811,228 @@ fn a_named_reference_edit_refreshes_a_definition_and_a_citation_that_read_the_sa
     }
     let report = habeas::validate_repository(&fixture.project).unwrap();
     assert!(report.errors.is_empty(), "{:?}", report.errors);
+}
+
+// {test}`requirements.authoring.refresh`
+// {test}`requirements.authoring.batch`
+#[test]
+fn standalone_category_filters_assess_only_the_selected_union() {
+    for flags in [
+        vec!["--stale"],
+        vec!["--missing"],
+        vec!["--stale", "--missing"],
+        vec!["--all", "--stale"],
+        vec!["--all", "--missing"],
+        vec!["--all", "--stale", "--missing"],
+    ] {
+        let server = Server::start(false, None);
+        let fixture = Fixture::new(&server.endpoint, None);
+        assert!(fixture.run(&["author", "--all"]).status.success());
+        let stale_path = fixture.project.join("evidence/requirements.alpha.json");
+        let stale_before = fs::read_to_string(&stale_path).unwrap();
+        let source = fixture.project.join("src/lib.rs");
+        fs::write(
+            &source,
+            fs::read_to_string(&source)
+                .unwrap()
+                .replace("-> u8 { 1 }", "-> u8 { 1_u8 }"),
+        )
+        .unwrap();
+        let missing_path = fixture.project.join("evidence/requirements.beta.json");
+        fs::remove_file(&missing_path).unwrap();
+        let false_path = fixture.project.join("evidence/requirements.gamma.json");
+        let record = fixture.evidence("requirements.gamma");
+        let failed = json!({
+            "requirement": record["requirement"],
+            "determination": false,
+            "rationale": "The criterion is not satisfied.",
+            "references": record["references"],
+            "inputs": record["inputs"],
+        })
+        .to_string();
+        fs::write(&false_path, &failed).unwrap();
+        let orphan = fixture
+            .project
+            .join("evidence/citations/removed.rs/fn[gone].json");
+        fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+        fs::write(&orphan, "orphaned review").unwrap();
+        let orphan_site = fixture
+            .project
+            .join("evidence/sites/requirements.gone/removed.rs/fn[gone].json");
+        fs::create_dir_all(orphan_site.parent().unwrap()).unwrap();
+        fs::write(&orphan_site, "orphaned site review").unwrap();
+        let structural_before = server.requests.0.lock().unwrap().structural_requests.len();
+        let mut args = vec!["author"];
+        args.extend_from_slice(&flags);
+        let output = fixture.run(&args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("4 skipped as current"),
+            "{output:?}"
+        );
+        let subjects = server.subjects();
+        let mut selected = subjects[6..].to_vec();
+        selected.sort();
+        let mut expected = vec![];
+
+        if flags.contains(&"--missing") {
+            expected.push("requirement requirements.beta");
+        }
+        assert_eq!(selected, expected, "{args:?}");
+        // An implementation edit now reassesses only the structural criterion.
+        assert_eq!(
+            server.requests.0.lock().unwrap().structural_requests.len() - structural_before,
+            usize::from(flags.contains(&"--stale")) + usize::from(flags.contains(&"--missing")),
+            "{args:?}"
+        );
+        assert_eq!(fs::read_to_string(false_path).unwrap(), failed);
+        if !flags.contains(&"--stale") {
+            assert_eq!(fs::read_to_string(stale_path).unwrap(), stale_before);
+        }
+        assert_eq!(missing_path.exists(), flags.contains(&"--missing"));
+        assert_eq!(fs::read_to_string(orphan).unwrap(), "orphaned review");
+        assert_eq!(
+            fs::read_to_string(orphan_site).unwrap(),
+            "orphaned site review"
+        );
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("Deleted orphaned review"));
+    }
+}
+
+// {test}`requirements.authoring.refresh`
+// {test}`requirements.references.citation_review`
+// {test}`requirements.references.site_review`
+// {test}`requirements.cli.status`
+#[test]
+fn category_filters_select_missing_and_stale_citation_and_site_reviews() {
+    let citation = (
+        "citations:src/lib.rs#fn[helper]",
+        "evidence/citations/src/lib.rs/fn[helper].json",
+    );
+    let site = (
+        "sites:requirements.spread/src/lib.rs#fn[alpha]",
+        "evidence/sites/requirements.spread/src/lib.rs/fn[alpha].json",
+    );
+    for (missing, stale) in [(citation, site), (site, citation)] {
+        let server = Server::start(false, None);
+        let fixture = Fixture::new(&server.endpoint, None);
+        let chapter = fixture.project.join("md/requirements.md");
+        fs::write(&chapter, format!("{}\n:::::{{req}} spread\nEach public function MUST return a constant.\n\n::::{{sites}} public\n```yaml\nlanguage: rust\nrule: {{ kind: function_item, regex: \"^pub fn alpha\" }}\nmatch: [\"pub fn alpha() {{}}\"]\nno_match: [\"fn alpha() {{}}\"]\n```\n::::\n:::::\n", fs::read_to_string(&chapter).unwrap())).unwrap();
+        let source = fixture.project.join("src/lib.rs");
+        fs::write(
+            &source,
+            format!(
+                "{}\n// {{cite}}`requirements.alpha`\nfn helper() {{}}\n",
+                fs::read_to_string(&source).unwrap()
+            ),
+        )
+        .unwrap();
+        let output = fixture.run(&["author", "--all"]);
+        assert!(output.status.success(), "{output:?}");
+        let count = server.subjects().len();
+        let missing_path = fixture.project.join(missing.1);
+        let stale_path = fixture.project.join(stale.1);
+        let status = |flags: &[&str]| {
+            let mut args = vec!["status"];
+            args.extend_from_slice(flags);
+            let output = fixture.run(&args);
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        assert_eq!(status(&["--false", "--stale", "--missing"]), "");
+        let current = status(&[]);
+        for category in ["false", "stale", "missing"] {
+            assert!(
+                current.contains(&format!("* 0 evidence files are {category}")),
+                "{current}"
+            );
+        }
+        let originals = [
+            fs::read(&missing_path).unwrap(),
+            fs::read(&stale_path).unwrap(),
+        ];
+        for (path, original) in [(&missing_path, &originals[0]), (&stale_path, &originals[1])] {
+            let mut record: Value = serde_json::from_slice(original).unwrap();
+            record["determination"] = json!(false);
+            fs::write(path, record.to_string()).unwrap();
+        }
+        // With no selection, both false review paths must appear in sorted order.
+        let mut false_lines = [
+            format!("* `{}`: false", missing.1),
+            format!("* `{}`: false", stale.1),
+        ];
+        false_lines.sort();
+        assert_eq!(
+            status(&["--false"]),
+            format!("{}\n", false_lines.join("\n"))
+        );
+        assert_eq!(
+            status(&["--false", "--stale", "--missing"]),
+            format!("{}\n", false_lines.join("\n"))
+        );
+        assert!(status(&[]).contains("* 2 evidence files are false"));
+        assert_eq!(status(&["--stale", "--missing"]), "");
+        for (path, original) in [(&missing_path, &originals[0]), (&stale_path, &originals[1])] {
+            fs::write(path, original).unwrap();
+        }
+        fs::remove_file(&missing_path).unwrap();
+        fs::write(&stale_path, "{invalid").unwrap();
+        let missing_line = format!("* `{}`: missing\n", missing.1);
+        let stale_line = format!("* `{}`: stale: other\n", stale.1);
+        assert_eq!(status(&["--missing"]), missing_line);
+        assert_eq!(status(&["--stale"]), stale_line);
+        assert_eq!(status(&["--false"]), "");
+        let mut union = [missing_line.trim_end(), stale_line.trim_end()];
+        union.sort();
+        assert_eq!(
+            status(&["--false", "--stale", "--missing"]),
+            format!("{}\n", union.join("\n"))
+        );
+        let summary = status(&[]);
+        for category in ["stale", "missing"] {
+            assert!(
+                summary.contains(&format!("* 1 evidence files are {category}")),
+                "{summary}"
+            );
+        }
+        for (selection, path) in [
+            ("requirements.alpha", citation.1),
+            ("requirements.spread", site.1),
+        ] {
+            let expected = if path == missing.1 {
+                &missing_line
+            } else {
+                &stale_line
+            };
+            assert_eq!(
+                &status(&[selection, "--false", "--stale", "--missing"]),
+                expected
+            );
+        }
+        for args in [
+            ["author", stale.0, "--missing"],
+            ["author", missing.0, "--stale"],
+        ] {
+            let output = fixture.run(&args);
+            assert!(output.status.success(), "{args:?}: {output:?}");
+        }
+        assert_eq!(server.subjects().len(), count);
+        let output = fixture.run(&["author", "--missing"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(server.subjects().len(), count + 1);
+        assert!(missing_path.exists());
+        assert_eq!(fs::read_to_string(&stale_path).unwrap(), "{invalid");
+        let output = fixture.run(&["author", stale.0, "--stale"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(server.subjects().len(), count + 2);
+        fs::remove_file(&missing_path).unwrap();
+        fs::write(&stale_path, "{invalid").unwrap();
+        let output = fixture.run(&["author", "--stale", "--missing"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(server.subjects().len(), count + 4);
+        for path in [&missing_path, &stale_path] {
+            let record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert_eq!(record["determination"], true);
+        }
+    }
 }

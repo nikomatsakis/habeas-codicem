@@ -55,6 +55,7 @@ fn unknown_command_fails_with_usage() {
 }
 
 // {test}`requirements.cli.clap`
+// {test}`requirements.authoring.invocation`
 #[test]
 fn clap_defines_commands_options_and_usage_errors() {
     let binary = env!("CARGO_BIN_EXE_habeas");

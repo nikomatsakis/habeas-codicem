@@ -18,7 +18,7 @@ unrelated edit to the same test leaves that reasoning intact. A challenge to
 the original judgment on its original facts belongs in a separate audit.
 
 :::{req} invocation
-`habeas author <full-name> [--config <name>] [--missing | --force] [--stdout] [-v|--verbose]`
+`habeas author <full-name> [--config <name>] [--stale] [--missing] [--force] [--stdout] [-v|--verbose]`
 MUST initially select one existing requirement or named example in the current
 project under {cite}`requirements.authoring.refresh`. Subsequent assessments
 follow {cite}`requirements.authoring.reassessment`. It MUST report the
@@ -34,13 +34,13 @@ for the single-subject command.
 :impl: assets/skills/habeas-requirements/SKILL.md
 :impl: assets/skills/habeas-evidence/SKILL.md
 :impl: assets/skills/habeas-bootstrap-requirements/SKILL.md
-`habeas author --all [--config <name>] [--missing | --force] [-v|--verbose]` MUST author
+`habeas author --all [--config <name>] [--stale] [--missing] [--force] [-v|--verbose]` MUST author
 the evidence of every current requirement and named example, together with the
 reviews {cite}`requirements.references.citation_review` and
 {cite}`requirements.references.site_review` include, under
 {cite}`requirements.authoring.refresh`.
 `--all` MUST be mutually exclusive with a subject name and `--stdout`. It MUST
-also delete each orphaned citation review under
+also, when no category filter is supplied, delete each orphaned citation review under
 {cite}`requirements.references.citation_review` and each orphaned site review
 under {cite}`requirements.references.site_review`, and report each deletion; the
 deletion MUST NOT require model configuration or credentials.
@@ -73,20 +73,23 @@ changing requirements, source citations, implementation, or tests.
 :::
 
 :::{req} refresh
-Every `habeas author` form MUST accept `--missing` and `--force`, which are
-mutually exclusive; `--missing` MUST be the default. Under `--missing`, the
-command MUST initially assess only the selected subjects whose evidence is missing, stale,
-or invalid, and MUST preserve every current record without invoking a model,
-including accepted FIXME judgments and current false judgments; a current false
-judgment is reassessed only when its subject or inputs change or `--force` is
-given. Under `--force`, the command MUST assess every selected subject. `--stdout`
-MUST imply `--force`, because it writes no evidence. The command MUST report the
-number of selected subjects it skipped as current on initial selection.
+Every `habeas author` form MUST accept `--stale`, `--missing`, and `--force`.
+`--stale` and `--missing` MAY be combined and MUST select the union: existing
+records needing reassessment, and absent records, respectively. Either filter
+without a subject MUST select across the repository. Both filters MUST conflict
+with `--force` and `--stdout`. With neither filter, the default MUST assess missing,
+stale, or invalid evidence. Current records, including accepted FIXME and current
+false judgments, MUST be preserved without invoking a model. A current false judgment
+is reassessed only when its subject or inputs change or `--force` is given.
 For the initial selection, `--force` MUST request a fresh assessment of every
-required criterion. Under `--missing`, Habeas MUST select the assessment kind
-under {cite}`requirements.authoring.assessment_kind`. After source corrections,
-{cite}`requirements.authoring.reassessment` governs selection for the next round. When no assessment is needed,
-the command MUST succeed without resolving model configuration or credentials.
+required criterion. Otherwise, Habeas MUST select the assessment kind under
+{cite}`requirements.authoring.assessment_kind`. `--stdout` MUST imply
+`--force`. The command MUST report the number skipped as current on initial selection.
+Filtered authoring MUST NOT delete orphaned reviews or convert unselected records.
+After initial selection, {cite}`requirements.authoring.reassessment` governs each round.
+When no assessment is needed, the command MUST succeed without resolving model
+configuration or credentials.
+
 :::
 
 ## Choosing an assessment
@@ -129,7 +132,7 @@ Malformed or unreadable evidence MUST be reported as such under
 :::
 
 :::{req} assessment_kind.current_criterion
-During a refresh under `--missing` or after a correction, a current sibling
+During a refresh without `--force` or after a correction, a current sibling
 criterion MUST keep its result and dependencies when the harness can establish
 that the change does not affect it.
 :::

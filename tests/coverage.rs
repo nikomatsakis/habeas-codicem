@@ -49,7 +49,7 @@ fn ordinary_functions_types_and_test_helpers_require_no_book_connection() {
         "{errors:?}"
     );
     for all in [false, true] {
-        let status = habeas::status_markdown(temp.path(), all).unwrap();
+        let status = habeas::status_markdown_with_options(temp.path(), all, None, true).unwrap();
         assert!(!status.contains("Coverage warnings"), "{status}");
         assert!(!status.contains("has no recent coverage"), "{status}");
         assert!(!status.contains("nodes have coverage warnings"), "{status}");
@@ -145,6 +145,7 @@ fn test_annotations_follow_the_attribute_path_and_the_comment_owner() {
     );
 }
 
+// {test}`requirements.cli.status`
 // {test}`requirements.cli.status.test_annotations`
 #[test]
 fn status_reports_each_unmarked_test_and_exits_successfully() {
@@ -154,7 +155,7 @@ fn status_reports_each_unmarked_test_and_exits_successfully() {
     let status = || {
         Command::new(env!("CARGO_BIN_EXE_habeas"))
             .current_dir(project.path())
-            .arg("status")
+            .args(["status", "--verbose"])
             .output()
             .unwrap()
     };

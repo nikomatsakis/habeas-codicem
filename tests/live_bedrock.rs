@@ -194,6 +194,7 @@ fn evidence_snapshot(root: &Path) -> std::collections::BTreeMap<std::path::PathB
 // {test}`requirements.authoring.submission`
 // {test}`requirements.authoring.persistence`
 // {test}`requirements.authoring.usage_storage`
+// {test}`requirements.authoring.invocation`
 #[test]
 fn live_bedrock_authoring() {
     if std::env::var_os("CI").is_some() {

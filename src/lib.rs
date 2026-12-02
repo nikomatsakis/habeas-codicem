@@ -2976,6 +2976,6 @@ mod tests {
 mod commands;
 mod markdown;
 pub use commands::{
-    info_markdown, status_markdown, status_markdown_filtered, status_markdown_with_github,
-    status_markdown_with_options,
+    EvidenceFilter, info_markdown, status_markdown, status_markdown_filtered,
+    status_markdown_with_filter, status_markdown_with_github, status_markdown_with_options,
 };

@@ -232,8 +232,16 @@ pub(crate) fn discover(
             continue;
         }
         let (queries, problems) = crate::structural::parse_queries(declaration);
+        incomplete.extend(problems.iter().cloned());
         errors.extend(problems);
-        let runnable = validate_queries(&outlines.validation, name, declaration, &queries, errors);
+        let runnable = validate_queries(
+            &outlines.validation,
+            name,
+            declaration,
+            &queries,
+            errors,
+            incomplete,
+        );
         // Evaluate dependencies first, even when a violation is declared
         // before its site query. Report results in declaration order below.
         let mut site_results = BTreeMap::new();
@@ -301,6 +309,7 @@ fn validate_queries<'a>(
     declaration: &Declaration,
     queries: &'a [DeclaredQuery],
     errors: &mut Vec<String>,
+    incomplete: &mut Vec<String>,
 ) -> Vec<&'a DeclaredQuery> {
     let mut valid = BTreeSet::new();
     let mut seen = BTreeSet::new();
@@ -366,10 +375,9 @@ fn validate_queries<'a>(
             }
         }
         for problem in &problems {
-            errors.push(format!(
-                "{location}: query {} of {name}: {problem}",
-                query.name
-            ));
+            let diagnostic = format!("{location}: query {} of {name}: {problem}", query.name);
+            incomplete.push(diagnostic.clone());
+            errors.push(diagnostic);
         }
         if problems.is_empty() {
             valid.insert(query.name.clone());
@@ -1820,7 +1828,7 @@ no_match: ["struct S;"]
             "mod[inner]/fn[check_three]",
             json!({"queries": ["checkers", "panics"], "determination": false, "rationale": "It panics."}),
         );
-        let status = crate::status_markdown(root, false).unwrap();
+        let status = crate::status_markdown_with_options(root, false, None, true).unwrap();
         for row in [
             "| `requirements.rule` | `src/lib.rs` | `fn[check_one]` | Missing |",
             "| `requirements.rule` | `src/lib.rs` | `mod[inner]/fn[check_three]` | Determination false |",
@@ -1852,7 +1860,7 @@ no_match: ["struct S;"]
             assert!(info.contains(text), "{text}\n{info}");
         }
         write_review(root, "fn[check_two]", json!({"applies":"yes"}));
-        let invalid = crate::status_markdown(root, false).unwrap();
+        let invalid = crate::status_markdown_with_options(root, false, None, true).unwrap();
         assert!(
             invalid.contains("| `requirements.rule` | `src/lib.rs` | `fn[check_two]` | Invalid |"),
             "{invalid}"
@@ -1864,7 +1872,7 @@ no_match: ["struct S;"]
             SOURCE.replace("fn check_two() {}", "fn check_two() { let changed = 1; }"),
         )
         .unwrap();
-        let stale = crate::status_markdown(root, false).unwrap();
+        let stale = crate::status_markdown_with_options(root, false, None, true).unwrap();
         assert!(
             stale.contains("| `requirements.rule` | `src/lib.rs` | `fn[check_two]` | Invalid |"),
             "{stale}"

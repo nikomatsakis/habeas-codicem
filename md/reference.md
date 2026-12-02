@@ -127,13 +127,15 @@ Habeas checks that every requirement and example has evidence, that every eviden
 `habeas author --all` fills in missing, stale, or invalid evidence for
 requirements and named examples, their citation reviews, and site reviews, and
 deletes orphaned citation and site reviews. Every `habeas author` form works this
-way by default (`--missing`): it preserves current records without contacting a
+way by default: it preserves current records without contacting a
 model, including FIXME judgments and current false judgments, and reports how
 many selected subjects it skipped as current. When nothing needs assessment, it
 succeeds without reading model configuration or credentials. A false judgment is
 reassessed when its subject or inputs change. Add `--force` to reassess every
 selected subject, current or not; `--stdout` implies `--force`, and
-`--missing` and `--force` cannot be combined.
+`--stale` selects existing records needing reassessment and `--missing` selects
+absent records. These two filters can be combined and work without a subject
+or `--all`. Neither can be combined with `--force` or `--stdout`.
 {cite}`requirements.authoring.refresh`
 
 ```sh
@@ -506,7 +508,7 @@ FIXME gets an independent second assessment. Habeas records `false` over FIXME
 and FIXME over `true`, together with the selected assessment's explanation.
 A tie selects the first assessment, except that a site review selects `applies`
 true when applicability differs. When the judgments or site applicability differ,
-the recorded rationale explains the disagreement and `habeas status` lists it
+the recorded rationale explains the disagreement and `habeas status --verbose` lists it
 under “Disagreements”. Each assessment has its own usage record.
 
 Under `once`, each subject gets a single assessment per round, which uses fewer tokens and
@@ -858,9 +860,15 @@ in one step leaves its evidence stale, so commit the move first.
 
 The test created by `habeas setup` calls `habeas::validate()`. Run `habeas coverage` to find missing evidence, false determinations, changed lines, changed reference sets, uncovered `{test}` references, misplaced or malformed `{fixme}` references, and missing or stale citation reviews. Validation accepts true and FIXME judgments when all other evidence checks pass. FIXME remains visible in status and the book with its recorded references and rationale. These checks are deterministic: they verify the saved evidence without inference or reassessing the reviewer's judgment about documented gaps. The check reports all the errors it finds, with diffs for changed text. Run `mdbook build` to render the book. {cite}`requirements.ci.determination`
 
-Run `habeas status [<selection>]` from within the project to list requirements and named
-examples needing attention and their validation findings. FIXME judgments are
-summarized by issue, for example:
+Run `habeas status [<selection>]` from within the project for counts of false,
+stale, and missing evidence files, plus commands for inspecting or reassessing
+them. Combine `--false`, `--stale`, and `--missing` to list only those categories,
+with one brief line per file. Stale lines name changed requirements, primary
+implementation/test inputs, secondary assessment inputs, or other causes.
+
+Without category filters, `--verbose` and `--all` show the detailed report.
+That report includes validation findings and summarizes FIXME judgments by issue,
+for example:
 
 ```text
 - rust-lang/rust#123 — affects 22 judgments
@@ -876,7 +884,7 @@ issue, compared exactly; any other string, such as a gap description, a bare
 affected judgments come first.
 {cite}`requirements.cli.fixme_summary`
 
-Every form also lists, in a "Disagreements" section, each selected
+The detailed report also lists, in a "Disagreements" section, each selected
 definition, citation review, and site review whose recorded rationale states
 that its assessments disagreed under the `confirm` policy. The section includes both failed and accepted judgments. With a
 selection, a citation review is listed when one of its citations names a

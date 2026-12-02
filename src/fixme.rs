@@ -283,6 +283,29 @@ mod tests {
             output.contains("- 2 judgments are marked FIXME without an issue\n"),
             "{output}"
         );
+        for (heading, expected) in [
+            (
+                "`o/r#1`",
+                "- `rules.both` (requirement)\n\n<pre><code>o/r#1\no/r#2\no/r#1</code></pre>\n\n- `rules.one` (example)\n\n<pre><code>o/r#1</code></pre>",
+            ),
+            (
+                "`o/r#2`",
+                "- `rules.both` (requirement)\n\n<pre><code>o/r#1\no/r#2\no/r#1</code></pre>",
+            ),
+            (
+                "FIXME without an issue",
+                "- `rules.none` (requirement)\n\n<pre><code>no issue yet</code></pre>\n\n- `rules.also_none` (example)\n\n<pre><code>o/r#0 is not one</code></pre>",
+            ),
+        ] {
+            let section = output
+                .split_once(&format!("### {heading}\n\n"))
+                .unwrap()
+                .1
+                .split("\n### ")
+                .next()
+                .unwrap();
+            assert_eq!(section.trim(), expected, "{heading}");
+        }
         // Without --verbose, only the counts appear.
         assert!(!summary.render(false).contains("rules.both"));
     }

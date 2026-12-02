@@ -978,6 +978,7 @@ pub(crate) mod tests {
         assert_eq!(other.count(), 1);
     }
 
+    // {test}`requirements.cli.fixme_issues`
     // {test}`requirements.authoring.github_reads`
     // {test}`requirements.references.site_review`
     #[test]
@@ -1112,6 +1113,13 @@ pub(crate) mod tests {
         text.push_str(
             "\n::::{example} unfinished\nGiven ready, it succeeds. {cite}`rules.ready`\n\n:::{fixme}\n:github: o/r#3\nThe example is untested.\n:::\n::::\n",
         );
+        let example_fixme_line = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| *line == ":::{fixme}")
+            .map(|(index, _)| index + 1)
+            .last()
+            .unwrap();
         fs::write(&chapter, text).unwrap();
         let mut inspection = crate::evidence::inspect_repository(temp.path()).unwrap();
         let before = inspection.report.errors.clone();
@@ -1138,8 +1146,23 @@ pub(crate) mod tests {
             ),
             "{added:#?}"
         );
+        assert!(
+            added.contains(&format!(
+                "md/rules.md:{example_fixme_line}: {{fixme}} names o/r#3, which does not exist"
+            )),
+            "{added:#?}"
+        );
         assert_eq!(added.len(), 7, "{added:#?}");
         assert!(!added.iter().any(|error| error.contains("o/r#2")));
+
+        let requests = github.requests.lock().unwrap().clone();
+        for issue in [1, 2, 3] {
+            let request = format!("GET /repos/o/r/issues/{issue} ");
+            assert!(
+                requests.iter().any(|head| head.starts_with(&request)),
+                "{requests:?}"
+            );
+        }
 
         let missing = FakeGithub::start(&[]);
         let mut missing_inspection = crate::evidence::inspect_repository(temp.path()).unwrap();

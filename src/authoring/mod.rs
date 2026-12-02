@@ -51,9 +51,10 @@ pub struct AuthoringOptions {
     /// `--policy <name>`, overriding the configuration's `policy`.
     pub policy: Option<AssessmentPolicy>,
     /// `--force`: assess every selected subject, including current ones.
-    /// Otherwise (`--missing`), only subjects whose evidence is missing,
-    /// stale, or invalid are assessed.
+    /// Otherwise, only subjects whose evidence is missing, stale, or invalid are assessed.
     pub force: bool,
+    /// Restrict initial selection to explicit evidence categories.
+    pub filter: crate::EvidenceFilter,
 }
 
 // The `Definition` variant is the one requirement or named example given on the
@@ -229,7 +230,7 @@ pub enum EvidenceOutput {
     Stdout,
 }
 
-/// Authors one subject's evidence file under `--missing`, returning `None`
+/// Authors one subject's evidence file when missing or stale, returning `None`
 /// when its evidence is current.
 pub async fn author_evidence(
     root: &Path,
@@ -256,8 +257,8 @@ pub async fn author_evidence_with_output(
 }
 
 /// Assesses one subject under its assessment policy, returning `None`
-/// without resolving configuration or invoking a model when, under
-/// `--missing`, its evidence is current. `--stdout` implies `--force`.
+/// without resolving configuration or invoking a model when its evidence is
+/// current or excluded by category filters. `--stdout` implies `--force`.
 pub async fn author_evidence_with_options(
     root: &Path,
     subject: &str,
@@ -267,6 +268,11 @@ pub async fn author_evidence_with_options(
 ) -> io::Result<Option<AuthoringOutcome>> {
     let root = fs::canonicalize(root)?;
     let force = options.force || matches!(output, EvidenceOutput::Stdout);
+    if options.filter.active()
+        && !batch::subject_matches_filter(&root, &AuthoringSubject::parse(subject), options.filter)?
+    {
+        return Ok(None);
+    }
     if !force && batch::subject_is_current(&root, &AuthoringSubject::parse(subject))? {
         let subject = AuthoringSubject::parse(subject);
         crate::evidence_format::convert_file(

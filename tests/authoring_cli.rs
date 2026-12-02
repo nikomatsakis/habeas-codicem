@@ -977,6 +977,12 @@ fn an_explicit_configuration_selects_the_nondefault_workspace_profile() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        report.contains(&format!("{SUBJECT}: ollama / alternate-model;")),
+        "{report}"
+    );
+    assert!(!report.contains("WRONG_DEFAULT_MODEL"), "{report}");
     let requests = server.finish();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].body["model"], "alternate-model");
@@ -1317,6 +1323,7 @@ fn source_tool_results_use_selectors_and_keep_locations_inside_quoted_code() {
     }
 }
 
+// {test}`requirements.authoring.invocation`
 // {test}`requirements.authoring.persistence.destination`
 // {test}`requirements.authoring.negative_assessment`
 // {test}`requirements.sdk.habeas.assessment_policy`
@@ -1601,7 +1608,8 @@ fn initial_prompt_substitutes_subject_and_mandatory_inputs_into_the_template() {
             .lines()
             .find_map(|line| line.strip_prefix("Usage: "))
             .unwrap();
-        assert!(std::path::Path::new(usage_path).is_file(), "{stdout}");
+        let reported_usage: Value = serde_json::from_slice(&fs::read(usage_path).unwrap()).unwrap();
+        assert_eq!(reported_usage, fixture.usage());
         let requests = server.finish();
         let (system, prompt) = opening(&requests[0].body);
 
@@ -2042,8 +2050,9 @@ fn stdout_emits_only_evidence_json_without_changing_project_files() {
             .lines()
             .find_map(|line| line.strip_prefix("Usage: "))
             .expect("stderr reports usage location");
-        assert!(std::path::Path::new(usage_path).is_file());
+        let reported_usage: Value = serde_json::from_slice(&fs::read(usage_path).unwrap()).unwrap();
         let usage = fixture.usage();
+        assert_eq!(reported_usage, usage);
         assert_eq!(usage["outcome"], "completed");
         assert_eq!(usage["determination"], kind);
         assert_eq!(usage["evidence_output"], "stdout");
@@ -4751,6 +4760,7 @@ fn bootstrap_checks_and_repairs_coverage_setup_and_preserves_conflicts() {
     }
 }
 
+// {test}`requirements.authoring.batch`
 // {test}`requirements.cli.skill_structure.refer`
 #[test]
 // {test}`requirements.cli.distributed_guidance.bootstrap`
@@ -4904,6 +4914,7 @@ fn the_requirements_skill_is_home_of_drafting_review_references_and_criteria() {
     assert_home("habeas-requirements");
 }
 
+// {test}`requirements.authoring.batch`
 // {test}`requirements.cli.skill_structure.evidence`
 #[test]
 fn the_evidence_skill_is_home_of_authoring_findings_and_assessment_outcomes() {
@@ -5128,6 +5139,7 @@ fn bundled_skills_open_with_their_workflow_as_ordered_steps() {
     }
 }
 
+// {test}`requirements.authoring.batch`
 // {test}`requirements.cli.skill_conventions.next`
 #[test]
 fn bundled_skill_workflows_end_by_naming_the_skill_for_the_next_task() {
@@ -5342,6 +5354,7 @@ fn the_habeas_skill_is_used_at_the_start_of_any_work_in_a_habeas_project() {
     }
 }
 
+// {test}`requirements.authoring.batch`
 // {test}`requirements.cli.overview_skill.routing`
 #[test]
 fn the_habeas_skill_routes_each_task_to_the_skill_that_covers_it() {
@@ -6753,6 +6766,7 @@ fn the_refactor_skill_is_used_for_moves_and_requirement_renames() {
     }
 }
 
+// {test}`requirements.authoring.batch`
 // {test}`requirements.cli.refactor_skill.workflow`
 #[test]
 fn the_refactor_skill_moves_first_then_updates_evidence_with_habeas_refactor() {
@@ -7502,6 +7516,8 @@ fn adaptive_unsubmitted_conversation_escalates_with_the_same_precedent() {
     assert!(!requests[2].body.to_string().contains("Reminder:"));
 }
 
+// {test}`requirements.authoring.refresh`
+// {test}`requirements.authoring.invocation`
 // {test}`requirements.authoring.reporting`
 // {test}`requirements.authoring.successive_references`
 // {test}`requirements.authoring.corrections`
@@ -7809,6 +7825,7 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
     }
 }
 
+// {test}`requirements.authoring.refresh`
 // {test}`requirements.authoring.reassessment`
 // {test}`requirements.authoring.corrections.apply`
 // {test}`requirements.authoring.submission`
@@ -8239,6 +8256,7 @@ fn applying_a_reference_preserves_intervening_edits_to_other_items_in_the_file()
     assert_eq!(fs::read_to_string(path).unwrap(), expected);
 }
 
+// {test}`requirements.authoring.refresh`
 // {test}`requirements.authoring.persistence.fingerprints`
 #[test]
 fn an_applied_reference_keeps_the_original_read_and_reassessment_records_the_edit() {

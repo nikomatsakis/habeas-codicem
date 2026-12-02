@@ -10,6 +10,29 @@ use crate::github::GithubIssues;
 use crate::index::{EvidenceState, LoadedDetailEvidence, RenderSources, render_cli_detail_page};
 use crate::markdown::render_evidence_table;
 
+/// Select evidence categories; no flags selects the default summary/work set.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EvidenceFilter {
+    pub stale: bool,
+    pub missing: bool,
+    pub failed: bool,
+}
+
+impl EvidenceFilter {
+    pub(crate) fn active(self) -> bool {
+        self.stale || self.missing || self.failed
+    }
+
+    pub(crate) fn matches(self, state: EvidenceState) -> bool {
+        match state {
+            EvidenceState::Missing => self.missing,
+            EvidenceState::Invalid => self.stale,
+            EvidenceState::DeterminationFalse => self.failed,
+            _ => false,
+        }
+    }
+}
+
 pub fn status_markdown(root: &Path, all: bool) -> io::Result<String> {
     status_markdown_filtered(root, all, None)
 }
@@ -38,6 +61,18 @@ pub fn status_markdown_with_github(
     verbose: bool,
     github: &GithubIssues,
 ) -> io::Result<String> {
+    status_markdown_with_filter(root, all, glob, verbose, github, EvidenceFilter::default())
+}
+
+// {impl}`requirements.cli.shared_status_rendering`
+pub fn status_markdown_with_filter(
+    root: &Path,
+    all: bool,
+    glob: Option<&str>,
+    verbose: bool,
+    github: &GithubIssues,
+    filter: EvidenceFilter,
+) -> io::Result<String> {
     let mut inspection = inspect_repository(root)?;
     crate::github::add_issue_findings(&mut inspection, github);
     if let Some(glob) = glob {
@@ -51,6 +86,9 @@ pub fn status_markdown_with_github(
                 format!("no definitions match {glob:?}"),
             ));
         }
+    }
+    if filter.active() || (!all && !verbose) {
+        return compact_status(root, &inspection, glob, filter);
     }
     let mut output = String::from("# Definitions status\n\n");
     let mut rows = Vec::new();
@@ -161,6 +199,103 @@ pub fn status_markdown_with_github(
                 .join("\n\n"),
         ));
         output.push_str("</code></pre>\n");
+    }
+    Ok(output)
+}
+
+fn compact_status(
+    root: &Path,
+    inspection: &crate::evidence::RepositoryInspection,
+    glob: Option<&str>,
+    filter: EvidenceFilter,
+) -> io::Result<String> {
+    use crate::inputs::InputSelector;
+    let selected = |name: &str| glob.is_none_or(|glob| definition_glob::matches(glob, name));
+    let mut records = std::collections::BTreeMap::new();
+    for (name, definition) in &inspection.definitions {
+        if definition.kind == crate::DefinitionKind::Term || !selected(name) {
+            continue;
+        }
+        let mut primary = definition
+            .anchors
+            .iter()
+            .map(|a| a.selector())
+            .collect::<Vec<_>>();
+        for reference in inspection.references.iter().filter(|r| {
+            r.name == *name
+                && matches!(
+                    r.kind,
+                    crate::ReferenceKind::Impl | crate::ReferenceKind::Test
+                )
+        }) {
+            if let Ok(selector) = crate::authoring::inputs::reference_selector(
+                root,
+                &inspection.definitions,
+                &inspection.outlines,
+                reference,
+            ) {
+                primary.push(selector);
+            }
+        }
+        records.insert(format!("evidence/{name}.json"), primary);
+    }
+    for item in crate::citations::citation_items(
+        root,
+        &inspection.definitions,
+        &inspection.references,
+        &inspection.outlines,
+    )
+    .values()
+    {
+        if glob.is_none() || item.citations.iter().any(|c| selected(&c.name)) {
+            records.insert(
+                item.review_path(),
+                vec![InputSelector::Outline {
+                    file: item.file.clone(),
+                    item: item.item.clone(),
+                }],
+            );
+        }
+    }
+    for site in inspection
+        .sites
+        .iter()
+        .filter(|(name, _)| selected(name))
+        .flat_map(|(_, sites)| sites)
+    {
+        records.insert(
+            site.review_path(),
+            vec![InputSelector::Outline {
+                file: site.file.clone(),
+                item: site.item.clone(),
+            }],
+        );
+    }
+    let mut counts = [0usize; 3];
+    let mut output = String::new();
+    for (path, primary) in records {
+        let evidence = LoadedDetailEvidence::load_path(root, &path, &inspection.report);
+        let (category, reason) = match evidence.state() {
+            EvidenceState::DeterminationFalse => (0, "false".to_owned()),
+            EvidenceState::Invalid => (1, format!("stale: {}", evidence.stale_summary(&primary))),
+            EvidenceState::Missing => (2, "missing".to_owned()),
+            _ => continue,
+        };
+        counts[category] += 1;
+        if filter.matches(evidence.state()) {
+            output.push_str(&format!("* `{path}`: {reason}\n"));
+        }
+    }
+    if !filter.active() {
+        output = format!(
+            "* {} evidence files are false (run `habeas status --false` to learn more)\n* {} evidence files are stale (run `habeas author --stale` to reassess or `habeas status --stale` to learn more)\n* {} evidence files are missing (run `habeas author --missing` to assess or `habeas status --missing` to learn more)\n",
+            counts[0], counts[1], counts[2]
+        );
+        if !inspection.discovery_errors.is_empty() {
+            output.push_str(
+                "\nRepository inspection incomplete; run `habeas status --verbose` for details.\n",
+            );
+        }
     }
     Ok(output)
 }
@@ -394,11 +529,11 @@ mod tests {
         let site = "- `sites:requirements.rule/src/lib.rs#fn[check_two]`: `true`\n";
         let citation = "- `citations:src/lib.rs#fn[cited]`: `FIXME`\n";
         for (all, glob, verbose, expected) in [
-            (false, None, false, &[definition, citation, site][..]),
+            (false, None, true, &[definition, citation, site][..]),
             (true, None, false, &[definition, citation, site]),
             (false, None, true, &[definition, citation, site]),
-            (false, Some("requirements.rule"), false, &[definition, site]),
-            (false, Some("requirements.other"), false, &[citation]),
+            (false, Some("requirements.rule"), true, &[definition, site]),
+            (false, Some("requirements.other"), true, &[citation]),
         ] {
             let status = status_markdown_with_options(root, all, glob, verbose).unwrap();
             if glob != Some("requirements.other") {
@@ -429,7 +564,7 @@ mod tests {
             false,
         );
         let status =
-            status_markdown_with_options(root, false, Some("requirements.rule"), false).unwrap();
+            status_markdown_with_options(root, false, Some("requirements.rule"), true).unwrap();
         assert!(status.contains("## Disagreements"), "{status}");
         write_record(
             root,
@@ -438,7 +573,7 @@ mod tests {
             false,
         );
         let status =
-            status_markdown_with_options(root, false, Some("requirements.rule"), false).unwrap();
+            status_markdown_with_options(root, false, Some("requirements.rule"), true).unwrap();
         assert!(!status.contains("## Disagreements"), "{status}");
     }
 }

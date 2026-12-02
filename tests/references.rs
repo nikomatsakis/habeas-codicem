@@ -746,7 +746,7 @@ fn working_directory_references_count_immediately_and_follow_nested_ignore_rules
         assert!(has(&result, "src/extra.rs:1"), "{result:#?}");
         assert!(has(&result, "rules.missing"), "{result:#?}");
         assert!(!has(&result, "src/ignored.rs"), "{result:#?}");
-        let status = habeas::status_markdown(root, false).unwrap();
+        let status = habeas::status_markdown_with_options(root, false, None, true).unwrap();
         assert!(status.contains("src/extra.rs:1"), "{status}");
         assert!(
             !status.contains("Untracked files with references"),
@@ -808,7 +808,7 @@ fn disallowed_paths_are_skipped_and_projects_outside_git_scan_every_file() {
         !has(&errors, "vendor/dep/lib.rs:2: function uncited"),
         "{errors:#?}"
     );
-    let status = habeas::status_markdown(root, false).unwrap();
+    let status = habeas::status_markdown_with_options(root, false, None, true).unwrap();
     assert!(
         !status.contains("Untracked files with references"),
         "{status}"

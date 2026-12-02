@@ -85,7 +85,7 @@ async fn run_batch(
     }
     // Orphaned reviews are deleted before, and independently of, any model
     // configuration.
-    let deleted = if sites_of.is_none() {
+    let deleted = if sites_of.is_none() && !options.filter.active() {
         delete_orphaned_reviews(&root, &inspection)?
     } else {
         Vec::new()
@@ -93,11 +93,20 @@ async fn run_batch(
     for path in &deleted {
         progress.println(&format!("Deleted orphaned review {path}"));
     }
-    let (subjects, unchanged) =
+    let (mut subjects, unchanged) =
         select_subjects(&root, &inspection, sites_of, options.force, &mut |update| {
             progress.inspect(update)
         });
-    if !options.force {
+    if options.filter.active() {
+        subjects.retain(|subject| {
+            let path = subject.evidence_path(&root);
+            let relative = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy();
+            options.filter.matches(
+                LoadedDetailEvidence::load_path(&root, &relative, &inspection.report).state(),
+            )
+        });
+    }
+    if !options.force && !options.filter.active() {
         let (all, _) = select_subjects(&root, &inspection, sites_of, true, &mut |_| {});
         for subject in all.into_iter().filter(|candidate| {
             !subjects
@@ -537,7 +546,38 @@ fn current(evidence: &LoadedDetailEvidence) -> bool {
     )
 }
 
-/// Whether one named subject's evidence is current, so that `--missing`
+pub(super) fn subject_matches_filter(
+    root: &Path,
+    subject: &AuthoringSubject,
+    filter: crate::EvidenceFilter,
+) -> io::Result<bool> {
+    let mut inspection = crate::evidence::inspect_repository(root)?;
+    if !inspection.discovery_errors.is_empty() {
+        return Err(io::Error::other(inspection.discovery_errors.join("\n")));
+    }
+    crate::github::add_issue_findings(
+        &mut inspection,
+        &crate::github::GithubIssues::from_env(root),
+    );
+    let (subjects, _) = select_subjects(root, &inspection, None, true, &mut |_| {});
+    if !subjects
+        .iter()
+        .any(|candidate| candidate.label() == subject.label())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("unknown authoring subject: {}", subject.label()),
+        ));
+    }
+    let path = subject.evidence_path(root);
+    let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
+    Ok(
+        filter
+            .matches(LoadedDetailEvidence::load_path(root, &relative, &inspection.report).state()),
+    )
+}
+
+/// Whether one named subject's evidence is current, so default authoring
 /// keeps it without resolving configuration. A subject naming no current
 /// definition, item, or site is not current; its assessment reports it.
 pub(super) fn subject_is_current(root: &Path, subject: &AuthoringSubject) -> io::Result<bool> {

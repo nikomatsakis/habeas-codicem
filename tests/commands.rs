@@ -237,12 +237,15 @@ fn status_loads_nearest_workspace_file_without_validating_authoring() {
         "version = 1\n[authoring]\nconfigs = 'invalid but unused'\n",
     )
     .unwrap();
-    let output = habeas(&nested, &["status"]);
+    let output = habeas(&nested, &["status", "--verbose"]);
     assert!(output.status.success(), "{output:?}");
 
     // An invalid workspace file is one validation finding: `status` and
     // `info` still run and report the checks that do not depend on it.
-    for args in [["status"].as_slice(), ["info", "requirements.*"].as_slice()] {
+    for args in [
+        ["status", "--verbose"].as_slice(),
+        ["info", "requirements.*"].as_slice(),
+    ] {
         let output = habeas(temp.path(), args);
         assert!(output.status.success(), "{args:?}: {output:?}");
         let text = String::from_utf8(output.stdout).unwrap();
@@ -258,7 +261,7 @@ fn status_loads_nearest_workspace_file_without_validating_authoring() {
 
     fs::write(temp.path().join("habeas.toml"), "version = 1\n").unwrap();
     fs::write(nested.join("habeas.toml"), "version = [\n").unwrap();
-    let output = habeas(&nested, &["status"]);
+    let output = habeas(&nested, &["status", "--verbose"]);
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(
@@ -280,7 +283,7 @@ fn status_applies_workspace_disallow_to_existing_evidence() {
         "version = 1\n[evidence]\nallow = ['src']\ndisallow = ['src/main.rs']\n",
     )
     .unwrap();
-    let output = habeas(temp.path(), &["status", "requirements.ready"]);
+    let output = habeas(temp.path(), &["status", "requirements.ready", "--verbose"]);
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(
@@ -295,7 +298,7 @@ fn status_applies_workspace_disallow_to_existing_evidence() {
 #[test]
 fn status_groups_fixme_judgments_by_distinct_exact_issue() {
     let temp = fixme_fixture();
-    let output = habeas(temp.path(), &["status"]);
+    let output = habeas(temp.path(), &["status", "--all"]);
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     let summaries: Vec<_> = text
@@ -324,7 +327,7 @@ fn status_groups_fixme_judgments_by_distinct_exact_issue() {
         "{text}"
     );
     for name in ["alpha", "beta", "case", "unlinked"] {
-        assert!(!text.contains(&format!("rules.{name}")), "{text}");
+        assert!(!text.contains(&format!("- `rules.{name}`")), "{text}");
     }
 
     let output = habeas(temp.path(), &["status", "--all"]);
@@ -404,7 +407,7 @@ fn verbose_status_lists_fixme_judgments_and_globs_scope_issue_groups() {
 fn status_lists_nonvalid_requirements_and_all_option_in_name_order() {
     let temp = fixture();
     let nested = temp.path().join("src/nested");
-    let output = habeas(&nested, &["status"]);
+    let output = habeas(&nested, &["status", "--verbose"]);
     assert!(output.status.success(), "{:?}", output);
     let text = String::from_utf8(output.stdout).unwrap();
     for (name, state) in [
@@ -452,10 +455,28 @@ fn status_lists_nonvalid_requirements_and_all_option_in_name_order() {
     assert!(text.contains("invalid JSON"), "{text}");
     assert!(text.contains("no input covers"), "{text}");
 
+    fs::write(
+        temp.path().join("src/case.rs"),
+        "// {test}`requirements.case`\n#[test]\nfn case() {}\n",
+    )
+    .unwrap();
+    fs::write(temp.path().join("evidence/requirements.case.json"), json!({
+        "example": "Given ready, it works. {cite}`requirements.ready`",
+        "determination": true,
+        "rationale": "The named example is current.",
+        "references": habeas::reference_set_digest_for(temp.path(), "requirements.case").unwrap(),
+        "inputs": [habeas::outline_input(temp.path(), "src/case.rs", "fn[case]").unwrap()]
+    }).to_string()).unwrap();
     let output = habeas(&nested, &["status", "--all"]);
     assert!(output.status.success(), "{:?}", output);
     let all = String::from_utf8(output.stdout).unwrap();
     assert!(all.contains("| `requirements.case` (example)"), "{all}");
+    assert!(
+        all.lines()
+            .any(|line| line.starts_with("| `requirements.case` (example)")
+                && line.contains("| Valid")),
+        "{all}"
+    );
     let names = [
         "absent",
         "malformed",
@@ -612,7 +633,7 @@ fn commands_report_invalid_arguments_and_unmatched_selectors() {
     assert!(String::from_utf8_lossy(&no_status.stderr).contains("no definitions match"));
 
     let outside_project = TempDir::new().unwrap();
-    let status = habeas(outside_project.path(), &["status"]);
+    let status = habeas(outside_project.path(), &["status", "--verbose"]);
     assert!(!status.status.success(), "{status:?}");
     assert!(
         String::from_utf8_lossy(&status.stderr)
@@ -627,9 +648,9 @@ fn commands_report_invalid_arguments_and_unmatched_selectors() {
 fn status_tables_align_each_column_to_its_widest_cell() {
     let temp = fixture();
     for args in [
-        ["status"].as_slice(),
+        ["status", "--verbose"].as_slice(),
         ["status", "--all"].as_slice(),
-        ["status", "requirements.absent"].as_slice(),
+        ["status", "requirements.absent", "--verbose"].as_slice(),
         ["status", "--all", "requirements.absent"].as_slice(),
     ] {
         let output = habeas(temp.path(), args);
@@ -654,7 +675,9 @@ fn status_tables_align_each_column_to_its_widest_cell() {
             assert_eq!(actual, pipes, "{text}");
             for cell in line.split('|').skip(1).take(2) {
                 assert!(cell.starts_with(' ') && cell.ends_with(' '), "{text}");
-                assert!(!cell[1..].starts_with(' '), "{text}");
+                assert!(!cell[1..].starts_with(char::is_whitespace), "{text}");
+                let padding = &cell[cell.trim_end().len()..];
+                assert!(padding.bytes().all(|byte| byte == b' '), "{text}");
             }
         }
         for column in 0..2 {
@@ -721,6 +744,7 @@ fn status_and_info_accept_a_definition_selection() {
     assert!(!info.contains("# `requirements.ready`"), "{info}");
 }
 
+// {test}`requirements.cli.status`
 // {test}`requirements.cli.definition_glob_search`
 #[test]
 fn definition_glob_lists_a_requirement_and_an_example_in_info_and_status() {
@@ -766,6 +790,33 @@ fn definition_glob_lists_a_requirement_and_an_example_in_info_and_status() {
         info.contains("## Requirement\n\n> Ready MUST work."),
         "{info}"
     );
+    let (example, requirement) = info.split_once("# `foo.ready`\n").unwrap();
+    assert!(example.contains("evidence-Missing"), "{example}");
+    assert!(example.contains("missing for example"), "{example}");
+    assert!(
+        requirement.contains("evidence-Determination_false"),
+        "{requirement}"
+    );
+    assert!(
+        requirement.contains("determination is false"),
+        "{requirement}"
+    );
+    assert!(
+        example.contains("## Rationale\n\nNo rationale recorded."),
+        "{example}"
+    );
+    assert!(
+        example.contains("## Inputs\n\nNo inputs recorded."),
+        "{example}"
+    );
+    assert!(
+        requirement.contains("## Rationale\n\nNot yet."),
+        "{requirement}"
+    );
+    assert!(
+        requirement.contains("## Inputs\n\nNo inputs recorded."),
+        "{requirement}"
+    );
     assert!(!info.contains("bar.other"), "{info}");
 
     let status = habeas(root, &["status", "foo.*", "--all"]);
@@ -798,12 +849,7 @@ fn definition_glob_lists_a_requirement_and_an_example_in_info_and_status() {
 fn status_retains_repository_findings_without_indexing_unreferenced_functions() {
     let temp = fixture();
     fs::write(temp.path().join("src/extra.rs"), "fn unread() {}\n").unwrap();
-    for flags in [
-        vec![],
-        vec!["--all"],
-        vec!["--verbose"],
-        vec!["--all", "--verbose"],
-    ] {
+    for flags in [vec!["--all"], vec!["--verbose"], vec!["--all", "--verbose"]] {
         for selection in [None, Some("requirements.ready")] {
             let mut args = vec!["status"];
             args.extend_from_slice(&flags);
@@ -819,4 +865,245 @@ fn status_retains_repository_findings_without_indexing_unreferenced_functions() 
             );
         }
     }
+}
+
+// {test}`requirements.cli.status`
+#[test]
+fn compact_status_counts_and_filters_evidence_without_diffs() {
+    let temp = fixture();
+    let run = |flags: &[&str]| {
+        let mut args = vec!["status"];
+        args.extend_from_slice(flags);
+        let output = habeas(temp.path(), &args);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let summary = run(&[]);
+    assert_eq!(summary.lines().count(), 3, "{summary}");
+    assert!(summary.contains("1 evidence files are false"), "{summary}");
+    assert!(summary.contains("4 evidence files are stale"), "{summary}");
+    assert!(!summary.contains("evidence/"), "{summary}");
+    assert_eq!(
+        summary,
+        "* 1 evidence files are false (run `habeas status --false` to learn more)\n* 4 evidence files are stale (run `habeas author --stale` to reassess or `habeas status --stale` to learn more)\n* 2 evidence files are missing (run `habeas author --missing` to assess or `habeas status --missing` to learn more)\n"
+    );
+    let failed = run(&["--false"]);
+    assert_eq!(failed, "* `evidence/requirements.pending.json`: false\n");
+    let stale = run(&["--stale"]);
+    assert!(
+        stale.contains("requirements.stale.json`: stale: requirement changed"),
+        "{stale}"
+    );
+    assert!(
+        stale.contains("secondary inputs (src/main.rs#fn[main]) changed"),
+        "{stale}"
+    );
+    assert!(
+        stale.contains("requirements.malformed.json`: stale: other"),
+        "{stale}"
+    );
+    assert_eq!(stale.lines().count(), 4, "{stale}");
+    assert_eq!(
+        stale,
+        "* `evidence/requirements.malformed.json`: stale: other\n* `evidence/requirements.stale.json`: stale: requirement changed\n* `evidence/requirements.stale_input.json`: stale: secondary inputs (src/main.rs#fn[main]) changed\n* `evidence/requirements.uncovered.json`: stale: other\n"
+    );
+    let missing = run(&["--missing"]);
+    assert!(
+        missing.contains("evidence/requirements.absent.json`: missing"),
+        "{missing}"
+    );
+    assert!(
+        missing.lines().all(|line| line.ends_with(": missing")),
+        "{missing}"
+    );
+    assert_eq!(
+        missing,
+        "* `evidence/requirements.absent.json`: missing\n* `evidence/requirements.case.json`: missing\n"
+    );
+    for (category, expected) in [
+        ("--false", &failed),
+        ("--stale", &stale),
+        ("--missing", &missing),
+    ] {
+        for detail in ["--all", "--verbose"] {
+            assert_eq!(&run(&[category, detail]), expected, "{category} {detail}");
+        }
+    }
+    let combined = run(&["--false", "--stale", "--missing", "--verbose", "--all"]);
+    let mut expected = failed
+        .lines()
+        .chain(stale.lines())
+        .chain(missing.lines())
+        .collect::<Vec<_>>();
+    expected.sort();
+    assert_eq!(combined, format!("{}\n", expected.join("\n")));
+    assert_eq!(
+        combined.lines().count(),
+        failed.lines().count() + stale.lines().count() + missing.lines().count()
+    );
+    assert!(
+        combined
+            .lines()
+            .all(|line| line.starts_with("* `evidence/")),
+        "{combined}"
+    );
+    assert_eq!(run(&["requirements.ready", "--stale"]), "");
+}
+
+// {test}`requirements.authoring.refresh`
+#[test]
+fn author_filters_skip_unselected_records_without_configuration() {
+    let temp = fixture();
+    for (subject, filter) in [
+        ("requirements.stale", "--missing"),
+        ("requirements.absent", "--stale"),
+        ("requirements.pending", "--stale"),
+        ("requirements.ready", "--missing"),
+    ] {
+        let output = habeas(temp.path(), &["author", subject, filter]);
+        assert!(output.status.success(), "{subject} {filter}: {output:?}");
+    }
+    for command in ["author", "author-evidence"] {
+        for flags in [
+            vec!["--stale", "--force"],
+            vec!["--missing", "--force"],
+            vec!["--missing", "--stdout"],
+            vec!["--stale", "--stdout"],
+        ] {
+            let mut args = vec![command, "requirements.alpha"];
+            args.extend(flags);
+            assert_eq!(habeas(temp.path(), &args).status.code(), Some(2));
+        }
+    }
+    // Invalid configuration stops before any model call.
+    fs::write(temp.path().join("habeas.toml"), "version = 99\n").unwrap();
+    // Standalone filters select a repository batch, rather than requiring a subject.
+    for flags in [
+        vec!["--stale"],
+        vec!["--missing"],
+        vec!["--stale", "--missing"],
+    ] {
+        let mut args = vec!["author"];
+        args.extend(flags);
+        let output = habeas(temp.path(), &args);
+        assert_ne!(output.status.code(), Some(2), "{output:?}");
+    }
+}
+
+// {test}`requirements.cli.status`
+#[test]
+fn stale_status_identifies_attached_primary_inputs() {
+    let temp = fixture();
+    let source = temp.path().join("md/requirements.md");
+    fs::write(
+        &source,
+        fs::read_to_string(&source).unwrap().replace(
+            ":::{req} stale_input\n",
+            ":::{req} stale_input\n:test: src/main.rs#fn[main]\n:test: src/other.rs#fn[other]\n",
+        ),
+    )
+    .unwrap();
+    let path = temp.path().join("evidence/requirements.stale_input.json");
+    let mut record: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    fs::write(temp.path().join("src/other.rs"), "fn other() { 1; }").unwrap();
+    fs::write(
+        temp.path().join("src/context.rs"),
+        "fn one() { 1; } fn two() { 1; }",
+    )
+    .unwrap();
+    for (file, selector) in [
+        ("src/other.rs", "fn[other]"),
+        ("src/context.rs", "fn[one]"),
+        ("src/context.rs", "fn[two]"),
+    ] {
+        record["inputs"]
+            .as_array_mut()
+            .unwrap()
+            .push(habeas::outline_input(temp.path(), file, selector).unwrap());
+    }
+    fs::write(temp.path().join("src/other.rs"), "fn other() { 2; }").unwrap();
+    fs::write(
+        temp.path().join("src/context.rs"),
+        "fn one() { 2; } fn two() { 2; }",
+    )
+    .unwrap();
+    record["references"] =
+        json!(habeas::reference_set_digest_for(temp.path(), "requirements.stale_input").unwrap());
+    record["determination"] = json!(false);
+    fs::write(path, record.to_string()).unwrap();
+    let output = habeas(
+        temp.path(),
+        &["status", "requirements.stale_input", "--stale"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(
+        text.contains("primary inputs (src/main.rs#fn[main], src/other.rs#fn[other]) changed"),
+        "{text}"
+    );
+    assert!(
+        text.contains("secondary inputs (src/context.rs#fn[one], src/context.rs#fn[two]) changed"),
+        "{text}"
+    );
+    let failed = habeas(
+        temp.path(),
+        &["status", "requirements.stale_input", "--false"],
+    );
+    assert!(failed.status.success());
+    assert!(failed.stdout.is_empty(), "{failed:?}");
+    let summary = habeas(temp.path(), &["status", "requirements.stale_input"]);
+    assert!(summary.status.success());
+    let summary = String::from_utf8(summary.stdout).unwrap();
+    assert!(
+        summary.contains("* 0 evidence files are false"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("* 1 evidence files are stale"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("* 0 evidence files are missing"),
+        "{summary}"
+    );
+}
+
+// {test}`requirements.cli.fixme_issues`
+// {test}`requirements.cli.status`
+#[test]
+fn compact_status_excludes_current_fixmes_and_reports_incomplete_inspection() {
+    let temp = fixme_fixture();
+    let summary = habeas(temp.path(), &["status"]);
+    assert!(summary.status.success());
+    let summary = String::from_utf8(summary.stdout).unwrap();
+    assert_eq!(summary.lines().count(), 3);
+    for category in ["false", "stale", "missing"] {
+        assert!(
+            summary.contains(&format!("* 0 evidence files are {category}")),
+            "{summary}"
+        );
+    }
+    for flags in [
+        vec!["--false"],
+        vec!["--stale"],
+        vec!["--missing"],
+        vec!["--false", "--stale", "--missing"],
+    ] {
+        let mut args = vec!["status"];
+        args.extend(flags);
+        let output = habeas(temp.path(), &args);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
+    fs::write(temp.path().join("md/unreadable.md"), [0xff]).unwrap();
+    let output = habeas(temp.path(), &["status"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains(
+            "Repository inspection incomplete; run `habeas status --verbose` for details."
+        ),
+        "{output:?}"
+    );
 }
