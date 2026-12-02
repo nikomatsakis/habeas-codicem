@@ -450,6 +450,20 @@ fn full_test_flow_checks_real_function_counters_after_all_tests() {
         format!("{manifest}\n[dev-dependencies]\ntokio = {{ version = '1', features = ['macros', 'rt'] }}\n"),
     )
     .unwrap();
+    // Resolve Tokio offline using the versions cached by the workspace build.
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.lock"),
+        root.join("Cargo.lock"),
+    )
+    .unwrap();
+    // Let Cargo prune the workspace lockfile before coverage fingerprints it.
+    assert_success(
+        &Command::new(env!("CARGO"))
+            .args(["metadata", "--offline", "--format-version=1"])
+            .current_dir(root)
+            .output()
+            .unwrap(),
+    );
     fs::write(root.join("src/lib.rs"), "pub fn value(flag: bool) -> u32 {\n if flag { 10 } else { 20 }\n}\n#[cfg(test)] #[test] fn a() { assert_eq!(value(true), 10); }\n#[cfg(test)] #[test] fn b() { assert_eq!(value(false), 20); }\n#[cfg(test)] #[tokio::test] async fn asynchronous() { assert_eq!(value(true), 10); }\n").unwrap();
     fs::write(
         root.join("tests/processes.rs"),
