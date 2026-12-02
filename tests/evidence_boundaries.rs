@@ -343,6 +343,10 @@ fn nested_evidence_files_are_reported() {
     let root = temp.path().join("project");
     assert!(validate_repository(&root).unwrap().errors.is_empty());
     let record = fs::read(root.join("evidence/rules.ready.json")).unwrap();
+    let criterion_dir = root.join("evidence/criteria/rules.ready/structural");
+    fs::create_dir_all(&criterion_dir).unwrap();
+    fs::write(criterion_dir.join("record.json"), &record).unwrap();
+    assert!(validate_repository(&root).unwrap().errors.is_empty());
     for directory in ["evidence/nested", "evidence/rust/src"] {
         fs::create_dir_all(root.join(directory)).unwrap();
     }

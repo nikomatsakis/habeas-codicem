@@ -138,6 +138,7 @@ pub(crate) fn application_fields(value: &Value) -> io::Result<Value> {
     Ok(Value::Object(object))
 }
 
+// {impl}`requirements.sdk.habeas.evidence_format`
 pub(crate) fn decode(
     value: &Value,
     subject: &HabeasNode,
@@ -305,6 +306,7 @@ fn hex_digest(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+// {impl}`requirements.sdk.habeas.evidence_format`
 pub(crate) fn encode(record: &Record<HabeasNode, HabeasEdgeLabel>) -> io::Result<Value> {
     let mut value = record.output.clone();
     let object = value
@@ -353,6 +355,7 @@ fn publish_locked(path: &Path, value: Value) -> io::Result<()> {
     write_atomic(path, &subject)
 }
 
+// {impl}`requirements.sdk.habeas.evidence_conversion.atomic`
 pub(crate) fn write_atomic(path: &Path, value: &Value) -> io::Result<()> {
     let mut bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     bytes.push(b'\n');

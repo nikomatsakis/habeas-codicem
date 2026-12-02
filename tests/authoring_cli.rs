@@ -1464,6 +1464,7 @@ fn negative_assessment_records_additional_reads_and_fails_validation() {
 // {test}`requirements.sdk.graph.criteria.result_interpretation`
 // {test}`requirements.cli.status`
 #[test]
+// {test}`requirements.sdk.habeas.evidence_conversion.legacy_freshness`
 fn completed_inadequate_expiration_review_is_current_and_reported_by_status() {
     let rationale = "No test covers expired tokens.";
     let server = Server::start(vec![reply(vec![call(
@@ -1926,6 +1927,7 @@ fn verbose_single_author_reports_only_false_rationale_without_source_inputs() {
 // {test}`requirements.sdk.habeas.evidence_conversion.legacy_freshness`
 #[test]
 // {test}`requirements.authoring.persistence.destination`
+// {test}`requirements.authoring.submission`
 fn stdout_emits_only_evidence_json_without_changing_project_files() {
     for (determination, kind, existing_evidence, verbose) in [
         (json!(true), "true", true, false),
