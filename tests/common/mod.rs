@@ -33,3 +33,14 @@ pub fn subject_record(path: &Path) -> serde_json::Value {
     }
     subject
 }
+
+/// The opening places the precedent JSON after the subject label and before the SDK's node bodies.
+#[allow(dead_code)]
+pub fn precedent(subject: &str) -> serde_json::Value {
+    let text = subject.split_once('\n').unwrap().1;
+    serde_json::Deserializer::from_str(text)
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap()
+}

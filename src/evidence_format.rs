@@ -110,6 +110,7 @@ pub(crate) fn application_fields(value: &Value) -> io::Result<Value> {
     for field in SDK_FIELDS {
         object.remove(field);
     }
+    object.remove("review_context");
     if let Some(criteria) = object.remove("criteria") {
         let (judgment, _) =
             crate::authoring::corrections::combine_criteria(&criteria)?.evidence()?;
@@ -179,6 +180,11 @@ pub(crate) fn decode(
         }
         (None, dependencies)
     };
+    if is_versioned(value)
+        && let Some(context) = value.get("review_context")
+    {
+        metadata["review_context"] = context.clone();
+    }
     if let Some(criteria) = value.get("criteria") {
         metadata["criteria"] = criteria.clone();
     }
@@ -399,6 +405,16 @@ pub(crate) fn check_native(
 ) {
     if !is_versioned(value) {
         return;
+    }
+    if let Some(criteria) = value.get("criteria").and_then(Value::as_object) {
+        for (name, record) in criteria {
+            if let Some(revision) = record["revision"].as_str()
+                && !crate::sdk::review_version()
+                    .is_compatible_with(CriterionVersion::from_recorded(revision).as_ref())
+            {
+                errors.push(format!("{label}: {name} review version changed"));
+            }
+        }
     }
     // The application validators report application fields individually.
     // Freshness needs only the SDK header, not a second strict application decode.

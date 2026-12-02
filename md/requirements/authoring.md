@@ -6,6 +6,17 @@ harness records the inputs and writes the judgment into the existing evidence
 format. For a failed definition assessment, file-output authoring can apply
 missing reference markers and reassess subjects whose inputs changed. Rig provides the connection to the user's configured model.
 
+The intent of stale reassessment is to avoid churn by treating a prior `true` judgment
+as precedent, much like *stare decisis*. A fresh assessment establishes a
+judgment and explains its grounds. When the inputs to a `true` judgment become stale, the assessor
+trusts that judgment on the facts and obligations the prior assessor considered.
+The question is whether the changed facts undermine a premise of the recorded
+rationale, or a changed obligation calls for something the rationale no longer
+establishes. For example, if the rationale relied on a test asserting the
+returned page ID, removing that assertion can defeat the justification. An
+unrelated edit to the same test leaves that reasoning intact. A challenge to
+the original judgment on its original facts belongs in a separate audit.
+
 :::{req} invocation
 `habeas author <full-name> [--config <name>] [--missing | --force] [--stdout] [-v|--verbose]`
 MUST initially select one existing requirement or named example in the current
@@ -71,9 +82,121 @@ judgment is reassessed only when its subject or inputs change or `--force` is
 given. Under `--force`, the command MUST assess every selected subject. `--stdout`
 MUST imply `--force`, because it writes no evidence. The command MUST report the
 number of selected subjects it skipped as current on initial selection.
-After that selection, {cite}`requirements.authoring.reassessment` governs each round. When no assessment is needed,
+For the initial selection, `--force` MUST request a fresh assessment of every
+required criterion. Under `--missing`, Habeas MUST select the assessment kind
+under {cite}`requirements.authoring.assessment_kind`. After source corrections,
+{cite}`requirements.authoring.reassessment` governs selection for the next round. When no assessment is needed,
 the command MUST succeed without resolving model configuration or credentials.
 :::
+
+## Choosing an assessment
+
+:::{req} assessment_kind
+For each selected requirement, example, citation review, or site review, Habeas
+MUST choose the assessment for each criterion from its own recorded outcome
+under {cite}`requirements.authoring.assessment_kind.fresh`,
+{cite}`requirements.authoring.assessment_kind.stale`, and
+{cite}`requirements.authoring.assessment_kind.fixme`.
+:::
+
+:::{req} assessment_kind.fresh
+A fresh assessment MUST establish an independent judgment from the current
+standard and sources. A selected criterion with a missing result, an
+incompatible review version, or a prior `false` MUST receive a fresh
+assessment. The harness MUST identify the reason for that choice.
+:::
+
+:::{req} assessment_kind.stale
+A **stale reassessment** MUST use the recorded `true` judgment as precedent
+when its review version is compatible and its inputs or reference relationships
+have become stale. An explicit fresh audit follows
+{cite}`requirements.authoring.refresh`.
+:::
+
+:::{req} assessment_kind.fixme
+When a compatible FIXME judgment is selected because its inputs, references,
+or issue state changed, the assessor MUST review its acknowledged gaps. It
+MUST apply the same rules for using precedent, reporting changed inputs,
+limiting corrections, and recording the decision as a stale reassessment.
+It MUST also check whether each gap still exists and whether its acknowledgment
+is still valid under {cite}`requirements.ci.outcomes`. An explicit fresh audit
+follows {cite}`requirements.authoring.refresh`.
+:::
+
+:::{req} assessment_kind.invalid_evidence
+Malformed or unreadable evidence MUST be reported as such under
+{cite}`requirements.sdk.habeas.evidence_format.errors`.
+:::
+
+:::{req} assessment_kind.current_criterion
+During a refresh under `--missing` or after a correction, a current sibling
+criterion MUST keep its result and dependencies when the harness can establish
+that the change does not affect it.
+:::
+
+:::{req} assessment_kind.independent_attempts
+Confirmation and model escalation MUST use the same assessment kind on every
+independent attempt. When that kind uses precedent, each attempt MUST receive
+the same prior judgment, rationale, and change information.
+:::
+
+:::{req} stale_inputs
+When the assessment kind uses precedent, the harness MUST supply the prior
+criterion judgment and rationale, including recorded acknowledgments and site
+applicability when present. It MUST supply the current standard,
+mandatory inputs, and a mechanically derived account of **all** applicable
+causes of staleness for that criterion.
+
+The account MUST identify changes to the criterion's source node, to attached
+implementation or test roots, and to other previously consulted inputs,
+giving each known identity and role. Primary roots MUST be determined from
+the attachments for the review kind, including references and anchors on
+examples. For citations and sites the account MUST identify the reviewed
+item and the declarations that govern its review. It MUST distinguish changes
+in node contents from changes in relationships, including added or removed
+roots, changed reference sets, and changed graph edges. It MUST report every
+role that applies when causes coincide.
+
+An unresolved input, an unavailable historical role, a changed review version,
+and a changed reference digest with unknown membership differences MUST be
+identified distinctly when encountered. The harness MUST describe a change
+as confined to secondary context only when it has established that the
+standard, primary inputs, and relationships are unchanged. A fingerprint
+identifies a mismatch. It supplies neither the previous body nor a source diff.
+:::
+
+:::{req} stale_reassessment
+The stale reassessment prompt MUST direct the assessor to trust the prior
+judgment on its original facts. The subject message MUST supply the information
+under {cite}`requirements.authoring.stale_inputs`. The prompt MUST identify
+the criterion and its current standard and tell the assessor that prior source
+bodies are unavailable and that it MUST NOT infer the edits from fingerprints.
+
+For a changed obligation, the assessor MUST check whether the recorded
+reasoning establishes the current obligation. For changed primary inputs, it
+MUST check the assumptions, assertions, or implementation relationships on
+which the rationale relies. For changed secondary inputs or attachments, it
+MUST identify their bearing on the rationale. A reversal of an accepted
+judgment MUST identify the prior premise or conclusion, concrete current
+evidence that contradicts it or an obligation it no longer establishes, and
+why that matters to the verdict.
+
+A stale reassessment MUST NOT reopen the original standard of adequacy or
+search for missed tests or annotations.
+Concerns about the original judgment on its original facts belong in an
+explicit fresh audit.
+
+The possibility of a different implementation that the same tests would
+accept MUST NOT by itself count as an invalidated premise. Absent grounds
+to change the judgment, the assessor MUST retain it and
+explain the bearing of the changed inputs. If the recorded rationale is too
+vague to check a premise, the explanation MUST identify that limitation.
+Mandatory-input errors and deterministic validation findings still apply.
+The assessor MUST observe the current sources on which its renewed justification
+depends, including previously consulted helpers it continues to rely on.
+:::
+
+## Assessment policy and fresh review prompts
 
 :::{req} confirmation
 Under `confirm`, a first `false` MUST finish the round for that subject. After
@@ -103,7 +226,7 @@ recorded under {cite}`requirements.authoring.confirmation.selection`.
 :::
 
 :::{req} habeas_background
-Every assessment prompt MUST replace `{{habeas_background}}` with the first text
+Every fresh assessment prompt MUST replace `{{habeas_background}}` with the first text
 below. Requirement, example and citation prompts MUST replace `{{reference_roles}}`
 with the second. The site prompt and distributed task MUST replace
 `{{distributed_background}}` with the third.
@@ -177,8 +300,10 @@ the innermost outline node containing a site-query match.
 :::
 
 :::{req} judgment_rules
-Every assessment prompt MUST replace `{{judgment_rules}}` with this text, so all
-assessments judge by the same rules:
+Every fresh assessment prompt MUST replace `{{judgment_rules}}` with this text.
+Stale reassessments follow {cite}`requirements.authoring.stale_reassessment`
+and MUST use the same source-location, search-accounting, and acknowledgment
+conventions.
 
 ```text
 - Derive obligations from the supplied subject and contextual text. Base
@@ -243,7 +368,7 @@ assessments judge by the same rules:
 :::{req} citation_prompt
 A citation review under {cite}`requirements.references.citation_review` MUST use
 the SDK’s graph and project source tools for exploration under {cite}`requirements.sdk.graph.validation-context.read_node.behavior` and {cite}`requirements.sdk.graph.search.finish_search.behavior`, and the SDK’s `submit_result({result})` protocol under {cite}`requirements.sdk.graph.agent-harness.submission`. The result contains a boolean determination and a nonempty rationale. Citation assessments vet the rationale under
-{cite}`requirements.authoring.line_numbers.citation`. A citation assessment uses this
+{cite}`requirements.authoring.line_numbers.citation`. A fresh citation assessment uses this
 prompt, replacing `{{item_file}}`, `{{item_selector}}` (with `<root>` for the
 root node), `{{review_kind}}` (`source_item` for ordinary source citations or
 `book_commentary` for a reviewed book passage), `{{citations}}` (the item's
@@ -329,7 +454,7 @@ A site review under {cite}`requirements.references.site_review` MUST use the
 same tools and exactly-once submission rule as other assessments, except that
 `submit_result` MUST also require an `applies: Boolean` field, recorded as the
 review's `applies`; a submission with `applies` false and a determination other
-than `true` MUST be invalid. It MUST use this prompt, replacing
+than `true` MUST be invalid. A fresh site assessment MUST use this prompt, replacing
 `{{requirement_name}}`, `{{site_file}}`, `{{site_selector}}`, `{{matches}}` (a
 JSON array giving, for each query match at the site, the query's kind, `sites`
 or `violations`, its name, and the selector, under
@@ -632,7 +757,7 @@ Each assessment MUST use the SDK’s `submit_result({"result": ...})` tool under
 - `Failed { corrections }` records `false` and MUST include a nonempty list under {cite}`requirements.authoring.corrections`.
 - `AcknowledgedGap { entries, rationale }` records `{"FIXME": entries}` when every real gap is acknowledged under {cite}`requirements.ci.outcomes`.
 
-For each non-distributed requirement, Habeas MUST evaluate separate `structural` and `behavioral` criteria in independent conversations. Each submits its own assessment result. The structural criterion may propose `{impl}` markers and the behavioral criterion may propose `{test}` markers. If a submission proposes a marker belonging to the other criterion, request a corrected verdict within scope and reject a repeated violation. Habeas MUST persist each accepted criterion separately and report one overall requirement judgment: failure takes precedence over acknowledged gaps, and both criteria must succeed for success. `--stdout` emits one self-contained subject record with both criteria and writes no evidence files.
+For each non-distributed requirement, Habeas MUST keep separate `structural` and `behavioral` results. Each criterion selected for assessment under {cite}`requirements.authoring.assessment_kind` MUST submit its result in an independent conversation. The structural criterion may propose `{impl}` markers and the behavioral criterion may propose `{test}` markers. If a submission proposes a marker belonging to the other criterion, request a corrected verdict within scope and reject a repeated violation. Habeas MUST persist each accepted criterion separately and report one overall requirement judgment. Failure takes precedence over acknowledged gaps, and both criteria must succeed for success. `--stdout` emits one self-contained subject record with both criteria and writes no evidence files.
 
 Each rationale MUST be nonempty Markdown. Citation reviews submit a boolean `determination` and a rationale. Site reviews submit `determination`, `rationale`, and `applies` under {cite}`requirements.authoring.site_prompt`. The SDK handles submission under {cite}`requirements.sdk.graph.agent-harness.submission.acceptance`. Failure before acceptance MUST preserve existing evidence.
 :::
@@ -657,8 +782,11 @@ explain the gap the instruction would close.
 :::
 
 :::{req} corrections.coverage
-The corrections in a `Failed` submission MUST cover every unacknowledged gap.
-When a marker and a change to code or tests are both needed, the assessment
+The corrections in a `Failed` submission MUST cover every unacknowledged gap
+established within the scope of its assessment kind. A stale reassessment MUST
+report demonstrated invalidations as manual findings
+with their reasoning. It MUST NOT request automatic reference additions.
+When a marker and a change to code or tests are both needed, a fresh assessment
 MUST report both corrections. A manual instruction does not acknowledge a gap
 under {cite}`requirements.ci.outcomes`.
 :::
@@ -695,8 +823,11 @@ when the writes changed its assessment inputs. It MUST also reassess any other
 subject whose previously current evidence those writes made stale, including
 definitions, citation reviews, and site reviews outside the initial selection.
 Independent reassessments MUST run under {cite}`requirements.authoring.concurrency`.
-Each reassessment MUST use fresh inputs and the selected assessment policy.
-Only a fresh successful assessment establishes `true`.
+Each queued subject MUST use current inputs and the selected assessment policy.
+The harness MUST select the assessment kind under
+{cite}`requirements.authoring.assessment_kind` using the evidence immediately
+preceding the edits, including for later rounds of a `--force` invocation.
+A resolved correction MUST receive a judgment before the subject becomes `true`.
 
 A subject with a remaining manual instruction or an action that could not be applied MUST pause for
 the rest of the invocation, even if another edit changes its inputs. Other
@@ -775,8 +906,8 @@ under {cite}`requirements.authoring.read_denial.mandatory`.
 The contribution rules live with [requirements](../requirements.md#requirements-as-authoring-inputs),
 [examples](examples.md#examples-as-authoring-inputs),
 [references](references.md#references-as-authoring-inputs), and
-[terminology](definitions.md#terminology-as-authoring-inputs). Existing
-evidence is [not carried forward](ci.md#existing-evidence-inputs-used-by-authoring).
+[terminology](definitions.md#terminology-as-authoring-inputs). Prior judgments are supplied as context for stale reassessment under
+{cite}`requirements.ci.authoring_inputs`.
 
 :::{req} fixme_inputs
 For a requirement or example assessment, the initial request MUST include every
@@ -829,7 +960,7 @@ tests. A requirement can have both kinds of property; each check applies
 independently.
 
 :::{req} structural_review
-For every non-distributed requirement, the assessment MUST identify its stated
+A fresh structural assessment of a non-distributed requirement MUST identify its stated
 structural properties, including signatures, type and field relationships,
 ownership, and required delegation through interfaces. With incoming `{impl}`
 references or `:impl:` anchors, it MUST check that the supplied implementation
@@ -846,7 +977,7 @@ citation reviews, and site reviews retain their own assessment tasks.
 :::
 
 :::{req} behavioral_review
-For every non-distributed requirement, the assessment MUST identify its stated
+A fresh behavioral assessment of a non-distributed requirement MUST identify its stated
 behavioral properties and check their test adequacy under
 {cite}`requirements.ci.review_criteria`. With incoming `{test}` references or
 `:test:` anchors, it MUST check that the supplied tests cover every behavioral
@@ -881,7 +1012,7 @@ helpers are requested when needed, rather than supplied recursively.
 :::
 
 :::{req} structural_prompt
-A non-distributed requirement's structural criterion MUST use the following system and subject messages under {impl}`requirements.ci.review_criteria`. Its behavioral criterion MUST use {cite}`requirements.authoring.initial_prompt` and {cite}`requirements.authoring.behavioral_review`. Each receives the shared declarations and acknowledgments, plus its own review roots. Neither receives the other conversation or its verdict.
+In fresh assessment, a non-distributed requirement's structural criterion MUST use the following system and subject messages under {impl}`requirements.ci.review_criteria`. Its behavioral criterion MUST use {cite}`requirements.authoring.initial_prompt` and {cite}`requirements.authoring.behavioral_review`. Each receives the shared declarations and acknowledgments, plus its own review roots. Neither receives the other conversation or its verdict.
 
 ```text
 # Task
@@ -947,7 +1078,7 @@ Judge against: the subject's text.
 ### Prompt template
 
 :::{req} initial_prompt
-Except for structural assessments under
+For fresh requirement and example assessments other than structural assessments under
 {cite}`requirements.authoring.structural_prompt`, the initial request MUST provide
 the SDK and domain tool definitions above and the
 following prompt, the first block as its system prompt and the second as its
@@ -1283,7 +1414,7 @@ Adaptive is experimental and requires explicit opt-in. For the OpenAI backend,
 than send `adaptive` to the API. An assessment with an applicable existing
 FIXME reference MUST go directly to `gpt-6.1-sol`. Otherwise it MUST begin with
 `gpt-5.4-mini`: a true judgment is accepted, while false, FIXME, or a failed
-conversation/submission MUST trigger one fresh Sol assessment. Sol's result
+conversation/submission MUST trigger one independent Sol attempt of the same assessment kind. Sol's result
 MUST be final for that assessment, including a false judgment or failure.
 Provider errors, cancellation, mandatory-input failures, connection failures,
 and usage-storage failures MUST NOT trigger model escalation.
@@ -1431,12 +1562,15 @@ where it does not, the stop MUST be treated as reaching the output limit.
 
 :::{req} prompt_parts
 Each assessment conversation MUST send its prompt as a system prompt followed by
-one user message, the subject message, filled from the first and second text
-blocks of the prompt requirement for the assessment's kind. The kinds are
-structural requirement review, behavioral requirement review, distributed
-requirement review, example, citation review, and site review. A system prompt MUST be the same for
-every assessment of its kind, so every placeholder whose value depends on the
-subject MUST be in the subject message.
+one user message, the subject message. For fresh assessments the two messages
+MUST use the corresponding blocks of the structural, behavioral, distributed,
+example, citation, or site review template. For an assessment using precedent
+the system prompt MUST give the task under {cite}`requirements.authoring.stale_reassessment`,
+the acknowledgment checks under {cite}`requirements.authoring.assessment_kind.fixme`
+when applicable, and the submission instructions for that criterion. The harness
+MUST omit the fresh assessment task from all messages in that conversation. Within each
+combination of assessment kind and criterion, the system prompt MUST be stable
+across subjects. Subject-specific information belongs in the subject message.
 :::
 
 :::{req} cache_checkpoints
@@ -1716,6 +1850,11 @@ itself so ordinary evidence validation can check them later. For citation assess
 :::{req} persistence
 After policy selection in each round, the harness MUST write the subject text,
 mapped determination, rationale, and recorded inputs under {cite}`requirements.ci.schema`.
+For a completed assessment using precedent the record MUST identify the previous
+criterion judgment, whether it was retained or overturned, and the selected
+explanation of which changes mattered and why. An uncheckable premise MUST
+remain visible in that explanation. The renewed rationale MUST preserve the
+grounds that still support the decision so a later assessor can check them.
 Each of the three outcomes counts as a completed assessment. Its validation
 status follows {cite}`requirements.ci.determination`.
 :::
@@ -1823,13 +1962,30 @@ evidence validation reports the false determination.
 :::
 
 :::{example} successive_references
-An assessment finds an existing paging test and proposes its missing `{test}`
-reference. Habeas applies it. The fresh assessment sees the newly linked test
-and identifies a second valid reference on another item. Habeas applies that
-reference and reassesses again. Only the third assessment, which finds no gap,
-writes `true`. If it instead requests only the marker that is already present,
-Habeas retains its negative judgment and reports why it stopped.
+An assessment finds an existing paging test, records `false`, and proposes its
+missing `{test}` reference. Habeas applies it. The changed reference set makes
+the record eligible for another round. Because its judgment was `false`, the
+reviewer assesses the current sources from scratch. It identifies a second
+valid missing reference on another item. Habeas applies that reference. The
+third assessment finds no gap and records `true`.
+{cite}`requirements.authoring.assessment_kind.fresh`
 {cite}`requirements.authoring.reassessment`
+:::
+
+:::{example} stale_assertion
+A paging requirement says the returned ID must equal the requested ID. Its
+accepted behavioral rationale identifies the paging test's equality assertion
+as the evidence for this obligation. Consider two stale records with that
+same rationale and a changed fingerprint for the test.
+
+In the first case, the current test still compares the returned and requested
+IDs. The assessor retains `true` and cites the comparison. In the second case,
+the current test only checks that a page was returned, and no other assertion
+in the test or its helpers checks the ID. The assessor records `false` and
+explains that the assertion identified in the rationale cannot be found and
+that returning the wrong ID would satisfy the current check. Each assessor
+can reach its judgment using the current source and the recorded reasoning.
+{cite}`requirements.authoring.stale_reassessment`
 :::
 
 :::{example} acknowledged_gap

@@ -27,6 +27,10 @@ For requirement and example evidence, both `true` and `FIXME` MUST satisfy the d
 :::
 
 :::{req} review_criteria
+These criteria define what the judgment establishes. The review procedure
+below applies to fresh assessments. For existing evidence, {cite}`requirements.authoring.assessment_kind` determines
+which review procedure applies. Every procedure uses the same standard.
+
 The reviewer MUST assess the named subject using its text, referenced requirements,
 and terminology definitions. A non-distributed requirement MUST receive both
 the structural check under {cite}`requirements.authoring.structural_review`
@@ -71,7 +75,7 @@ separately. For a test-adequacy assessment with no tests, the reviewer MUST appl
 exemptions of {cite}`requirements.authoring.testing_bar` and explain any
 exemption it establishes.
 
-The reviewer MUST apply these rules in every assessment. MUST and MUST NOT state
+The reviewer MUST interpret the standard as follows. MUST and MUST NOT state
 obligations; a SHOULD MUST impose an obligation unless the subject's text or a
 source comment gives a reason it does not apply, and the reviewer MUST apply the
 testing criteria to every applicable SHOULD in a test-adequacy assessment and
@@ -121,8 +125,10 @@ context; they MUST NOT become additional subjects to assess in full.
 :::
 
 :::{req} outcomes
-Every assessment judgment MUST use one of these outcomes, applying
-{cite}`requirements.ci.review_criteria`:
+Every assessment judgment MUST use one of the following outcomes. A fresh
+assessment establishes the outcome under {cite}`requirements.ci.review_criteria`.
+A stale reassessment MUST determine whether to retain or overturn the previous
+outcome under {cite}`requirements.authoring.stale_reassessment`.
 
 - `true`: for a non-distributed requirement, both its structural and behavioral
   checks find no gap under {cite}`requirements.authoring.structural_review` and
@@ -362,13 +368,13 @@ Every file named directly by an evidence input or resolved from its selector MUS
 ## Existing evidence inputs used by authoring
 
 :::{req} authoring_inputs
-When `habeas author` assesses a subject with existing evidence, that evidence
-MUST only determine whether the subject needs assessment. Its inputs,
-determination, and rationale MUST NOT contribute to the mandatory input set
-defined by {cite}`requirements.authoring.mandatory_inputs` or otherwise be
-supplied to the model. A new assessment's evidence MUST record only the inputs
-supplied to it, so sources that an earlier assessment read but that no longer
-exist or are no longer relevant cannot block or shape reassessment.
+In a fresh assessment the model MUST receive no prior evidence. When the selected assessment kind uses
+precedent, the harness MUST supply the prior judgment and change information under
+{cite}`requirements.authoring.stale_inputs` separately from the current
+sources under {cite}`requirements.authoring.mandatory_inputs`. Each new
+criterion result MUST record its own observed dependencies. Mentioning an old
+input in the precedent or change information MUST NOT record a current
+observation of that input.
 :::
 
 ## FIXME examples
