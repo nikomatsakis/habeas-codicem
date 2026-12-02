@@ -1790,4 +1790,45 @@ mod tests {
             assert!(result.errors.is_empty(), "{:?}", result.errors);
         }
     }
+    // {test}`requirements.test-coverage.check.exceptions`
+    #[test]
+    fn coverage_exceptions_track_additional_review_inputs() {
+        let source = "//! :::{cite} habeas:coverage\n//! File rationale.\n//! :::\n// :::{cite} habeas:coverage\n// Function rationale.\n// :::\nfn a() {}\n";
+        let temp = fixture(source);
+        let root = temp.path();
+        fs::write(root.join("helper.txt"), "original helper").unwrap();
+        record(root, "a", 1, "same", vec![process(root, &[(7, 0)], 0)]);
+        reviews(root, json!(true));
+        let helper = crate::outline_input(root, "helper.txt", "").unwrap();
+        let outlines = OutlineCache::default();
+        let mut errors = Vec::new();
+        let references = crate::evidence::collect_references(root, &mut errors);
+        for item in citation_items(root, &BTreeMap::new(), &references, &outlines).into_values() {
+            // These are synthetic fixture records, not repository evidence.
+            let path = root.join(item.review_path());
+            let mut review: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            review["inputs"]
+                .as_array_mut()
+                .unwrap()
+                .push(helper.clone());
+            fs::write(path, serde_json::to_vec(&review).unwrap()).unwrap();
+        }
+        assert!(report(root).passed);
+        fs::write(root.join("helper.txt"), "changed helper").unwrap();
+        record(root, "a", 1, "same", vec![process(root, &[(7, 0)], 0)]);
+        let result = report(root);
+        assert!(!result.passed, "{}", result.text);
+        assert!(!result.text.contains("stale coverage"), "{}", result.text);
+        assert!(
+            result.text.contains("helper.txt") && result.text.contains("changed"),
+            "{}",
+            result.text
+        );
+        assert!(
+            result.text.contains("code.rs: 0/1 (0.0%) — FAIL"),
+            "{}",
+            result.text
+        );
+    }
 }

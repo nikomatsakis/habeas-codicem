@@ -717,9 +717,56 @@ mod tests {
     }
 
     // {test}`requirements.sdk.validation-cache.set_agent`
+    // {test}`requirements.sdk.graph.search.source_identity.unconfigured`
+    #[tokio::test]
+    async fn unconfigured_sources_leave_graph_reads_available_without_source_lookups() {
+        let mut domain = TestDomain::default();
+        let node = domain.cache().intern_node(TestNode { id: 9 });
+        let (backend, server) = local_backend(vec![
+            ("read_node", serde_json::json!({"node": node})),
+            ("submit_result", serde_json::json!({"result": true})),
+        ]);
+        domain.2.set_agent(backend);
+        let record = validation::Validator::new(&domain)
+            .verify(Question(true, node))
+            .await
+            .unwrap();
+        assert!(*record.output());
+        assert!(domain.1.lock().unwrap().is_empty());
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        let names: Vec<_> = requests[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"read_node"));
+        for name in [
+            "list_sources",
+            "outline_source",
+            "search_text",
+            "search_structure",
+            "finish_search",
+        ] {
+            assert!(!names.contains(&name));
+        }
+        assert!(
+            requests[1]["input"]
+                .to_string()
+                .contains("a source snapshot")
+        );
+    }
+
+    // {test}`requirements.sdk.validation-cache.set_agent`
     #[tokio::test]
     async fn installing_an_agent_after_discovery_preserves_the_cache() {
         let mut domain = TestDomain::default();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("cached.txt");
+        std::fs::write(&path, "original snapshot").unwrap();
+        let snapshot = crate::outline::OutlineContent::from_path(domain.cache(), &path).unwrap();
+        std::fs::write(&path, "later disk contents").unwrap();
         let discovery = domain.clone();
         let node = discovery.cache().intern_node(TestNode { id: 9 });
         let (first, first_server) = local_backend(vec![(
@@ -732,6 +779,12 @@ mod tests {
         let earlier = domain.clone();
         domain.2.set_agent(second);
         let later = domain.clone();
+        for handle in [&domain, &discovery, &earlier, &later] {
+            let retained =
+                crate::outline::OutlineContent::from_path(handle.cache(), &path).unwrap();
+            assert_eq!(retained.text(), "original snapshot");
+            assert_eq!(retained.fingerprint(), snapshot.fingerprint());
+        }
         assert!(discovery.2.agent.is_none());
         assert!(Arc::ptr_eq(
             later.2.agent.as_ref().unwrap(),
@@ -1539,86 +1592,97 @@ mod tests {
                     serde_json::from_slice::<Value>(&bytes[header_end..header_end + length])
                         .unwrap(),
                 );
-                let (name, arguments) = match turn % 16 {
-                    0 => ("list_sources", serde_json::json!({})),
-                    1 => ("read_node", serde_json::json!({"node":"unknown"})),
-                    2 => {
-                        let listing: Value =
-                            serde_json::from_str(last_output(&requests[turn - 1])).unwrap();
-                        ("read_node", listing["files"][selected_index].clone())
-                    }
-                    3 | 4 => (
-                        "search_text",
-                        serde_json::json!({"pattern":"no matching line"}),
-                    ),
-                    6 => {
-                        let ids = [turn - 2, turn - 1].map(|i| {
-                            let args: Value =
-                                serde_json::from_str(last_output(&requests[i])).unwrap();
-                            args["search_id"].as_str().unwrap().to_owned()
-                        });
-                        assert_ne!(ids[0], ids[1]);
-                        let retry = last_output(&requests[turn]);
-                        assert!(retry.contains("Call finish_search for every open search_id"));
-                        assert!(ids.iter().all(|id| retry.contains(id)));
-                        ("prose", Value::Null)
-                    }
-                    step @ 7..=8 => {
-                        if step == 7 {
-                            assert!(
-                                requests[turn]["input"].to_string().contains(
+                let (name, arguments) =
+                    match turn % 16 {
+                        0 => ("list_sources", serde_json::json!({})),
+                        1 => ("read_node", serde_json::json!({"node":"unknown"})),
+                        2 => {
+                            let listing: Value =
+                                serde_json::from_str(last_output(&requests[turn - 1])).unwrap();
+                            ("read_node", listing["files"][selected_index].clone())
+                        }
+                        3 | 4 => (
+                            "search_text",
+                            serde_json::json!({"pattern":"no matching line"}),
+                        ),
+                        6 => {
+                            let ids = [turn - 2, turn - 1].map(|i| {
+                                let args: Value =
+                                    serde_json::from_str(last_output(&requests[i])).unwrap();
+                                args["search_id"].as_str().unwrap().to_owned()
+                            });
+                            assert_ne!(ids[0], ids[1]);
+                            let retry = last_output(&requests[turn]);
+                            assert!(retry.contains("Call finish_search for every open search_id"));
+                            assert!(ids.iter().all(|id| retry.contains(id)));
+                            ("prose", Value::Null)
+                        }
+                        step @ 7..=8 => {
+                            if step == 7 {
+                                assert!(
+                                    requests[turn]["input"].as_array().unwrap().iter().any(
+                                        |message| message["role"] == "assistant"
+                                            && message["content"]
+                                                .to_string()
+                                                .contains("Tentative result")
+                                    ),
+                                    "{}",
+                                    requests[turn]
+                                );
+                                assert!(requests[turn]["input"].to_string().contains(
                                     "Reminder: you MUST invoke submit_result exactly once"
-                                )
-                            );
+                                ));
+                            }
+                            let empty: Value =
+                                serde_json::from_str(last_output(&requests[turn - 3])).unwrap();
+                            assert_eq!(empty.get("instructions").is_some(), step == 7);
+                            (
+                                "finish_search",
+                                serde_json::json!({"search_id":empty["search_id"],"used":[]}),
+                            )
                         }
-                        let empty: Value =
-                            serde_json::from_str(last_output(&requests[turn - 3])).unwrap();
-                        assert_eq!(empty.get("instructions").is_some(), step == 7);
-                        (
-                            "finish_search",
-                            serde_json::json!({"search_id":empty["search_id"],"used":[]}),
-                        )
-                    }
-                    9 => ("search_text", serde_json::json!({"pattern":"^excerpt "})),
-                    step @ 10..=13 => {
-                        if step == 10 {
-                            page = serde_json::from_str(last_output(&requests[turn])).unwrap();
-                            assert_eq!(page["matches"].as_array().unwrap().len(), 3);
+                        9 => ("search_text", serde_json::json!({"pattern":"^excerpt "})),
+                        step @ 10..=13 => {
+                            if step == 10 {
+                                page = serde_json::from_str(last_output(&requests[turn])).unwrap();
+                                assert_eq!(page["matches"].as_array().unwrap().len(), 3);
+                            }
+                            if step == 12 {
+                                assert!(
+                                    last_output(&requests[turn]).contains("unknown search tag")
+                                );
+                            }
+                            let tag = |file: &str| {
+                                page["matches"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .find(|hit| hit["excerpt"] == format!("excerpt {file}"))
+                                    .unwrap()["tag"]
+                                    .clone()
+                            };
+                            let used = match step {
+                                11 => serde_json::json!([tag("unused.txt"), "invalid"]),
+                                12 => serde_json::json!([tag("beta.txt"), tag("beta.txt")]),
+                                13 => serde_json::json!([tag("beta.txt")]),
+                                _ => serde_json::json!([tag("alpha.txt")]),
+                            };
+                            (
+                                "finish_search",
+                                serde_json::json!({"search_id":page["search_id"], "used":used}),
+                            )
                         }
-                        if step == 12 {
-                            assert!(last_output(&requests[turn]).contains("unknown search tag"));
-                        }
-                        let tag = |file: &str| {
-                            page["matches"]
+                        14 => {
+                            let hit = page["matches"]
                                 .as_array()
                                 .unwrap()
                                 .iter()
-                                .find(|hit| hit["excerpt"] == format!("excerpt {file}"))
-                                .unwrap()["tag"]
-                                .clone()
-                        };
-                        let used = match step {
-                            11 => serde_json::json!([tag("unused.txt"), "invalid"]),
-                            12 => serde_json::json!([tag("beta.txt"), tag("beta.txt")]),
-                            13 => serde_json::json!([tag("beta.txt")]),
-                            _ => serde_json::json!([tag("alpha.txt")]),
-                        };
-                        (
-                            "finish_search",
-                            serde_json::json!({"search_id":page["search_id"], "used":used}),
-                        )
-                    }
-                    14 => {
-                        let hit = page["matches"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .find(|hit| hit["excerpt"] == "excerpt unused.txt")
-                            .unwrap();
-                        ("read_node", serde_json::json!({"node": hit["node"]}))
-                    }
-                    _ => ("submit_result", serde_json::json!({"result":true})),
-                };
+                                .find(|hit| hit["excerpt"] == "excerpt unused.txt")
+                                .unwrap();
+                            ("read_node", serde_json::json!({"node": hit["node"]}))
+                        }
+                        _ => ("submit_result", serde_json::json!({"result":true})),
+                    };
                 let reply = if name == "prose" {
                     serde_json::json!({"type":"message","id":format!("msg_{turn}"),"role":"assistant","status":"completed","content":[{"type":"output_text","text":"Tentative result","annotations":[]}]})
                 } else {

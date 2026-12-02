@@ -22,6 +22,12 @@ const SEARCH_TEXT: &str = "search_text";
 const SEARCH_STRUCTURE: &str = "search_structure";
 const FINISH_SEARCH: &str = "finish_search";
 
+// Test-scoped counts of search-page registration and excerpt-dependency creation.
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static SEARCH_ACCOUNTING: std::cell::Cell<(usize, usize)>;
+}
+
 pub(super) const TOOL_NAMES: &[&str] = &[
     LIST_SOURCES,
     OUTLINE_SOURCE,
@@ -89,6 +95,11 @@ fn excerpt_dependencies<D: crate::domain::Domain>(
     hit: &crate::sources::SearchHit<NodeId<D>>,
     spans: &[crate::outline::Span],
 ) -> io::Result<Vec<Dependency<NodeId<D>, D::EdgeLabel>>> {
+    #[cfg(test)]
+    let _ = SEARCH_ACCOUNTING.try_with(|counts| {
+        let (sessions, excerpts) = counts.get();
+        counts.set((sessions, excerpts + 1));
+    });
     let mut inputs = vec![Dependency::Node(hit.node, hit.item.fingerprint())];
     for item in hit.item.excerpt_items(spans) {
         let node = project.intern_source(item.id())?;
@@ -270,30 +281,50 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("src/nested")).unwrap();
         std::fs::create_dir_all(root.path().join("src-old")).unwrap();
+        std::fs::create_dir_all(root.path().join("ignored/nested")).unwrap();
+        std::fs::create_dir_all(root.path().join(".git")).unwrap();
         for file in [
             "root.txt",
             "src/one.txt",
             "src/nested/two.txt",
             "src-old/three.txt",
             "src/hidden.txt",
+            "src/nested/hidden.txt",
+            "ignored/nested/secret.txt",
+            ".git/secret.txt",
         ] {
             std::fs::write(root.path().join(file), "hit\n").unwrap();
         }
-        std::fs::write(root.path().join(".gitignore"), "hidden.txt\n").unwrap();
+        std::fs::write(root.path().join(".gitignore"), "hidden.txt\nignored/\n").unwrap();
+        std::fs::write(root.path().join("src/nested/.gitignore"), "!hidden.txt\n").unwrap();
         let tools = ProjectSources::new(project(""), Sources::new(root.path()));
         let mut session = SessionTools::new(tools.session());
         for tool in ["search_text", "search_structure"] {
+            let invalid = if tool == "search_text" {
+                json!({"path":"../", "pattern":"hit"})
+            } else {
+                json!({"path":"../", "language":"plain-text", "rule":{"rule":{"kind":"word"}}})
+            };
+            assert!(session.dispatch(tool, &invalid).await.is_err());
             for (scope, expected) in [
                 (
                     None,
                     vec![
                         "root.txt",
                         "src-old/three.txt",
+                        "src/nested/hidden.txt",
                         "src/nested/two.txt",
                         "src/one.txt",
                     ],
                 ),
-                (Some("src"), vec!["src/nested/two.txt", "src/one.txt"]),
+                (
+                    Some("src"),
+                    vec!["src/nested/hidden.txt", "src/nested/two.txt", "src/one.txt"],
+                ),
+                (Some("src/hidden.txt"), vec![]),
+                (Some("ignored"), vec![]),
+                (Some("ignored/nested"), vec![]),
+                (Some(".git"), vec![]),
                 (Some("src/one.txt"), vec!["src/one.txt"]),
             ] {
                 let mut args = if tool == "search_text" {
@@ -757,6 +788,10 @@ mod tests {
             matches.iter().map(|m| m["tag"].as_str().unwrap()).collect();
         assert_eq!(result.input_count, matches.len());
         assert!(matches.len() > 1);
+        assert!(
+            tags.iter()
+                .all(|tag| tag.len() <= matches.len().to_string().len())
+        );
         assert_eq!(tags.len(), matches.len());
         assert!(first.get("instructions").is_none());
         assert!(result.dependencies.is_empty());
@@ -778,10 +813,25 @@ mod tests {
         assert!(peer.dispatch("get_next_page", &next).await.is_err());
         std::fs::write(&path, "changed after search").unwrap();
         let delivery = session.dispatch("get_next_page", &next).await.unwrap();
+        let outstanding_before_replay = session.outstanding_searches();
+        let replay = session.dispatch("get_next_page", &next).await.unwrap();
+        assert_eq!(replay.text, delivery.text);
+        assert_eq!(session.outstanding_searches(), outstanding_before_replay);
         let second: Value = serde_json::from_str(&delivery.text).unwrap();
         assert_eq!(
             delivery.input_count,
             second["matches"].as_array().unwrap().len()
+        );
+        let second_matches = second["matches"].as_array().unwrap();
+        let second_tags: std::collections::BTreeSet<_> = second_matches
+            .iter()
+            .map(|m| m["tag"].as_str().unwrap())
+            .collect();
+        assert_eq!(second_tags.len(), second_matches.len());
+        assert!(
+            second_tags
+                .iter()
+                .all(|tag| tag.len() <= second_matches.len().to_string().len())
         );
         assert!(second.get("instructions").is_none());
         assert_ne!(first["search_id"], second["search_id"]);
@@ -875,6 +925,7 @@ mod tests {
     // {test}`requirements.sdk.graph.search.search_structure.mcp`
     // {test}`requirements.sdk.graph.running-criteria.UsageStats`
     #[tokio::test]
+    // {test}`requirements.sdk.graph.search.finish_search.behavior.tags`
     async fn structural_search_counts_each_visible_excerpt_across_pages() {
         let root = tempfile::tempdir().unwrap();
         let code: String = (0..200)
@@ -887,6 +938,16 @@ mod tests {
             domain: domain.clone().into(),
         };
         let mut session = SessionTools::new(tools.session());
+        assert!(
+            session
+                .dispatch(
+                    "search_structure",
+                    &json!({"language":"unknown", "rule":{"rule":{"kind":"missing"}}})
+                )
+                .await
+                .is_err()
+        );
+        assert!(session.outstanding_searches().is_empty());
         let mut delivery = session
             .dispatch(
                 "search_structure",
@@ -1000,6 +1061,88 @@ mod tests {
         }
         assert!(pages > 1);
         assert_eq!(count, lines.len());
+    }
+
+    // {test}`requirements.sdk.graph.search.agent_search_accounting.direct`
+    #[tokio::test]
+    async fn direct_searches_leave_active_dependency_accounting_unchanged() {
+        SEARCH_ACCOUNTING
+            .scope(std::cell::Cell::new((0, 0)), async {
+                let root = tempfile::tempdir().unwrap();
+                std::fs::write(root.path().join("code.rs"), "fn check() { call(); }\n").unwrap();
+                let tools =
+                    ProjectSources::new(project("control contents"), Sources::new(root.path()));
+                let cx = ValidationContext::new(
+                    tools.domain.as_ref(),
+                    tools.domain.cache().intern_node("criterion".into()),
+                );
+                assert!(cx.dependencies().is_empty());
+                let control = tools.domain.cache().intern_node("control".into());
+                cx.read(&control).unwrap();
+                let expected = vec![Dependency::Node(
+                    control,
+                    Content::Text("control contents".into()).fingerprint(),
+                )];
+                assert_eq!(
+                    cx.dependencies(),
+                    expected,
+                    "the accounting observer records a real read"
+                );
+                let mut observer = SessionTools::new(tools.session());
+                let text = tools
+                    .search_text(&TextQuery::new("call".into()))
+                    .await
+                    .unwrap();
+                assert_eq!(text.matches.len(), 1);
+                assert_eq!(cx.dependencies(), expected);
+                assert!(observer.outstanding_searches().is_empty());
+                assert_eq!(SEARCH_ACCOUNTING.with(std::cell::Cell::get), (0, 0));
+                let query = StructuralQuery::new(
+                    "rust".into(),
+                    json!({"rule":{"pattern":"call()"}})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                );
+                let structural = tools.search_structure(&query).await.unwrap();
+                assert_eq!(structural.matches.len(), 1);
+                assert_eq!(cx.dependencies(), expected);
+                assert!(observer.outstanding_searches().is_empty());
+                assert_eq!(SEARCH_ACCOUNTING.with(std::cell::Cell::get), (0, 0));
+                let record = cx.finish(CriterionVersion::new("v1"), true).unwrap();
+                assert_eq!(
+                    record.dependencies,
+                    vec![Dependency::Node(
+                        "control".to_owned(),
+                        Content::Text("control contents".into()).fingerprint()
+                    )]
+                );
+
+                // Prove the probes observe the actual agent path using these sources.
+                for (name, arguments) in [
+                    ("search_text", json!({"pattern":"call"})),
+                    (
+                        "search_structure",
+                        json!({"language":"rust", "rule":{"rule":{"pattern":"call()"}}}),
+                    ),
+                ] {
+                    let delivery = observer.dispatch(name, &arguments).await.unwrap();
+                    let page: Value = serde_json::from_str(&delivery.text).unwrap();
+                    assert!(!observer.outstanding_searches().is_empty());
+                    let finished = observer
+                        .dispatch(
+                            "finish_search",
+                            &json!({
+                                "search_id":page["search_id"], "used":["1"]
+                            }),
+                        )
+                        .await
+                        .unwrap();
+                    assert!(!finished.dependencies.is_empty());
+                }
+                assert_eq!(SEARCH_ACCOUNTING.with(std::cell::Cell::get), (2, 2));
+            })
+            .await;
     }
 
     // {test}`requirements.sdk.graph.search.agent_search_accounting.direct`
@@ -1351,10 +1494,13 @@ mod tests {
         let code = "const A: &str = \"éhit\"; const B: &str = \"hit hit\";";
         std::fs::write(root.path().join("code.rs"), code).unwrap();
         let project = ProjectSources::new(project(""), Sources::new(root.path()));
+        let observer = SessionTools::new(project.session());
+        assert!(observer.outstanding_searches().is_empty());
         let results = project
             .search_text(&TextQuery::new("hit".into()))
             .await
             .unwrap();
+        assert!(observer.outstanding_searches().is_empty());
         assert_eq!(
             results
                 .matches
@@ -1753,6 +1899,33 @@ mod tests {
         assert_eq!(changed.output(), "second");
     }
 
+    // {test}`requirements.sdk.sources.provider_observations`
+    #[test]
+    fn repeated_source_reads_deduplicate_only_identical_observations() {
+        let domain = project("original");
+        let cx = ValidationContext::new(&domain, domain.cache().intern_node("subject".into()));
+        let address = OutlineData::new("source.txt", String::new()).unwrap();
+        let first = cx.read_source(&address).unwrap().fingerprint();
+        assert_eq!(cx.read_source(&address).unwrap().fingerprint(), first);
+        assert_eq!(cx.dependencies().len(), 1);
+        domain.0.lock().unwrap().text = "changed".into();
+        let second = cx.read_source(&address).unwrap().fingerprint();
+        assert_ne!(first, second);
+        let node = "source-node".to_owned();
+        let record = cx.finish(CriterionVersion::new("v1"), true).unwrap();
+        assert_eq!(record.dependencies.len(), 2);
+        assert!(
+            record
+                .dependencies
+                .contains(&Dependency::Node(node.clone(), first))
+        );
+        assert!(
+            record
+                .dependencies
+                .contains(&Dependency::Node(node, second))
+        );
+    }
+
     // {test}`requirements.sdk.graph.validation-context.read_source.fn`
     // {test}`requirements.sdk.graph.validation-context.read_source.behavior`
     // {test}`requirements.sdk.graph.validation-context.read_source.inputs`
@@ -2107,6 +2280,7 @@ where
         Some(self.tools)
     }
 
+    // {impl}`requirements.sdk.graph.search.agent_search.scope`
     // {impl}`requirements.sdk.graph.validation-context.list_sources.mcp`
     // {impl}`requirements.sdk.graph.validation-context.list_sources.mcp.description`
     // {impl}`requirements.sdk.graph.validation-context.outline_source.mcp`
@@ -2155,6 +2329,7 @@ where
     // {impl}`requirements.sdk.graph.validation-context.read_source.inputs`
     // {impl}`requirements.sdk.graph.validation-context.pages.inputs`
     // {impl}`requirements.sdk.sources.redaction`
+    // {impl}`requirements.sdk.graph.search.agent_search.scope`
     fn dispatch<'a>(
         &'a mut self,
         name: &'a str,

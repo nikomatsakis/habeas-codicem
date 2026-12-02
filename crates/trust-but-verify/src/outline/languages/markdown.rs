@@ -42,6 +42,7 @@ const KINDS: &[KindRule] = &[
     KindRule::new("fenced_code_block", "block", NameRule::Anonymous),
 ];
 
+// {impl}`requirements.sdk.sources.markdown.fingerprints`
 // {impl}`requirements.references.outline_comments`
 // {impl}`requirements.references.structural_hash`
 // {impl}`requirements.sdk.sources.markdown.attachments`

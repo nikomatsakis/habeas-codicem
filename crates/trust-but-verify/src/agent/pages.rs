@@ -114,10 +114,16 @@ impl<N: Clone, L: Clone> Pages<N, L> {
     // {impl}`requirements.sdk.graph.search.search_structure.mcp`
     // {impl}`requirements.sdk.graph.search.finish_search.behavior`
     // {impl}`requirements.sdk.graph.search.agent_search_accounting`
+    // {impl}`requirements.sdk.graph.search.finish_search.behavior.tags`
     pub(super) fn search(
         &mut self,
         results: crate::sources::SearchResults<SearchEntry<N, L>>,
     ) -> ToolDelivery<N, L> {
+        #[cfg(test)]
+        let _ = super::project_sources::SEARCH_ACCOUNTING.try_with(|counts| {
+            let (sessions, excerpts) = counts.get();
+            counts.set((sessions + 1, excerpts));
+        });
         let complete = results.complete;
         let entries = results.matches;
         let first_search = self.searches.is_empty();

@@ -46,6 +46,8 @@ struct Review<'a> {
     sources: &'a AssessmentSources,
     node: NodeId<HabeasDomain>,
     criterion: CriterionPath,
+    rejection: &'a std::sync::Mutex<line_numbers::Rejection>,
+    inputs: Option<&'a [Value]>,
 }
 
 impl Review<'_> {
@@ -57,8 +59,8 @@ impl Review<'_> {
         use std::collections::{BTreeSet, HashSet};
         let graph = cx.graph();
         let mandatory: HashSet<_> = self
-            .sources
-            .mandatory_inputs()
+            .inputs
+            .unwrap_or_else(|| self.sources.mandatory_inputs())
             .iter()
             .filter_map(InputSelector::from_input)
             .map(|selector| graph.cache().intern_node(HabeasNode::from(&selector)))
@@ -108,6 +110,8 @@ impl Review<'_> {
     }
 
     // {impl}`requirements.authoring.line_numbers.citation`
+    // {impl}`requirements.authoring.line_numbers.rejection`
+    // {impl}`requirements.authoring.line_numbers.resubmission`
     // {impl}`requirements.authoring.behavioral_review`
     async fn ask<R>(
         &self,
@@ -119,13 +123,13 @@ impl Review<'_> {
         R: Serialize + serde::de::DeserializeOwned + JsonSchema + Send,
     {
         let mut corrected = false;
-        let mut rejection = line_numbers::Rejection::default();
         let citation_review = matches!(self.sources.subject_kind, AssessmentKind::Citation(_));
         let request = cx
             .ask::<R>()
             .context(prompt.system)
             .message(prompt.subject)
             .vet_answer(|answer| {
+                let mut rejection = self.rejection.lock().expect("rejection state poisoned");
                 let value = serde_json::to_value(answer)?;
                 let resubmitted = !citation_review && rejection.resubmitted(&value).is_some();
                 if !resubmitted {
@@ -172,10 +176,15 @@ impl Review<'_> {
             })
             .contents_of_current_node();
         let mut request = request;
-        if matches!(self.sources.subject_kind, AssessmentKind::Definition(..)) {
+        if self.inputs.is_none()
+            && matches!(self.sources.subject_kind, AssessmentKind::Definition(..))
+        {
             request = request.contents_of_successors(HabeasEdgeLabel::Mandatory);
         } else {
-            for input in self.sources.mandatory_inputs() {
+            for input in self
+                .inputs
+                .unwrap_or_else(|| self.sources.mandatory_inputs())
+            {
                 if let Some(selector) = InputSelector::from_input(input) {
                     let node = cx.graph().cache().intern_node(HabeasNode::from(&selector));
                     if node != self.node {
@@ -184,8 +193,14 @@ impl Review<'_> {
                 }
             }
         }
-        let result = serde_json::to_value(request.await?).map_err(ValidationError::Output)?;
-        Ok(rejection.resubmitted(&result).unwrap_or(result))
+        let answer = request.await;
+        let result = serde_json::to_value(answer?).map_err(ValidationError::Output)?;
+        Ok(self
+            .rejection
+            .lock()
+            .expect("rejection state poisoned")
+            .resubmitted(&result)
+            .unwrap_or(result))
     }
 }
 
@@ -200,6 +215,8 @@ impl Criterion<HabeasDomain> for Review<'_> {
     fn version(&self) -> CriterionVersion {
         crate::sdk::review_version()
     }
+    // {impl}`requirements.authoring.structural_review`
+    // {impl}`requirements.authoring.behavioral_review`
     async fn execute(
         self,
         cx: &mut ValidationContext<'_, HabeasDomain>,
@@ -215,27 +232,35 @@ impl Criterion<HabeasDomain> for Review<'_> {
         }
         // The SDK supplies node bodies at delivery. The task message carries only
         // addresses and metadata alongside those bodies.
-        let annotations: Vec<_> = self
-            .sources
-            .model_mandatory_inputs()
-            .into_iter()
-            .map(|mut input| {
-                if let Some(selector) = InputSelector::from_input(&input) {
-                    let data = HabeasNode::from(&selector);
-                    let mut metadata =
-                        json!({"node": graph.cache().intern_node(data.clone()), "data": data});
-                    if let Some(issues) = input.get_mut("github_issues") {
-                        metadata["github_issues"] = issues.take();
+        let annotate = |inputs: Vec<Value>| -> Vec<Value> {
+            inputs
+                .into_iter()
+                .map(|mut input| {
+                    if let Some(selector) = InputSelector::from_input(&input) {
+                        let data = HabeasNode::from(&selector);
+                        let mut metadata =
+                            json!({"node": graph.cache().intern_node(data.clone()), "data": data});
+                        if let Some(issues) = input.get_mut("github_issues") {
+                            metadata["github_issues"] = issues.take();
+                        }
+                        metadata
+                    } else {
+                        input
                     }
-                    metadata
-                } else {
-                    input
-                }
-            })
-            .collect();
+                })
+                .collect()
+        };
+        let annotations = annotate(
+            self.inputs
+                .map_or_else(|| self.sources.model_mandatory_inputs(), <[Value]>::to_vec),
+        );
         let site = matches!(self.sources.subject_kind, AssessmentKind::Site(..));
-        let prompt = initial_prompt_with_inputs(self.sources, &annotations)
-            .map_err(ValidationError::Graph)?;
+        let prompt = if self.inputs.is_some() {
+            initial_prompt_for_check(self.sources, &annotations, false)
+        } else {
+            initial_prompt_with_inputs(self.sources, &annotations)
+        }
+        .map_err(ValidationError::Graph)?;
         if site {
             self.ask::<SiteAnswer>(cx, prompt, |v| site_submission(v).map(drop))
                 .await
@@ -423,17 +448,51 @@ async fn run(
         validator: trust_but_verify::graph::Validator::new(&graph),
         log: usage,
     };
+    let rejection = std::sync::Mutex::new(line_numbers::Rejection::default());
     let result = async {
         let verified = assessment
             .validator
             .verify(Review {
                 sources,
-                criterion,
+                criterion: criterion.clone(),
                 node,
+                rejection: &rejection,
+                inputs: None,
             })
-            .await?;
+            .await;
+        // Release the warmup peer after the first conversation, including a
+        // provider failure, but never claim a cache warmup without an attempt.
+        assessment.log.observe_usage(assessment.validator.usage());
+        let verified = verified?;
         let mut answer = verified.output().clone();
         let mut dependencies = verified.dependencies().to_vec();
+        if let Some(inputs) = &sources.behavioral_inputs {
+            // A fresh context tracks what this conversation actually receives,
+            // even when a prior check already read the same source or definition.
+            let behavioral = assessment
+                .validator
+                .verify(Review {
+                    sources,
+                    criterion,
+                    node,
+                    rejection: &rejection,
+                    inputs: Some(inputs),
+                })
+                .await?;
+            let combined = corrections::AssessmentResult::combine(
+                serde_json::from_value(answer).map_err(|e| ValidationError::Graph(e.into()))?,
+                serde_json::from_value(behavioral.output().clone())
+                    .map_err(|e| ValidationError::Graph(e.into()))?,
+            )
+            .map_err(ValidationError::Graph)?;
+            answer =
+                serde_json::to_value(combined).map_err(|e| ValidationError::Graph(e.into()))?;
+            for dependency in behavioral.dependencies() {
+                if !dependencies.contains(dependency) {
+                    dependencies.push(dependency.clone());
+                }
+            }
+        }
         review_tracking_issues(
             sources,
             &graph,

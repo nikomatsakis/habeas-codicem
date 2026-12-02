@@ -83,6 +83,44 @@ pub(crate) enum AssessmentResult {
     },
 }
 impl AssessmentResult {
+    // {impl}`requirements.ci.outcomes`
+    // {impl}`requirements.authoring.structural_review`
+    // {impl}`requirements.authoring.behavioral_review`
+    pub(crate) fn combine(structural: Self, behavioral: Self) -> io::Result<Self> {
+        let (_, structural_reason) = structural.evidence()?;
+        let (_, behavioral_reason) = behavioral.evidence()?;
+        let rationale = format!(
+            "Structural check:\n{structural_reason}\n\nBehavioral check:\n{behavioral_reason}"
+        );
+        let mut corrections = Vec::new();
+        let mut entries = BTreeSet::new();
+        for result in [structural, behavioral] {
+            match result {
+                Self::Failed { corrections: found } => corrections.extend(found),
+                Self::AcknowledgedGap { entries: found, .. } => entries.extend(found),
+                Self::Success { .. } => {}
+            }
+        }
+        if let Some(first) = corrections.first_mut() {
+            match first {
+                Correction::Manual {
+                    rationale: detail, ..
+                }
+                | Correction::AddReference {
+                    rationale: detail, ..
+                } => *detail = rationale,
+            }
+            Ok(Self::Failed { corrections })
+        } else if entries.is_empty() {
+            Ok(Self::Success { rationale })
+        } else {
+            Ok(Self::AcknowledgedGap {
+                entries: entries.into_iter().collect(),
+                rationale,
+            })
+        }
+    }
+
     // {impl}`requirements.authoring.persistence.corrections`
     pub(crate) fn evidence(&self) -> io::Result<(Judgment, String)> {
         let valid = |s: &str| !s.trim().is_empty();
@@ -462,4 +500,62 @@ fn marker_insertion(
         (offset, prefix)
     };
     Ok((offset, format!("{prefix}{open} {marker}{close}{newline}")))
+}
+
+// {test}`requirements.ci.outcomes`
+// {test}`requirements.authoring.structural_review`
+// {test}`requirements.authoring.behavioral_review`
+#[test]
+fn independent_checks_require_both_successes_and_preserve_all_gaps() {
+    fn result(rank: u8, label: &str) -> AssessmentResult {
+        match rank {
+            0 => AssessmentResult::Failed {
+                corrections: vec![Correction::Manual {
+                    instruction: format!("Fix {label}"),
+                    rationale: format!("{label} gap"),
+                }],
+            },
+            1 => AssessmentResult::AcknowledgedGap {
+                entries: vec![label.into()],
+                rationale: format!("{label} acknowledged"),
+            },
+            _ => AssessmentResult::Success {
+                rationale: format!("{label} satisfied"),
+            },
+        }
+    }
+    for structural in 0..3 {
+        for behavioral in 0..3 {
+            let combined = AssessmentResult::combine(
+                result(structural, "structure"),
+                result(behavioral, "behavior"),
+            )
+            .unwrap();
+            let (judgment, rationale) = combined.evidence().unwrap();
+            assert!(rationale.contains("Structural check:"));
+            assert!(rationale.contains("Behavioral check:"));
+            assert!(rationale.contains("structure"));
+            assert!(rationale.contains("behavior"));
+            match structural.min(behavioral) {
+                0 => assert_eq!(judgment, Judgment::False),
+                1 => {
+                    let mut expected = Vec::new();
+                    if behavioral == 1 {
+                        expected.push("behavior".into());
+                    }
+                    if structural == 1 {
+                        expected.push("structure".into());
+                    }
+                    assert_eq!(judgment, Judgment::Fixme(expected));
+                }
+                _ => assert_eq!(judgment, Judgment::True),
+            }
+            if let AssessmentResult::Failed { corrections } = combined {
+                assert_eq!(
+                    corrections.len(),
+                    usize::from(structural == 0) + usize::from(behavioral == 0)
+                );
+            }
+        }
+    }
 }

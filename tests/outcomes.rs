@@ -145,6 +145,7 @@ fn judgments_round_trip_and_reject_invalid_fixme_shapes() {
 // {test}`requirements.examples.evidence`
 // {test}`requirements.ci.fixme_example_test_gaps`
 #[test]
+// {test}`requirements.ci.outcomes`
 fn fixme_examples_pass_without_test_references_but_true_examples_do_not() {
     let temp = fixture();
     let report = habeas::validate_repository(temp.path()).unwrap();
@@ -545,6 +546,7 @@ fn valid_fixme_remains_visible_in_status_info_and_book() {
 // {test}`requirements.references.evidence_coverage`
 // {test}`requirements.authoring.fixme_inputs`
 #[test]
+// {test}`requirements.ci.outcomes`
 fn editing_or_adding_a_fixme_makes_evidence_stale_without_requiring_source_reads() {
     let temp = fixture();
     let observed = temp.path().join("observed.rs");

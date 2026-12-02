@@ -55,6 +55,7 @@ impl<D: Domain> SourceProject<D> {
         Ok(item.with_path(relative))
     }
 
+    // {impl}`requirements.sdk.graph.search.agent_search_accounting.direct`
     // {impl}`requirements.sdk.graph.search.occurrence`
     pub async fn search_text(
         &self,
@@ -74,6 +75,7 @@ impl<D: Domain> SourceProject<D> {
         .await
     }
 
+    // {impl}`requirements.sdk.graph.search.agent_search_accounting.direct`
     // {impl}`requirements.sdk.graph.search.StructuralRule`
     // {impl}`requirements.sdk.sources.plain-text.structural_search.files`
     pub async fn search_structure(

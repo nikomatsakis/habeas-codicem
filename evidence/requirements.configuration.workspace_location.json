@@ -1,8 +1,8 @@
 {
   "requirement": "Habeas MUST search from its invocation directory upward for the nearest enclosing\n`habeas.toml`. It MUST use that file alone, without merging ancestor workspace\nfiles. A library operation given a project root MUST search from that root unless\nits current directory is inside the project, in which case it MUST start there.\nThe directory containing the selected file defines the base for its relative\npaths; it does not replace the Cargo and mdBook project root. A missing file MUST\nmean absent workspace settings. Discovery MUST report unreadable candidate files\nrather than silently selecting an ancestor. Loading MUST NOT create the file.",
   "determination": true,
-  "rationale": "Each obligation of `requirements.configuration.workspace_location` maps to a test with assertions that would catch a violation.\n\n- **Nearest enclosing file, searching upward, no merging.**\n  - `tests/configuration.rs#fn[workspace_discovery_uses_nearest_file_without_merging_or_rewriting_it]` first finds only the ancestor file, so the search does go upward. It then adds a nearer file and asserts `closest.path` is that file. The nearer file's allow list stays empty, so the ancestor's `allow = ['outer']` is not merged in.\n  - `tests/authoring_cli.rs#fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]` runs `author` from a nested directory with a parent `habeas.toml` that names a missing default. The request uses `workspace-model`, so the nested file is used alone.\n  - `tests/commands.rs#fn[status_loads_nearest_workspace_file_without_validating_authoring]` runs `status` from the nested directory. The nested file is invalid TOML and the root file is valid. The output names the nested path, so the nested file is the one selected.\n- **Library operation given a project root.**\n  - In-process calls such as `load_workspace_config(&project)` and `validate_repository(&root)` run with a current directory outside the temp project. They find the file by starting at the supplied root. An implementation that ignored the root would miss it.\n  - When the current directory is inside the project, the `status` subprocess is run from `src/nested`. `status` goes through `setup::project_root` and then the library. The assertion that the nested invalid file is reported shows that the search starts at the current directory and not at the root.\n  - I read `workspace_document` in `src/config.rs` only to confirm that `status` reaches this path. The expected behavior comes from the requirement text.\n- **Directory of the selected file is the base for relative paths, not the project root.**\n  - `closest.root` is asserted equal to the file's parent directory in `workspace_discovery_uses_nearest_file_without_merging_or_rewriting_it`.\n  - `src/authoring/access.rs#mod[tests]/fn[evidence_rules_are_relative_to_the_selected_workspace_file]` puts the workspace file above the project. `allow = ['allowed.txt']` resolves to the file above the project, and `disallow = ['project/denied.txt']` blocks the file inside the project. The unrelated `project/allowed.txt` is still accepted, so the base is the file's directory.\n- **Missing file means absent settings.** `load_workspace_config(...).unwrap().is_none()` and `load_workspace_evidence(...).is_none()` are asserted after the files are removed and for an empty directory.\n- **Unreadable candidates are reported, not skipped.** `tests/configuration.rs#fn[unreadable_configuration_files_are_reported_instead_of_skipped]` makes `project/habeas.toml` a directory while a valid ancestor file exists. Both loaders must return an error naming that path, so they cannot fall back to the ancestor. Malformed TOML in the nearest file is also reported, with its path, in the discovery test.\n- **Loading does not create the file.** The empty directory still has zero entries after both loaders run. The authoring test checks that no user configuration is created and that neither workspace file changes. The discovery test checks the file content is unchanged after loading.\n\nI found no untested obligation, no wrong expectation, and no marking gap.",
-  "references": "096b49b6af2d9929ebeb6ea9b500f8515ad7899a6c955b46698c73ac461e3eb7",
+  "rationale": "Structural check:\nThe structural obligations of `requirements.configuration.workspace_location` are supported. `src/config.rs#fn[workspace_document]` accepts the project root separately from the discovery start, selects the current directory only when it is inside that root, and returns one selected path and document rather than a collection of ancestor configurations. `src/config.rs#struct[LoadedWorkspaceConfig]` retains both the selected file path and its base directory; `src/config.rs#fn[load_workspace_config]` and `src/config.rs#fn[load_workspace_evidence]` derive that base from the selected file's parent and represent absent settings with `Option`. `src/authoring/access.rs#fn[load_policy]` resolves configured evidence paths against that base. The workspace base does not replace the project root: `src/evidence.rs#fn[inspect_repository_with_progress]` passes the project root to workspace loading but continues using the original canonicalized root for book discovery, evidence storage, and repository inspection. No particular additional signature, ownership model, or interface delegation is required by the declaration, and no refining declaration delegates a structural obligation here. Supplied tests, including `tests/configuration.rs#fn[workspace_discovery_uses_nearest_file_without_merging_or_rewriting_it]` and `tests/configuration.rs#fn[unreadable_configuration_files_are_reported_instead_of_skipped]`, provide relevant evidence without a structural testing gap. This is a structural success only; discovery outcomes, unreadable-file handling, noncreation, and other observable behavior remain subject to the independent behavioral assessment.\n\nBehavioral check:\nThe tests adequately check `requirements.configuration.workspace_location`.\n\n- Upward search, nearest selection, and no ancestor merging are asserted in `tests/configuration.rs#fn[workspace_discovery_uses_nearest_file_without_merging_or_rewriting_it]`: discovery crosses directory levels, records the selected path and base, and leaves the ancestor's allow rule absent from the nearer configuration. Its final assertion checks absent workspace settings after removing both files.\n- Invocation-directory selection is exercised by `tests/authoring_cli.rs#fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]` and `tests/commands.rs#fn[status_loads_nearest_workspace_file_without_validating_authoring]`. The former asserts the nested configuration's model actually reaches the provider despite a conflicting parent default; the latter distinguishes nested and parent files using validation outcomes.\n- Library discovery starting from a supplied root outside the current project is exercised by the temporary-directory loader tests. The inside-project case is also covered through the nested authoring invocation: it selects the nested settings while successfully authoring a subject belonging to the Cargo/mdBook project. I inspected `src/main.rs#fn[main]` specifically to resolve whether this invocation supplies a project root to a library operation: the author command obtains `setup::project_root()` and passes it to `author_evidence_with_options`. Thus this is not merely a loader called with the nested directory as its project root.\n- The selected configuration directory as the relative-path base is checked behaviorally by `src/authoring/access.rs#mod[tests]/fn[evidence_rules_are_relative_to_the_selected_workspace_file]`: an ancestor-relative allow path resolves to the ancestor file, and an ancestor-relative disallow rule rejects the project file. The nested authoring test also verifies that selecting a different configuration directory does not replace the project root needed to find and author its subject.\n- Unreadable candidates must not fall back to ancestors: `tests/configuration.rs#fn[unreadable_configuration_files_are_reported_instead_of_skipped]` places an unreadable candidate over a valid ancestor, checks errors from both loaders, and asserts the candidate's path appears. Malformed nearer files are additionally tested by the discovery and status tests.\n- Loading without creating a workspace file is explicitly asserted for both loaders in the unreadable-configuration test, including an unchanged empty directory. The discovery test and nested authoring test additionally assert existing configuration contents remain unchanged.\n\nNo testing exemption or acknowledgment is needed.",
+  "references": "3a49c2ad272b9c9dd53d62303ba4f74fc310a08a66fc4b217ff69c40017c29ee",
   "inputs": [
     {
       "requirements": "requirements.configuration.workspace_location",
@@ -24,8 +24,48 @@
     },
     {
       "file": "src/authoring/access.rs",
+      "item": "fn[load_policy]",
+      "hash": "2fda3885e625d1d10d04ab3b359af0622f121e19f2faa3ff437d14ab94c74669"
+    },
+    {
+      "file": "src/authoring/access.rs",
       "item": "mod[tests]/fn[evidence_rules_are_relative_to_the_selected_workspace_file]",
       "hash": "54bd0e23011fa31c33486fca6e8fcd172d18609cf48b20914c92ec6477c5a2bc"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "struct[LoadedWorkspaceConfig]",
+      "hash": "4b8838291dc0d39b581ee5dfc82764501ab9e0f8357cc1a89d4fde699d081959"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "fn[load_workspace_config]",
+      "hash": "cc41d6285b024f38c2b6da100f7160de89bd4ff5d702e9e6dc214778121e7872"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "fn[load_workspace_evidence]",
+      "hash": "55a4844bf88c98810c76d5486185af127d895626d83a9de141ce59be82bbd93d"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "fn[workspace_document]",
+      "hash": "d298d9e7fb995bd5faa02227f14616fde1089e738f3c1d6e06c702f393fcc234"
+    },
+    {
+      "file": "src/evidence.rs",
+      "item": "fn[inspect_repository]",
+      "hash": "099721be82616919a987c094e264cf3a95e050f1e0d8ad30feef44c43a4e3e32"
+    },
+    {
+      "file": "src/evidence.rs",
+      "item": "fn[inspect_repository_with_progress]",
+      "hash": "fd209e6f6e8cb66297b29b14ac08f40e66e6f36cf4c4f2e3e7b538caefc9a469"
+    },
+    {
+      "file": "src/main.rs",
+      "item": "fn[main]/use@118842506675",
+      "hash": "1188425066753adbc843c210d52e91685623838c7019aff619a61ce6f920a749"
     },
     {
       "file": "tests/authoring_cli.rs",
@@ -53,14 +93,14 @@
       "hash": "ef6d907936f39ecf4c5d86b96a84c9519988f9370c0b695ec10d690c785f4a98"
     },
     {
-      "file": "src/main.rs",
-      "item": "fn[main]/use@118842506675",
-      "hash": "1188425066753adbc843c210d52e91685623838c7019aff619a61ce6f920a749"
+      "file": "tests/authoring_cli.rs",
+      "item": "fn[ordinary_repository_validation_is_independent_of_the_user_file]",
+      "hash": "123f04ca68dd33d4f847f85f7916a6449e2e5189e8495dbf0bdc8e5c30f7f991"
     },
     {
-      "file": "src/config.rs",
-      "item": "fn[workspace_document]",
-      "hash": "d298d9e7fb995bd5faa02227f14616fde1089e738f3c1d6e06c702f393fcc234"
+      "file": "src/main.rs",
+      "item": "fn[main]",
+      "hash": "990afeab8e01a217fe0ef5f943a2c19082b656ee4bf38ec0029a78bcb3d48e3f"
     }
   ],
   "format_version": 1,
@@ -73,7 +113,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "096b49b6af2d9929ebeb6ea9b500f8515ad7899a6c955b46698c73ac461e3eb7"
+          "value": "3a49c2ad272b9c9dd53d62303ba4f74fc310a08a66fc4b217ff69c40017c29ee"
         }
       ]
     },
@@ -85,7 +125,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "5280b99ddc7c604b27310f2dda45096e1c26ed5c6c4323c4b62ffe5c4b09e281"
+          "value": "8d923cd04375ce034b38083b35d2d6fa45b0b11a5a1ace79990b974e7dc210ce"
         }
       ]
     },
@@ -108,12 +148,148 @@
               "scheme": "repo",
               "location": "src/authoring/access.rs"
             },
+            "selector": "fn[load_policy]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2fda3885e625d1d10d04ab3b359af0622f121e19f2faa3ff437d14ab94c74669"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/access.rs"
+            },
             "selector": "mod[tests]/fn[evidence_rules_are_relative_to_the_selected_workspace_file]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "54bd0e23011fa31c33486fca6e8fcd172d18609cf48b20914c92ec6477c5a2bc"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[LoadedWorkspaceConfig]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4b8838291dc0d39b581ee5dfc82764501ab9e0f8357cc1a89d4fde699d081959"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "fn[load_workspace_config]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cc41d6285b024f38c2b6da100f7160de89bd4ff5d702e9e6dc214778121e7872"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "fn[load_workspace_evidence]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "55a4844bf88c98810c76d5486185af127d895626d83a9de141ce59be82bbd93d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "fn[workspace_document]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d298d9e7fb995bd5faa02227f14616fde1089e738f3c1d6e06c702f393fcc234"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
+            "selector": "fn[inspect_repository]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "099721be82616919a987c094e264cf3a95e050f1e0d8ad30feef44c43a4e3e32"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
+            "selector": "fn[inspect_repository_with_progress]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "fd209e6f6e8cb66297b29b14ac08f40e66e6f36cf4c4f2e3e7b538caefc9a469"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/main.rs"
+            },
+            "selector": "fn[main]/use@118842506675"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1188425066753adbc843c210d52e91685623838c7019aff619a61ce6f920a749"
         }
       ]
     },
@@ -208,14 +384,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "src/main.rs"
+              "location": "tests/authoring_cli.rs"
             },
-            "selector": "fn[main]/use@118842506675"
+            "selector": "fn[ordinary_repository_validation_is_independent_of_the_user_file]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "1188425066753adbc843c210d52e91685623838c7019aff619a61ce6f920a749"
+          "value": "cd1e2772f2529f7012f7579658c79611f69f43482d18001d7c3fec88ceb4a86c"
         }
       ]
     },
@@ -225,26 +401,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "src/config.rs"
+              "location": "src/main.rs"
             },
-            "selector": "fn[workspace_document]"
+            "selector": "fn[main]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "d298d9e7fb995bd5faa02227f14616fde1089e738f3c1d6e06c702f393fcc234"
-        }
-      ]
-    },
-    {
-      "OutgoingEdges": [
-        {
-          "Requirement": "requirements.configuration.workspace_location"
-        },
-        "Implements",
-        {
-          "scheme": "node-path-set-sha256-v1",
-          "value": "6af832437e32a0d7df1e70c99e40bbbcb99b27bdd0a0e12c745d47e16c89e4b0"
+          "value": "037de8b6430f7d7bfa6eb74961a92b4a0a8f09bd97d64c621791b5dfd9b9cffd"
         }
       ]
     }

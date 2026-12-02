@@ -189,6 +189,12 @@ mod tests {
             let conversion = Progress::with_target("Converting coverage", Some(total), target());
             let bar = conversion.bar.as_ref().unwrap();
             assert_eq!(bar.position(), 0);
+            {
+                let text = terminal.text.lock().unwrap();
+                assert!(text.contains(&format!("0/{total} attempts")), "{text}");
+                assert!(text.contains("[00:00:"), "{text}");
+                assert!(!text.contains("\x1b["), "display must be monochrome");
+            }
             for expected in 1..=total {
                 conversion.completed();
                 bar.force_draw();

@@ -55,25 +55,24 @@ the policy.
 
 ## Judgments
 
-`habeas author` records, for each requirement and example, a model's judgment
-of whether the reviewed tests adequately check it, or, for structural assessment
-of a requirement with implementation roots and no test edges, whether its stated
-structure is supported by those implementations; `habeas coverage` validates
-those records without calling a model. A judgment is one of three outcomes:
+`habeas author` records an independent judgment for each requirement and example.
+For a non-distributed requirement, both its structural obligations and behavioral
+test adequacy are checked. Other subjects follow their own assessment tasks.
+`habeas coverage` validates those records without calling a model. A judgment is
+one of three outcomes:
 
-- `true`: the reviewed tests adequately check the definition, or its
-  implementations support its structural obligations, with no gap under the
-  assessment's criteria. Runtime obligations still require test evidence.
+- `true`: every applicable check finds no gap. For a non-distributed
+  requirement, its implementations support its structural obligations and its
+  tests adequately check behavioral obligations, including any established
+  absence, delegation, or testing exemption.
 - `false`: there is a gap that no `{fixme}` reference acknowledges; the
   rationale names it.
 - FIXME: `{fixme}` references acknowledge every remaining gap; validation
   accepts it while each named issue is open.
 
-The intended requirement review checks structure and behavior independently.
-The current choice of one assessment, including its incomplete handling of
-mixed requirements and absent edge kinds, is the accepted gap tracked by issue
-#51. Keep its fenced `{fixme}` acknowledgments until the independent checks
-and their regression tests are implemented.
+Every non-distributed requirement receives independent structural and behavioral
+checks, including an absence check when either kind of evidence is missing.
+Both checks contribute to the recorded determination and rationale.
 
 ## Rules
 

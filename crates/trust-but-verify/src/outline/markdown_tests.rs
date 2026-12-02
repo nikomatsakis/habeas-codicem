@@ -383,3 +383,19 @@ fn longer_closers_end_directives_and_code_fences_ignore_other_markers() {
         assert!(source[blocks[1].byte_start..blocks[1].byte_end].starts_with(":::{real}"));
     }
 }
+
+// {test}`requirements.sdk.sources.markdown.fence_precedence`
+#[test]
+fn code_closers_accept_spaces_but_not_trailing_text() {
+    for marker in ["```", "~~~"] {
+        let source = format!(
+            "{marker}text\nbody\n{marker} invalid\n:::{{hidden}}\nbody\n:::\n{marker}   \n\n:::{{visible}}\nbody\n:::\n"
+        );
+        let parsed = outline(&source);
+        let blocks: Vec<_> = parsed.nodes.iter().filter(|n| n.kind == "block").collect();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!((blocks[0].line_start, blocks[0].line_end), (1, 7));
+        assert!(source[blocks[0].byte_start..blocks[0].byte_end].contains(":::{hidden}"));
+        assert!(source[blocks[1].byte_start..blocks[1].byte_end].starts_with(":::{visible}"));
+    }
+}

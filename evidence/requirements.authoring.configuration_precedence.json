@@ -1,8 +1,8 @@
 {
   "requirement": "{impl}`requirements.configuration.feature_sections`\n`--config <name>` MUST select a configuration for that invocation. Otherwise,\nauthoring MUST use the user's selection for the canonical project root, then the\nworkspace default, then the user's default. Named workspace configurations MUST\noverride same-named user configurations as complete records. Backend, model,\nconnection settings, and options MUST come from the selected record as a unit;\nfields MUST NOT be merged between records. Workspace-only authoring MUST work\nwithout a user configuration file. Missing configuration or an unknown selection\nMUST identify the relevant configuration file and point to documented examples.\n\nAn explicit Bedrock AWS profile or region MUST override the corresponding SDK\ndefault; omitted values MUST use standard AWS SDK resolution. Ollama MUST use\nits configured endpoint or `http://localhost:11434`. If `api_key_env` is set, its\nnamed variable MUST supply the credential; a missing or empty value MUST produce\nan error before a model request. OpenAI MUST use its configured endpoint or\n`https://api.openai.com/v1`, and MUST resolve `OPENAI_API_KEY` when neither\n`api_key` nor `api_key_env` is supplied.",
-  "determination": true,
-  "rationale": "I found no test-adequacy gap in the reviewed tests. I did not request implementation source.\n\n**Selection and precedence**\n- `--config` selects a configuration for the invocation. `tests/authoring_cli.rs#fn[an_explicit_configuration_selects_the_nondefault_workspace_profile]` runs the CLI with `--config alternate` while the workspace default names a different model. It asserts that the request uses `alternate-model` and the alternate key.\n- `tests/configuration.rs#fn[workspace_defaults_and_configs_combine_with_existing_user_selections]` checks that an explicit name wins over a user project selection. In that test the project selection is `user` and `--config workspace` still selects `workspace`.\n- The same test and `tests/configuration.rs#fn[explicit_project_and_default_selections_choose_whole_configs]` cover the rest of the order:\n  - The user's project selection beats the workspace default.\n  - The workspace default beats the user default.\n  - A workspace default that names a user config resolves to the user config.\n  - With no workspace default, the user default is used.\n  - The project root is canonicalized, because the project selection is found when the root is passed as `root.join(\".\")`.\n\n**Whole-record replacement**\n- In `workspace_defaults_and_configs_combine_with_existing_user_selections`, the workspace `shared` config overrides the user `shared` config. The test asserts that the resolved record has `config_path` pointing at the workspace file and that `concurrency` is `None`, so user concurrency 7 does not leak through.\n- The same test asserts that options are only `{temperature: 0.8}`, so user `top_p` does not leak through. It also asserts the backend is Ollama with `endpoint.is_none()`.\n- `tests/configuration.rs#fn[workspace_configurations_accept_validate_and_override_concurrency]` checks the same replacement for concurrency across all three backends.\n\n**Workspace-only use**\n- `resolve_authoring_with_workspace_from` is called with no user config and succeeds. The CLI test `tests/authoring_cli.rs#fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]` removes the user file and runs authoring end to end. It asserts that the workspace model and key are used and that no user config file is created.\n\n**Errors for missing configuration and unknown selection**\n- `explicit_project_and_default_selections_choose_whole_configs` covers an unknown explicit name and a missing configuration. Both errors name the config file and contain the `editing-the-file` documentation pointer.\n- `tests/configuration.rs#fn[configurations_without_any_selection_report_how_to_choose_one]` covers configs that exist but are not selected, and checks the pointer.\n- `tests/configuration.rs#fn[unknown_selections_name_the_file_that_made_them]` covers a dangling user default, a dangling project selection and a dangling workspace default. Each error names the file that made the selection, and an unknown `--config` names both files. The user-only case omits the workspace file.\n\n**Bedrock**\n- `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[omitted_bedrock_profile_and_region_use_standard_sdk_resolution]` compares three cases against the SDK's own resolution:\n  - Omitted values resolve as the SDK would with no override.\n  - An explicit profile resolves as the SDK would with that profile.\n  - An explicit region overrides the profile's region.\n- The CLI test `tests/authoring_cli.rs#fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]` asserts the explicit profile's credential and the configured region in the signed request.\n- `tests/authoring_cli.rs#fn[all_adapters_preserve_prompt_tools_and_evidence_with_default_connections]` asserts that omitted values use the environment credential and region.\n\n**Ollama and OpenAI**\n- A configured Ollama endpoint is used in the CLI tests. The default `http://localhost:11434` is asserted through `ollama.endpoint()` in `tests/configuration.rs#fn[backend_configuration_round_trips_without_materializing_defaults]`.\n- The OpenAI default `https://api.openai.com/v1` is asserted in `tests/configuration.rs#fn[openai_configuration_preserves_model_and_resolves_credentials]`. A configured OpenAI endpoint is used in the CLI tests.\n- `api_key_env` supplies the credential. This is asserted through the `Authorization: Bearer` header in `tests/authoring_cli.rs#fn[openai_responses_replays_tool_calls_and_records_usage]` and `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]`, and through `api_key_from` in `tests/configuration.rs#fn[ollama_authentication_resolves_separately_and_rejects_missing_values]`.\n- A missing or empty `api_key_env` variable gives an error before any model request. `tests/authoring_cli.rs#fn[missing_or_empty_api_key_env_fails_before_any_model_request]` covers both Ollama and OpenAI with an unset and an empty variable. It asserts a failing exit, stderr naming the variable, no connection to the listener, and unchanged evidence. `ollama_authentication_resolves_separately_and_rejects_missing_values` and `openai_configuration_preserves_model_and_resolves_credentials` repeat the check at unit level.\n- OpenAI resolves `OPENAI_API_KEY` when neither `api_key` nor `api_key_env` is supplied. The unit test asserts that `api_key_from` asks for exactly that name. The CLI test `all_adapters_preserve_prompt_tools_and_evidence_with_default_connections` sets `OPENAI_API_KEY` and asserts the bearer header.\n\nThe `tests/live_bedrock.rs` helpers `selected_config`, `select_config` and `credentials_available` are marked as tests but are not part of the adequacy argument. Every obligation is covered by the tests above.",
-  "references": "b10560e85fcf8055eb906a39153bfdf9668851e1dbff91cd67307fde1d25c6b6",
+  "determination": false,
+  "rationale": "Add a test for same-named user and workspace records using the same backend, with user connection settings populated and corresponding workspace fields omitted. Assert that the selected record contains only the workspace settings, without inheriting the user's endpoint, credentials, or AWS profile/region. Mark the test for requirements.authoring.configuration_precedence. — Structural check:\nStructural obligations are supported. The selected record remains a unit: `src/config.rs#struct[AuthoringConfig]` owns a `BackendConfig`, whose variants own their model, connection settings, and options (`src/config.rs#enum[BackendConfig]`, `src/config.rs#struct[BedrockConfig]`, `src/config.rs#struct[OllamaConfig]`, and `src/config.rs#struct[OpenAiConfig]`). `src/config.rs#fn[resolve_authoring_with_workspace_from]`, reached from `src/config.rs#fn[resolve_authoring_from]`, selects one workspace or user record and clones its entire backend into `ResolvedAuthoringConfig`, copying the other record-level settings from that same record; it does not merge fields. `src/config.rs#struct[ResolvedAuthoringConfig]` preserves that ownership relationship. `src/main.rs#fn[main]` passes the invocation's configuration selection into authoring, and `src/authoring/batch.rs#fn[author_all]` delegates through `author_all_with_options` to `run_batch`, which resolves a single configuration for the batch. No particular additional signature or interface is mandated, and no refining declaration delegates a structural obligation. Selection precedence, canonical-root lookup outcomes, workspace-only operation, diagnostics, endpoint defaults, AWS SDK resolution, and credential/error timing are behavioral obligations: this structural success does not certify those outcomes or replace the independent behavioral check required for the requirement's overall judgment.\n\nBehavioral check:\nAdd a test for same-named user and workspace records using the same backend, with user connection settings populated and corresponding workspace fields omitted. Assert that the selected record contains only the workspace settings, without inheriting the user's endpoint, credentials, or AWS profile/region. Mark the test for requirements.authoring.configuration_precedence. — `requirements.authoring.configuration_precedence` requires workspace records to override user records completely and forbids merging connection settings between records. `tests/configuration.rs#fn[workspace_defaults_and_configs_combine_with_existing_user_selections]` checks replacement of a Bedrock user record by an Ollama workspace record, including model, options, and concurrency. Its user record has no Ollama endpoint or authentication settings to leak into the replacement. `tests/configuration.rs#fn[workspace_configurations_accept_validate_and_override_concurrency]` includes same-backend Bedrock replacement, but the user record supplies only model and concurrency, and the assertions check concurrency rather than connection isolation. `tests/configuration.rs#fn[explicit_project_and_default_selections_choose_whole_configs]` checks selection of different named records, not same-named replacement. Consequently, behavior that replaces different-backend records correctly, replaces options and concurrency correctly, but fills omitted connection fields from a same-backend user record would pass these tests while violating the complete-record obligation. The distinction matters because omitted connection fields must retain their default-resolution meaning rather than inherit a user endpoint, credential, profile, or region. The supplied CLI tests exercise configured connections and workspace-only selection, but do not introduce this same-name, same-backend connection conflict. Targeted searches in the configuration and other tests found no additional scenario ruling it out. No implementation source was needed: the expected isolation follows directly from the requirement.",
+  "references": "aca9211f690717350201211e6da841c13bca75d6606d1ee403f7b5d846a1e439",
   "inputs": [
     {
       "requirements": "requirements.authoring.configuration_precedence",
@@ -42,9 +42,24 @@
       "hash": "18871dd4c88124d1c60aac4ca99198bf26bba7ca4a445418599bf3e3df9b4cda"
     },
     {
+      "file": "src/authoring/batch.rs",
+      "item": "fn[author_all]",
+      "hash": "04085915b6e2a6c34a2f30d39b22a3bb7286cc3beae8edbf5062489ae157f017"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "fn[resolve_authoring_from]",
+      "hash": "227df8105c2381df598b3cf036fb6596f07e44f93411d69e0840dec151c73706"
+    },
+    {
+      "file": "src/main.rs",
+      "item": "fn[main]",
+      "hash": "990afeab8e01a217fe0ef5f943a2c19082b656ee4bf38ec0029a78bcb3d48e3f"
+    },
+    {
       "file": "tests/authoring_cli.rs",
       "item": "fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]",
-      "hash": "30a4bbe0281bcaab3304902e1cdc689db00f712739bd6c79978e075bb3611c36"
+      "hash": "a1a29569613b87b0764558fc1ad9ac04b85bfabe033f6f2b0fc307654d0f9bc5"
     },
     {
       "file": "tests/authoring_cli.rs",
@@ -59,12 +74,12 @@
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]",
-      "hash": "fc4fa4f250b30b409db9148c700f314a878b246281bb60f1a668dd10c79e04a4"
+      "hash": "bc3803b39e29c53a2e83cbcff7cc2ee6b8ba878f01b0b1d58a61ccd5eb9a51ce"
     },
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[all_adapters_preserve_prompt_tools_and_evidence_with_default_connections]",
-      "hash": "8c318a116d09a06f3884f3ee254c21a125825aadab9413abb4592d1c469f37c2"
+      "hash": "c90db94f48adcdfb2f78839fe2ce14005888e1e53c821fa2b056cf0787384571"
     },
     {
       "file": "tests/authoring_cli.rs",
@@ -74,7 +89,7 @@
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[openai_responses_replays_tool_calls_and_records_usage]",
-      "hash": "769d2800a7800584a8c940d39385ee6f226dcc532bf2c586f721c3474efec704"
+      "hash": "eec0229912407844fab6244fd0268fc9a8554f246029eb2539c7548881e7c7d1"
     },
     {
       "file": "tests/configuration.rs",
@@ -135,6 +150,58 @@
       "file": "tests/live_bedrock.rs",
       "item": "fn[credentials_available]",
       "hash": "a7873ca17f2ee02692cde9eec15128cfbee5fb23f3164e8da28351316ac02eec"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "fn[resolve_authoring_with_workspace_from]",
+      "hash": "78f64359f19af54cb5323bbe810082cbe8ccf6e628ae840ff81adca43e22c159"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "struct[AuthoringConfig]",
+      "hash": "d374f32df0798a6e989353a20db09dd6fbf087ffd4ba829ba3bc3dcf0eb3b133"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "struct[ResolvedAuthoringConfig]",
+      "hash": "61c4dae82e448772a52c1b5a312140ba9d078252ee0e329d46e88433462997e6"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "enum[BackendConfig]",
+      "hash": "021d3215d0c12d74640c3ca5707ac7430c183ef7654f3d5c25909d839124e06f"
+    },
+    {
+      "file": "src/authoring/batch.rs",
+      "item": "fn[author_all_with_options]",
+      "hash": "aea9f722b85eb5d818e19b7c79c25ba16cc940ec4ee182bf29469550c7abf00c"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "struct[BedrockConfig]",
+      "hash": "e123937a7e339468258c2a8a9a0926311f6b446c5430b1aaf5668aa82d758e15"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "struct[OllamaConfig]",
+      "hash": "75a1dacb21ac62202f7a625fbd76627d723870f174a00fed5d8ec05515f76fc9"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "struct[OpenAiConfig]",
+      "hash": "e461a99c1e9e9f37109a845e66b022b00f9aeae0af212d81f0dac2ebb39d0a51"
+    },
+    {
+      "file": "src/authoring/batch.rs",
+      "item": "fn[run_batch]",
+      "hash": "35aac1b30154b4a8a4e4994e58708eb9159ee307cb1f3fd2cfd6a166c8f08ee6"
+    }
+  ],
+  "corrections": [
+    {
+      "kind": "manual",
+      "instruction": "Add a test for same-named user and workspace records using the same backend, with user connection settings populated and corresponding workspace fields omitted. Assert that the selected record contains only the workspace settings, without inheriting the user's endpoint, credentials, or AWS profile/region. Mark the test for requirements.authoring.configuration_precedence.",
+      "rationale": "Structural check:\nStructural obligations are supported. The selected record remains a unit: `src/config.rs#struct[AuthoringConfig]` owns a `BackendConfig`, whose variants own their model, connection settings, and options (`src/config.rs#enum[BackendConfig]`, `src/config.rs#struct[BedrockConfig]`, `src/config.rs#struct[OllamaConfig]`, and `src/config.rs#struct[OpenAiConfig]`). `src/config.rs#fn[resolve_authoring_with_workspace_from]`, reached from `src/config.rs#fn[resolve_authoring_from]`, selects one workspace or user record and clones its entire backend into `ResolvedAuthoringConfig`, copying the other record-level settings from that same record; it does not merge fields. `src/config.rs#struct[ResolvedAuthoringConfig]` preserves that ownership relationship. `src/main.rs#fn[main]` passes the invocation's configuration selection into authoring, and `src/authoring/batch.rs#fn[author_all]` delegates through `author_all_with_options` to `run_batch`, which resolves a single configuration for the batch. No particular additional signature or interface is mandated, and no refining declaration delegates a structural obligation. Selection precedence, canonical-root lookup outcomes, workspace-only operation, diagnostics, endpoint defaults, AWS SDK resolution, and credential/error timing are behavioral obligations: this structural success does not certify those outcomes or replace the independent behavioral check required for the requirement's overall judgment.\n\nBehavioral check:\nAdd a test for same-named user and workspace records using the same backend, with user connection settings populated and corresponding workspace fields omitted. Assert that the selected record contains only the workspace settings, without inheriting the user's endpoint, credentials, or AWS profile/region. Mark the test for requirements.authoring.configuration_precedence. — `requirements.authoring.configuration_precedence` requires workspace records to override user records completely and forbids merging connection settings between records. `tests/configuration.rs#fn[workspace_defaults_and_configs_combine_with_existing_user_selections]` checks replacement of a Bedrock user record by an Ollama workspace record, including model, options, and concurrency. Its user record has no Ollama endpoint or authentication settings to leak into the replacement. `tests/configuration.rs#fn[workspace_configurations_accept_validate_and_override_concurrency]` includes same-backend Bedrock replacement, but the user record supplies only model and concurrency, and the assertions check concurrency rather than connection isolation. `tests/configuration.rs#fn[explicit_project_and_default_selections_choose_whole_configs]` checks selection of different named records, not same-named replacement. Consequently, behavior that replaces different-backend records correctly, replaces options and concurrency correctly, but fills omitted connection fields from a same-backend user record would pass these tests while violating the complete-record obligation. The distinction matters because omitted connection fields must retain their default-resolution meaning rather than inherit a user endpoint, credential, profile, or region. The supplied CLI tests exercise configured connections and workspace-only selection, but do not introduce this same-name, same-backend connection conflict. Targeted searches in the configuration and other tests found no additional scenario ruling it out. No implementation source was needed: the expected isolation follows directly from the requirement."
     }
   ],
   "format_version": 1,
@@ -147,7 +214,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "b10560e85fcf8055eb906a39153bfdf9668851e1dbff91cd67307fde1d25c6b6"
+          "value": "aca9211f690717350201211e6da841c13bca75d6606d1ee403f7b5d846a1e439"
         }
       ]
     },
@@ -159,7 +226,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "3dbb06b8839e9e3067c580c6b6896eec9c16fb596c09d758fe381cfe3d645b2f"
+          "value": "c190015c33ea04790c6e3081fa90055cd4fbf60beef5808967ce6e4cb6dbd8fa"
         }
       ]
     },
@@ -214,6 +281,57 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "src/authoring/batch.rs"
+            },
+            "selector": "fn[author_all]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "04085915b6e2a6c34a2f30d39b22a3bb7286cc3beae8edbf5062489ae157f017"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "fn[resolve_authoring_from]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "227df8105c2381df598b3cf036fb6596f07e44f93411d69e0840dec151c73706"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/main.rs"
+            },
+            "selector": "fn[main]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "037de8b6430f7d7bfa6eb74961a92b4a0a8f09bd97d64c621791b5dfd9b9cffd"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "tests/authoring_cli.rs"
             },
             "selector": "fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]"
@@ -221,7 +339,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "30a4bbe0281bcaab3304902e1cdc689db00f712739bd6c79978e075bb3611c36"
+          "value": "a1a29569613b87b0764558fc1ad9ac04b85bfabe033f6f2b0fc307654d0f9bc5"
         }
       ]
     },
@@ -272,7 +390,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "fc4fa4f250b30b409db9148c700f314a878b246281bb60f1a668dd10c79e04a4"
+          "value": "bc3803b39e29c53a2e83cbcff7cc2ee6b8ba878f01b0b1d58a61ccd5eb9a51ce"
         }
       ]
     },
@@ -289,7 +407,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "8c318a116d09a06f3884f3ee254c21a125825aadab9413abb4592d1c469f37c2"
+          "value": "c90db94f48adcdfb2f78839fe2ce14005888e1e53c821fa2b056cf0787384571"
         }
       ]
     },
@@ -323,7 +441,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "7237b4f467af9ae685aa91ba9fd4a61f8cce1e5fb9758e9560fbdeffab5df841"
+          "value": "f57589b2e5b4f8c6b27ed9a4b5eeef341b62db04398c059076185cee372271f3"
         }
       ]
     },
@@ -528,6 +646,159 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "a7873ca17f2ee02692cde9eec15128cfbee5fb23f3164e8da28351316ac02eec"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "fn[resolve_authoring_with_workspace_from]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "78f64359f19af54cb5323bbe810082cbe8ccf6e628ae840ff81adca43e22c159"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[AuthoringConfig]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d374f32df0798a6e989353a20db09dd6fbf087ffd4ba829ba3bc3dcf0eb3b133"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[ResolvedAuthoringConfig]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "61c4dae82e448772a52c1b5a312140ba9d078252ee0e329d46e88433462997e6"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "enum[BackendConfig]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "021d3215d0c12d74640c3ca5707ac7430c183ef7654f3d5c25909d839124e06f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/batch.rs"
+            },
+            "selector": "fn[author_all_with_options]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "aea9f722b85eb5d818e19b7c79c25ba16cc940ec4ee182bf29469550c7abf00c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[BedrockConfig]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e123937a7e339468258c2a8a9a0926311f6b446c5430b1aaf5668aa82d758e15"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[OllamaConfig]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "75a1dacb21ac62202f7a625fbd76627d723870f174a00fed5d8ec05515f76fc9"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[OpenAiConfig]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e461a99c1e9e9f37109a845e66b022b00f9aeae0af212d81f0dac2ebb39d0a51"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/batch.rs"
+            },
+            "selector": "fn[run_batch]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "35aac1b30154b4a8a4e4994e58708eb9159ee307cb1f3fd2cfd6a166c8f08ee6"
         }
       ]
     }

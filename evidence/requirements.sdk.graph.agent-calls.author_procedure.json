@@ -1,8 +1,8 @@
 {
   "requirement": "A `Criterion::execute` invocation receives one `Send + Sync`\n`ValidationContext<'d, D>` for `D: Domain`, with tracked `inspection(&self)`\nand the `ask(&self)` builder under\n{cite}`requirements.sdk.graph.agent-calls.judge`.\n\nEach awaited ask builder runs its own conversation and returns its own submitted\nanswer. The context combines delivered node contents, tool reads, direct\ninspection reads, and recorded edge selections into one dependency trace for\nthe criterion. It records the node identities and fingerprints of the supplied\ncontents. A later call that selects fewer nodes, or none, preserves earlier\ninputs. An unawaited builder contributes no\nagent-delivery dependencies.\n\nShared references support concurrent calls: builders, conversations, and\nsubmission state remain independent, while updates to the trace are synchronized.\nCalls can run concurrently without holding an exclusive context borrow across\nan agent interaction or locking the whole context for the conversation.\n\nThe same context supports deterministic criteria under\n{cite}`requirements.sdk.graph.criteria.deterministic_procedures`.",
-  "determination": true,
-  "rationale": "I found no test-adequacy gap. Each obligation in `requirements.sdk.graph.agent-calls.author_procedure` maps to a marked test with assertions that enforce it. I judged this from the supplied test source and did not read any implementation source.\n\n- **`Send + Sync` context with tracked `inspection(&self)` and `ask(&self)`**\n  - `later_lighter_agent_calls_preserve_the_contexts_existing_trace` in `crates/trust-but-verify/src/graph/validation_tests.rs` calls `assert_send_sync(&ctx)`.\n  - The same test calls `ctx.read(...)` through a shared reference and checks that the read shows up in `ctx.dependencies()`.\n  - It also calls `ctx.ask()` through a shared reference.\n\n- **Each awaited builder runs its own conversation and returns its own answer**\n  - `shared_context_allows_independent_concurrent_agent_calls` expects two different answers (7 and 11) and two separate agent requests.\n  - `concurrent_tool_agents_isolate_histories_pages_and_submissions_and_share_reads` in `crates/trust-but-verify/src/agent/tests.rs` expects \"alpha\" and \"beta\", with 3 calls each.\n  - `agent_executions_isolate_conversations_and_dependency_traces` also checks per-execution answers and call counts.\n\n- **One combined trace of delivered contents, tool reads, direct reads and edge selections, with node identities and fingerprints**\n  - `later_lighter_agent_calls_preserve_the_contexts_existing_trace` checks the exact dependency vector. It holds a direct read, an `OutgoingEdges` selection, a delivered `Node` entry and a second direct read, each with its fingerprint.\n  - `graph_tools_record_delivered_snapshots_and_prepared_pages_do_not_record_delivery` checks the `OutgoingEdges` and `Node` dependencies recorded by tool reads, including fingerprint values.\n  - `concurrent_tool_agents_isolate_histories_pages_and_submissions_and_share_reads` checks that the three expected dependencies from both calls are merged, and that `finish` carries them into the record.\n\n- **A later call selecting fewer nodes, or none, preserves earlier inputs**\n  - The `ctx.ask().context(\"lighter\")` call in `later_lighter_agent_calls_preserve_the_contexts_existing_trace` selects no nodes. The test asserts `ctx.dependencies() == retained` afterwards.\n  - The `Vec::<String>::new()` and plain-`ask` calls in `contexts_render_once_allow_non_send_values_and_hash_exact_prefix_text` also cover calls with no node insertions.\n\n- **An unawaited builder contributes no agent-delivery dependencies**\n  - `dropped_builders_and_missing_agents_do_not_resolve_queued_inputs` drops a builder and asserts that `ctx.dependencies()` is empty and that no reads or selections happened.\n  - `queued_reads_selection_and_rendering_fail_before_agent_invocation` drops a builder and asserts that no agent request was made.\n  - Failed or undelivered reads also leave no recorded dependency: `node_preparation_tool_errors_allow_recovery_without_recording_undelivered_contents` and the failure cases in `graph_tools_record_delivered_snapshots_and_prepared_pages_do_not_record_delivery` assert this.\n\n- **Concurrent calls through shared references without an exclusive borrow or a whole-context lock held across the agent interaction**\n  - Two tests run two asks under `futures::join!` with a 2-party `Barrier` and a timeout. They are `shared_context_allows_independent_concurrent_agent_calls` and `concurrent_tool_agents_isolate_histories_pages_and_submissions_and_share_reads`. A held lock or exclusive borrow would stop the barrier from releasing and the timeout would fail the test.\n  - Builders, conversations and submissions stay independent. The per-conversation call counts, per-tool usage totals and per-execution dependency lists confirm this.\n  - The same sharing is checked at the validator level in `agent_executions_isolate_conversations_and_dependency_traces`.\n\n- **The same context supports deterministic criteria under `requirements.sdk.graph.criteria.deterministic_procedures` (cited)**\n  - `deterministic_validation_uses_required_storage_without_an_agent` runs a criterion with no agent and asserts the computed result and rationale.\n  - It also asserts the stored `Node` dependency and that `ask` returns `NoAgentConfigured`.\n\nI found no marking gaps. Every reviewed test carries a `{test}` reference to the subject.",
-  "references": "4769a6fab52e4ed959f9b29805c202c666152a83eed1c1a9f10f2dba04857b1c",
+  "determination": false,
+  "rationale": "Expose the required tracked `ValidationContext::inspection(&self)` interface, with inspection operations contributing to the context's shared dependency trace. — Structural check:\nExpose the required tracked `ValidationContext::inspection(&self)` interface, with inspection operations contributing to the context's shared dependency trace. — `requirements.sdk.graph.agent-calls.author_procedure` explicitly requires tracked `inspection(&self)` in addition to `ask(&self)`. The implementation exposes direct `read`, `read_snapshot`, and `outgoing_edges` methods in `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d,%20D>]#2`, but no `inspection` method exists in the inspected context implementations or the source search. An `inspection` parameter in `crates/trust-but-verify/src/agent/tools.rs#impl[ToolAgent<P,%20T>/Agent<D>]/fn[run]` is not this API. Existing tests such as `crates/trust-but-verify/src/graph/validation_tests.rs#fn[later_lighter_agent_calls_preserve_the_contexts_existing_trace]` exercise direct context reads, not the required interface. Other inspected structure supports shared calls: `struct[Ask]` borrows the context immutably, `ask` initializes independent builder fields, its execution owns callbacks and accepted-answer state, and `run_with_domain_tools` constructs a fresh session. `record_read` and `observe_edges_by` synchronize append-only observations using short mutex guards. The cited `requirements.sdk.graph.agent-calls.judge` specifies the ask interface, and `requirements.sdk.graph.criteria.deterministic_procedures` permits tracked computation without an agent; neither replaces the explicit inspection interface obligation. This is an unacknowledged structural gap. Runtime delivery, isolation, and preservation outcomes remain matters for the independent behavioral assessment.\n\nBehavioral check:\nThe tests adequately check `requirements.sdk.graph.agent-calls.author_procedure`.\n\n- Shared-context use and independent answers are exercised by `crates/trust-but-verify/src/graph/validation_tests.rs#fn[shared_context_allows_independent_concurrent_agent_calls]`: two builders borrow the same context, rendezvous inside the agent, complete within a timeout, and return separately asserted answers (7 and 11). `crates/trust-but-verify/src/graph/validation_tests.rs#fn[later_lighter_agent_calls_preserve_the_contexts_existing_trace]` also checks the context's `Send + Sync` bound.\n- Real conversation, history, paging, and submission independence are checked by `crates/trust-but-verify/src/agent/tests.rs#fn[concurrent_tool_agents_isolate_histories_pages_and_submissions_and_share_reads]`. Its helper, `crates/trust-but-verify/src/agent/tests.rs#impl[ParallelConversations/CompletionProvider]/fn[complete]`, asserts each history's length, presence of its own contents, absence of the other conversation's contents, and correct delivered pages. Barriers on every turn and the enclosing timeout test overlapping interactions without whole-conversation serialization. The test asserts distinct submitted answers and the combined node and edge dependencies with their fingerprints.\n- Direct reads, delivered contents, and edge selections accumulate into a single trace in `crates/trust-but-verify/src/graph/validation_tests.rs#fn[later_lighter_agent_calls_preserve_the_contexts_existing_trace]`. Exact dependency assertions include direct reads before and after an ask, supplied node contents, and an empty edge selection; a subsequent ask with no nodes must preserve that exact trace, including persisted dependencies. The concurrent tool-agent test additionally checks the union of separate calls' inputs. `crates/trust-but-verify/src/agent/tests.rs#fn[graph_tools_record_delivered_snapshots_and_prepared_pages_do_not_record_delivery]` checks tool-read node identity and fingerprint, recorded edge selections, persistence, and exclusion of contents not delivered. Preparation-error recovery is checked separately in `crates/trust-but-verify/src/agent/tests.rs#fn[node_preparation_tool_errors_allow_recovery_without_recording_undelivered_contents]`.\n- Unawaited builders are covered by `crates/trust-but-verify/src/graph/validation_tests.rs#fn[dropped_builders_and_missing_agents_do_not_resolve_queued_inputs]`, which asserts no dependencies, reads, or selections. `crates/trust-but-verify/src/graph/validation_tests.rs#fn[queued_reads_selection_and_rendering_fail_before_agent_invocation]` also asserts that dropping a builder does not invoke the agent.\n- Applying `requirements.sdk.graph.criteria.deterministic_procedures` to this context is checked by `crates/trust-but-verify/src/agent/tests.rs#fn[deterministic_validation_uses_required_storage_without_an_agent]`: actual criterion execution without an agent returns the expected computed assessment and persists its tracked input fingerprint. Its `Review::execute` helper directly reads the context and uses that value as the rationale.\n\nThe cited requirements are treated as context, not independently reassessed. No testing exemption or acknowledgment is needed.",
+  "references": "0491ea80ea89b933bbae91132f2e029bcddc80767269167f3691dcbb50a34dfb",
   "inputs": [
     {
       "requirements": "requirements.sdk.graph.agent-calls.author_procedure",
@@ -103,6 +103,11 @@
       "hash": "8ed001e20faf00ba0c965b2988852bcbd7797a27f56395b308b89f1348a3beda"
     },
     {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[ToolAgent<P,%20T>/Agent<D>]",
+      "hash": "31e0554f71257b3e68c4fae2d17567c67976819f819db37535cdb037dad208b4"
+    },
+    {
       "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
       "item": "fn[dropped_builders_and_missing_agents_do_not_resolve_queued_inputs]",
       "hash": "9cbe92178baf6b64f5b753b824d8484aaeaf4cef82c6372f433f35776444e34c"
@@ -126,6 +131,108 @@
       "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
       "item": "fn[queued_reads_selection_and_rendering_fail_before_agent_invocation]",
       "hash": "16e5d66c127375503160b7357b3aab780341b16eb17adf36510391e372907734"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "struct[ValidationContext]",
+      "hash": "defb99017b963c4c84a93ef11f1d3ff8b4b060eec08f941d74c06b9189e77643"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "",
+      "hash": "f2729df226c0f434622be6271b8299496bd950ffc0481f0e88498515aef2ab62"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#2",
+      "hash": "997e74f8b807f66205f4468a26974ff67974251de560699356a1c6bc09460ae8"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2",
+      "hash": "11d02d8f2e9ba75c575d80827c37db72da53d65a52a40de4a299786aebe3eab0"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]",
+      "hash": "9e4b5ea6e2f69024c28d89449ff56e32dad5ef953614bef0d5f48fe6ea190398"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "struct[Ask]",
+      "hash": "b38a7967586a6b57f32ac9441bea1003e46964014583c1dbc2797f9896771465"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#3/fn[ask]",
+      "hash": "b8b2eae7581183984c864d30ec9f6e3d2861dc9fae437a46d1870f95f68be4c8"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[ToolAgent<P,%20T>/Agent<D>]/fn[run]",
+      "hash": "11c648ce954553d3af7976142c39ab6e107827a43020170853329daea98d87fe"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#2/fn[record_read]",
+      "hash": "1dc587db0a3a4a600591a2e6a625b750dfea2e58dd92e4513a94ace96580c7b7"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#2/fn[observe_edges_by]",
+      "hash": "79c486c66b5897677f4f145e4dca1b0b429772162a33c02be8ae5de0601ba704"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "trait[Criterion]/fn[execute]",
+      "hash": "aeb36550aef4a87c004dd456aa8978a0f94e979e6c0ecdbcb3a2826128718e7c"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[ToolAgent<P,%20T>]#2/fn[run_with_domain_tools]",
+      "hash": "cd6aad6d404e03666cd233feca81d302ccb7bce0dc053f4fe66ea3fc5f7ef79f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "impl[ParallelConversations/CompletionProvider]",
+      "hash": "06a2b2dbf478698f3a2e0eaa4a12641d0458fd7d51305e33eb5733ebdd32f198"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "impl[Review/Criterion<Memory>]",
+      "hash": "796dc2263eb492998b4bad572b52b52c4ab23b615ad6f4d83444e47bfdfb59c3"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[MockAgent/Agent<Memory>]",
+      "hash": "98bd7ed5526c90e9ed2ab6b078e7067b56ecb57fc3c11353f1fccab4d91d8f27"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "impl[ParallelConversations/CompletionProvider]/fn[complete]",
+      "hash": "e8c05b39afe598f15c87559c2b72724d15d74184962907b8c67383d4a9a497d6"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "impl[Review/Criterion<Memory>]/fn[execute]",
+      "hash": "99946d075cab7f851d1eeaa77cca97bbcf86b354d48fc1fdad7f0e047578734b"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[MockAgent/Agent<Memory>]/fn[run]",
+      "hash": "d39f9bc252fab9de916dcf0ac1643f6b45b024c45b148527e2ae7a97c3c11b28"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "fn[later_lighter_agent_calls_preserve_the_contexts_existing_trace]/fn[assert_send_sync]",
+      "hash": "9fa626c7cb78d250cfe0a82341acf26c54f25f6804f5ff7f16b3ace04264e0ad"
+    }
+  ],
+  "corrections": [
+    {
+      "kind": "manual",
+      "instruction": "Expose the required tracked `ValidationContext::inspection(&self)` interface, with inspection operations contributing to the context's shared dependency trace.",
+      "rationale": "Structural check:\nExpose the required tracked `ValidationContext::inspection(&self)` interface, with inspection operations contributing to the context's shared dependency trace. — `requirements.sdk.graph.agent-calls.author_procedure` explicitly requires tracked `inspection(&self)` in addition to `ask(&self)`. The implementation exposes direct `read`, `read_snapshot`, and `outgoing_edges` methods in `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d,%20D>]#2`, but no `inspection` method exists in the inspected context implementations or the source search. An `inspection` parameter in `crates/trust-but-verify/src/agent/tools.rs#impl[ToolAgent<P,%20T>/Agent<D>]/fn[run]` is not this API. Existing tests such as `crates/trust-but-verify/src/graph/validation_tests.rs#fn[later_lighter_agent_calls_preserve_the_contexts_existing_trace]` exercise direct context reads, not the required interface. Other inspected structure supports shared calls: `struct[Ask]` borrows the context immutably, `ask` initializes independent builder fields, its execution owns callbacks and accepted-answer state, and `run_with_domain_tools` constructs a fresh session. `record_read` and `observe_edges_by` synchronize append-only observations using short mutex guards. The cited `requirements.sdk.graph.agent-calls.judge` specifies the ask interface, and `requirements.sdk.graph.criteria.deterministic_procedures` permits tracked computation without an agent; neither replaces the explicit inspection interface obligation. This is an unacknowledged structural gap. Runtime delivery, isolation, and preservation outcomes remain matters for the independent behavioral assessment.\n\nBehavioral check:\nThe tests adequately check `requirements.sdk.graph.agent-calls.author_procedure`.\n\n- Shared-context use and independent answers are exercised by `crates/trust-but-verify/src/graph/validation_tests.rs#fn[shared_context_allows_independent_concurrent_agent_calls]`: two builders borrow the same context, rendezvous inside the agent, complete within a timeout, and return separately asserted answers (7 and 11). `crates/trust-but-verify/src/graph/validation_tests.rs#fn[later_lighter_agent_calls_preserve_the_contexts_existing_trace]` also checks the context's `Send + Sync` bound.\n- Real conversation, history, paging, and submission independence are checked by `crates/trust-but-verify/src/agent/tests.rs#fn[concurrent_tool_agents_isolate_histories_pages_and_submissions_and_share_reads]`. Its helper, `crates/trust-but-verify/src/agent/tests.rs#impl[ParallelConversations/CompletionProvider]/fn[complete]`, asserts each history's length, presence of its own contents, absence of the other conversation's contents, and correct delivered pages. Barriers on every turn and the enclosing timeout test overlapping interactions without whole-conversation serialization. The test asserts distinct submitted answers and the combined node and edge dependencies with their fingerprints.\n- Direct reads, delivered contents, and edge selections accumulate into a single trace in `crates/trust-but-verify/src/graph/validation_tests.rs#fn[later_lighter_agent_calls_preserve_the_contexts_existing_trace]`. Exact dependency assertions include direct reads before and after an ask, supplied node contents, and an empty edge selection; a subsequent ask with no nodes must preserve that exact trace, including persisted dependencies. The concurrent tool-agent test additionally checks the union of separate calls' inputs. `crates/trust-but-verify/src/agent/tests.rs#fn[graph_tools_record_delivered_snapshots_and_prepared_pages_do_not_record_delivery]` checks tool-read node identity and fingerprint, recorded edge selections, persistence, and exclusion of contents not delivered. Preparation-error recovery is checked separately in `crates/trust-but-verify/src/agent/tests.rs#fn[node_preparation_tool_errors_allow_recovery_without_recording_undelivered_contents]`.\n- Unawaited builders are covered by `crates/trust-but-verify/src/graph/validation_tests.rs#fn[dropped_builders_and_missing_agents_do_not_resolve_queued_inputs]`, which asserts no dependencies, reads, or selections. `crates/trust-but-verify/src/graph/validation_tests.rs#fn[queued_reads_selection_and_rendering_fail_before_agent_invocation]` also asserts that dropping a builder does not invoke the agent.\n- Applying `requirements.sdk.graph.criteria.deterministic_procedures` to this context is checked by `crates/trust-but-verify/src/agent/tests.rs#fn[deterministic_validation_uses_required_storage_without_an_agent]`: actual criterion execution without an agent returns the expected computed assessment and persists its tracked input fingerprint. Its `Review::execute` helper directly reads the context and uses that value as the rationale.\n\nThe cited requirements are treated as context, not independently reassessed. No testing exemption or acknowledgment is needed."
     }
   ],
   "format_version": 1,
@@ -138,7 +245,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "4769a6fab52e4ed959f9b29805c202c666152a83eed1c1a9f10f2dba04857b1c"
+          "value": "0491ea80ea89b933bbae91132f2e029bcddc80767269167f3691dcbb50a34dfb"
         }
       ]
     },
@@ -150,7 +257,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "dfb3cb5860dda6a8010c58b4a9f06fba13f45758c889e37a065490786a378e76"
+          "value": "7ad3e4156a96f4518561de69ffab90ed25ed902158b52c2eea9c7da55db89293"
         }
       ]
     },
@@ -295,6 +402,23 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[ToolAgent<P,%20T>/Agent<D>]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "3847d6b8b20c24a1ff5a4690c90cff3453359050d865715a7bf37ad30eb8378c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
             },
             "selector": "fn[dropped_builders_and_missing_agents_do_not_resolve_queued_inputs]"
@@ -371,6 +495,329 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "16e5d66c127375503160b7357b3aab780341b16eb17adf36510391e372907734"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "struct[ValidationContext]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "defb99017b963c4c84a93ef11f1d3ff8b4b060eec08f941d74c06b9189e77643"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": ""
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4c5e0f39e477cf2d5d89ce94c12d9f95e7fe5c6b3d0f98d29d20b1245be6b597"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "42762ecaaea5ab6875cb9fb5192345e464c23b557848f9b851d8ef0ada62d79c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "df2e8c5cb249144162a04519ee9898f96400ffb4fdaab260b6d52505a29eeccf"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9e4b5ea6e2f69024c28d89449ff56e32dad5ef953614bef0d5f48fe6ea190398"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "struct[Ask]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b38a7967586a6b57f32ac9441bea1003e46964014583c1dbc2797f9896771465"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#3/fn[ask]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b8b2eae7581183984c864d30ec9f6e3d2861dc9fae437a46d1870f95f68be4c8"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[ToolAgent<P,%20T>/Agent<D>]/fn[run]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "11c648ce954553d3af7976142c39ab6e107827a43020170853329daea98d87fe"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[record_read]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1dc587db0a3a4a600591a2e6a625b750dfea2e58dd92e4513a94ace96580c7b7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[observe_edges_by]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "79c486c66b5897677f4f145e4dca1b0b429772162a33c02be8ae5de0601ba704"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "trait[Criterion]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "aeb36550aef4a87c004dd456aa8978a0f94e979e6c0ecdbcb3a2826128718e7c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[ToolAgent<P,%20T>]#2/fn[run_with_domain_tools]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cd6aad6d404e03666cd233feca81d302ccb7bce0dc053f4fe66ea3fc5f7ef79f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "impl[ParallelConversations/CompletionProvider]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4834ca846b7bbb3784a3d321935941b19e9a1cffca8caf0d60b18f777a53eb44"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "impl[Review/Criterion<Memory>]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b4650e6255e7f7effc482fd937bf26362232ee04aaa1cb0fb34d04436f2b18b7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[MockAgent/Agent<Memory>]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c7ac5cb55541123209701ab467507b6829a1f656e8cc87d69ca72fd83a2344c2"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "impl[ParallelConversations/CompletionProvider]/fn[complete]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e8c05b39afe598f15c87559c2b72724d15d74184962907b8c67383d4a9a497d6"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "impl[Review/Criterion<Memory>]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "99946d075cab7f851d1eeaa77cca97bbcf86b354d48fc1fdad7f0e047578734b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[MockAgent/Agent<Memory>]/fn[run]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d39f9bc252fab9de916dcf0ac1643f6b45b024c45b148527e2ae7a97c3c11b28"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "fn[later_lighter_agent_calls_preserve_the_contexts_existing_trace]/fn[assert_send_sync]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9fa626c7cb78d250cfe0a82341acf26c54f25f6804f5ff7f16b3ace04264e0ad"
         }
       ]
     }

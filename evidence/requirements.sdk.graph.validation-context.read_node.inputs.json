@@ -1,8 +1,8 @@
 {
   "requirement": "A successful `ValidationContext::read` records the node's identity and the\nfingerprint of the returned contents, under\n{cite}`requirements.sdk.graph.evidence.node_inputs`. A failed read records no\nsuccessful observation. The evidence becomes stale when a later read of that\nnode has a different fingerprint; a failure to resolve it is reported by\n{cite}`requirements.sdk.graph.evidence.checking_records`.\n\nFor a Rust caller, the SDK records the fingerprint when `read` returns the\ncontents. For an agent, the harness puts a tool result in the next request to\nthe model and records the fingerprint once the provider responds successfully.\nThat successful exchange is *delivery*. For example, suppose the tool reads a\nfunction that returns `3`, and someone changes it to return `4` before the\nprovider responds. The model saw the version that returns `3`, so the SDK\nrecords the fingerprint it computed from that version. Reading the function\nagain at this point would record a fingerprint for code the model never saw.",
   "determination": true,
-  "rationale": "The reviewed tests cover every obligation in `requirements.sdk.graph.validation-context.read_node.inputs`.\n\n- **Successful read records identity and fingerprint (Rust caller).**\n  - `crates/trust-but-verify/src/graph/validation_tests.rs#fn[direct_reads_return_complete_unicode_contents_and_snapshots]` asserts `dependencies()` equals `Dependency::Node(node, fp(original))` after `read_snapshot`. It uses empty and multi-page Unicode contents.\n  - `fn[snapshots_record_exact_reads_and_retain_distinct_versions]` asserts the same for `read`. It also asserts that the later read with different content adds a second `Dependency::Node` for the same node with the \"after\" fingerprint, so both observations are kept.\n- **Failed read records no successful observation.**\n  - `fn[direct_reads_return_complete_unicode_contents_and_snapshots]` reads missing node 9 and asserts the error is `\"missing\"` and `dependencies()` is empty.\n  - `fn[snapshots_record_exact_reads_and_retain_distinct_versions]` reads missing node 2 and asserts it adds no entry.\n- **Staleness when a later read has a different fingerprint.**\n  - Both direct-read tests assert `record.is_current(...)` is false after the contents change.\n  - The `is_current` check is outside this requirement. Failure to resolve a dependency is delegated to `requirements.sdk.graph.evidence.checking_records`, which is cited and not reassessed here.\n- **Agent delivery semantics.**\n  - `crates/trust-but-verify/src/agent/tests.rs#fn[graph_tools_record_delivered_snapshots_and_prepared_pages_do_not_record_delivery]` checks that a `read_node` result delivered through a successful provider response records the node and the full-content fingerprint. It also checks that when the provider fails after a prepared `read_node`, `dependencies()` is empty. The usage counters (prepared 6, delivered 4) separate preparation from delivery.\n  - `fn[graph_read_pages_retain_the_prepared_snapshot_after_contents_change]` mirrors the requirement's example. `ChangingProvider::complete` replaces the node's contents on the request that carries the tool result, before the provider responds. The test asserts that the recorded fingerprint equals the original contents and that the graph was read only once. It also asserts that the pages delivered to the model add up to the original text.\n  - `fn[node_preparation_tool_errors_allow_recovery_without_recording_undelivered_contents]` shows that a tool error from node preparation records no observation, though the error itself is delivered.\n  - `fn[concurrent_tool_agents_isolate_histories_pages_and_submissions_and_share_reads]` adds a check that observations from concurrent agents are recorded correctly.\n\nI found no gap and no marking gap.",
-  "references": "db9d1024d2ed9d588c253c85d8451f5022bb03c8d24833bd2a07b2e33063d1c7",
+  "rationale": "Structural check:\nThe structural obligations of `requirements.sdk.graph.validation-context.read_node.inputs` are supported. `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d,%20D>]#2/fn[read]` delegates to `read_snapshot`; that method obtains a snapshot through `prepare_read` and records its node identity and cloned fingerprint before returning it. `prepare_read` constructs content and fingerprint together, propagating read errors before recording. `record_read` retains identity/fingerprint pairs, deduplicating only identical pairs.\n\nFor agents, `crates/trust-but-verify/src/agent/tools.rs#impl[SessionTools<'a,%20D>]/fn[read_node]` builds a delivery using the prepared snapshot's fingerprint, rather than a subsequent read. `crates/trust-but-verify/src/agent/tools.rs#impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[dispatch]` retains those observations in pending dependencies, and its `delivered` method transfers them to the validation context. `crates/trust-but-verify/src/agent.rs#fn[converse]` puts tool results into request history and invokes the delivery callback after a successful provider response. These establish the required snapshot ownership and delivery delegation.\n\nThe cited `requirements.sdk.graph.evidence.node_inputs` and `requirements.sdk.graph.evidence.checking_records` supply the observation and freshness context; they impose no additional signature or interface requirement on this subject. No refining declaration or structural gap was identified. Supplied marked tests cover direct observations, failed reads, delivery failure, and retained snapshots after changes. This is a structural success only: observable freshness, error, and delivery outcomes remain subject to the independent behavioral assessment.\n\nBehavioral check:\nThe tests adequately check `requirements.sdk.graph.validation-context.read_node.inputs` in both Rust and agent modes.\n\n- Rust reads: `crates/trust-but-verify/src/graph/validation_tests.rs#fn[snapshots_record_exact_reads_and_retain_distinct_versions]` asserts the returned contents, immediate identity/fingerprint observation, preservation of both before/after fingerprints for one identity, deduplication of identical observations, and persistence in the finished record. A missing-node read returns an error without adding an observation. `crates/trust-but-verify/src/graph/validation_tests.rs#fn[direct_reads_return_complete_unicode_contents_and_snapshots]` also checks empty and long Unicode contents, exact snapshot fingerprints, failed reads with an empty trace, and staleness after replacement. Both tests assert that finished evidence is not current after contents change.\n- Agent delivery: `crates/trust-but-verify/src/agent/tests.rs#fn[graph_tools_record_delivered_snapshots_and_prepared_pages_do_not_record_delivery]` checks the delivered node identity and full-content fingerprint and their persistence. Its provider-failure scenarios distinguish merely prepared contents (no observation) from an earlier successfully delivered observation (retained despite a subsequent failure). The reviewed `impl[Script/CompletionProvider]/fn[complete]` in that file confirms that the scripted failure is an actual provider error.\n- Failed preparation: `crates/trust-but-verify/src/agent/tests.rs#fn[node_preparation_tool_errors_allow_recovery_without_recording_undelivered_contents]` asserts an error tool result and no successful observation, even when the conversation subsequently succeeds.\n- Snapshot/delivery race: `crates/trust-but-verify/src/agent/tests.rs#fn[graph_read_pages_retain_the_prepared_snapshot_after_contents_change]` asserts the original delivered text, original fingerprint, and only one underlying node read. Its nested `impl[ChangingProvider/CompletionProvider]/fn[complete]` changes the contents during the provider exchange that receives the first page, before returning successfully. Thus it directly checks the requirement's distinction between the supplied snapshot and a later reread.\n- Multiple identities and shared reads are additionally checked by `crates/trust-but-verify/src/agent/tests.rs#fn[concurrent_tool_agents_isolate_histories_pages_and_submissions_and_share_reads]`, including exact persisted node observations.\n\nThe referenced `requirements.sdk.graph.evidence.checking_records` supplies the resolution-error semantics rather than introducing a separate freshness implementation to reassess here. The subject's changed-content application is tested with records produced by tracked reads; the contextual resolution-error behavior is also explicitly asserted in `crates/trust-but-verify/src/graph/validation_tests.rs#fn[wildcard_versions_still_check_inputs_and_errors]`. No testing exemption or acknowledgment is needed. No implementation source was requested.",
+  "references": "ca46c72f79d7623cc4aa68ee437857c251a7220c667e79d8fb7938506c55133a",
   "inputs": [
     {
       "requirements": "requirements.sdk.graph.validation-context.read_node.inputs",
@@ -90,6 +90,21 @@
       "hash": "e95ebaf46a22307b08d8b60dd9416a30cf59aa497f3feca571c4e6ddf1618f65"
     },
     {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[SessionTools<'a,%20D>]/fn[read_node]",
+      "hash": "b999a065ceea7b75779e70f0347809fab9efa09b0276baa458269181e26f94cb"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[dispatch]",
+      "hash": "6d43b82a764c61f1316015f0fbc1b93fe17bcb02f4c46747de7f5748c4b4f8df"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[delivered]",
+      "hash": "c5fc2757743fbf411ad3c510ec80c2bbb1e1a1dc1fde6f2ccfaa234fd476a8ef"
+    },
+    {
       "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
       "item": "fn[snapshots_record_exact_reads_and_retain_distinct_versions]",
       "hash": "f8ea3ec9bfea77fff1dd9ea1ecbcc8cb80aa310da9dad91e241a49ac2fd1125d"
@@ -100,6 +115,31 @@
       "hash": "70a10d4d72283c94cabf0fac6591f0f2a097104d8a4321c8d87c3196b534da0d"
     },
     {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#2/fn[read]",
+      "hash": "e3ce3269bf63c716627e418fc7d922f77e8d482ef21246ed76dc35c70b71140a"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent.rs",
+      "item": "fn[converse]",
+      "hash": "e8e0fe20d0e50acb2f464efd2b1800b3d85375b389a0c26af2d3bc07089ba006"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#2/fn[read_snapshot]",
+      "hash": "5e3efe54a48c8f95e29eb184caacad03019678d83ccf4910bcd1f67c52801b00"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#2/fn[prepare_read]",
+      "hash": "fbcf18f9d49e19cd802b06c9e7f7c44e95e1a92cbfe433f6f876632ce008b54a"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#2/fn[record_read]",
+      "hash": "1dc587db0a3a4a600591a2e6a625b750dfea2e58dd92e4513a94ace96580c7b7"
+    },
+    {
       "file": "crates/trust-but-verify/src/agent/tests.rs",
       "item": "fn[graph_read_pages_retain_the_prepared_snapshot_after_contents_change]/impl[ChangingProvider/CompletionProvider]",
       "hash": "1d8808274e9cc7455255b32c5b8796ff67f6b0cbc4de304394074f90f7d48dc2"
@@ -108,6 +148,41 @@
       "file": "crates/trust-but-verify/src/agent/tests.rs",
       "item": "fn[graph_read_pages_retain_the_prepared_snapshot_after_contents_change]/impl[ChangingProvider/CompletionProvider]/fn[complete]",
       "hash": "5e628a91540b8b9a2654bc65c7aaf14cfe35f2374580b3451e8223abcc1bde42"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "fn[wildcard_versions_still_check_inputs_and_errors]",
+      "hash": "2056a24b49cd7a2e254e477383e8e262d4a4c200bafb15a6614318e928de6bfa"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[Memory/Domain]/fn[node_content]",
+      "hash": "b349c79de3f7318fb56a0371a63b05bef13c245cd377e32967bf0d7c01aa9374"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[Content/NodeContents]/fn[fingerprint]",
+      "hash": "9f139a4b7345360377d3616d85e8e8208a1a38d3d2f556a249bc979d14f764c9"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "fn[fp]",
+      "hash": "7079734f00042f2c3e79a80bf46ff53fae2cbb6ec84fd11725c59530b1d1c73d"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "impl[Script/CompletionProvider]/fn[complete]",
+      "hash": "9abd8cc5488818ee2313d94eab78dadba08d8064087482aeee44925704cb1c51"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "impl[Memory/Domain]/fn[node_content]",
+      "hash": "5534d42af219c1ca7e739d318ae5ee044ff41631eee302d0b9ce1ebf94bd5467"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "impl[Content/NodeContents]/fn[fingerprint]",
+      "hash": "3764b36c5dc77fcdc376d302d5abf72f3f08034abed8cca5256c95801a3b7c36"
     }
   ],
   "format_version": 1,
@@ -120,7 +195,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "db9d1024d2ed9d588c253c85d8451f5022bb03c8d24833bd2a07b2e33063d1c7"
+          "value": "ca46c72f79d7623cc4aa68ee437857c251a7220c667e79d8fb7938506c55133a"
         }
       ]
     },
@@ -132,7 +207,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "a1ad623148f6630a052a215c8d3ba4a56fa765aebe62a65cfdda5f72950ac28f"
+          "value": "006728b65612eacb9ef817aa77dcd8d39c651109304082f39721fc6c0a7359ae"
         }
       ]
     },
@@ -243,6 +318,57 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[SessionTools<'a,%20D>]/fn[read_node]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b999a065ceea7b75779e70f0347809fab9efa09b0276baa458269181e26f94cb"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[dispatch]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "6d43b82a764c61f1316015f0fbc1b93fe17bcb02f4c46747de7f5748c4b4f8df"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[delivered]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c5fc2757743fbf411ad3c510ec80c2bbb1e1a1dc1fde6f2ccfaa234fd476a8ef"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
             },
             "selector": "fn[snapshots_record_exact_reads_and_retain_distinct_versions]"
@@ -277,6 +403,91 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[read]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e3ce3269bf63c716627e418fc7d922f77e8d482ef21246ed76dc35c70b71140a"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent.rs"
+            },
+            "selector": "fn[converse]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e8e0fe20d0e50acb2f464efd2b1800b3d85375b389a0c26af2d3bc07089ba006"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[read_snapshot]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5e3efe54a48c8f95e29eb184caacad03019678d83ccf4910bcd1f67c52801b00"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[prepare_read]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "fbcf18f9d49e19cd802b06c9e7f7c44e95e1a92cbfe433f6f876632ce008b54a"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[record_read]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1dc587db0a3a4a600591a2e6a625b750dfea2e58dd92e4513a94ace96580c7b7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "crates/trust-but-verify/src/agent/tests.rs"
             },
             "selector": "fn[graph_read_pages_retain_the_prepared_snapshot_after_contents_change]/impl[ChangingProvider/CompletionProvider]"
@@ -302,6 +513,125 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "5e628a91540b8b9a2654bc65c7aaf14cfe35f2374580b3451e8223abcc1bde42"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "fn[wildcard_versions_still_check_inputs_and_errors]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2056a24b49cd7a2e254e477383e8e262d4a4c200bafb15a6614318e928de6bfa"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[Memory/Domain]/fn[node_content]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b349c79de3f7318fb56a0371a63b05bef13c245cd377e32967bf0d7c01aa9374"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[Content/NodeContents]/fn[fingerprint]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9f139a4b7345360377d3616d85e8e8208a1a38d3d2f556a249bc979d14f764c9"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "fn[fp]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7079734f00042f2c3e79a80bf46ff53fae2cbb6ec84fd11725c59530b1d1c73d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "impl[Script/CompletionProvider]/fn[complete]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9abd8cc5488818ee2313d94eab78dadba08d8064087482aeee44925704cb1c51"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "impl[Memory/Domain]/fn[node_content]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5534d42af219c1ca7e739d318ae5ee044ff41631eee302d0b9ce1ebf94bd5467"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "impl[Content/NodeContents]/fn[fingerprint]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "3764b36c5dc77fcdc376d302d5abf72f3f08034abed8cca5256c95801a3b7c36"
         }
       ]
     }

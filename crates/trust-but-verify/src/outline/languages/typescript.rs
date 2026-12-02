@@ -20,7 +20,12 @@ fn attachment_target(node: tree_sitter::Node<'_>) -> Option<AttachmentTarget> {
     }
 }
 
+// {impl}`requirements.sdk.sources.typescript.items`
+// {impl}`requirements.sdk.sources.typescript.items.arrows`
 const KINDS: &[KindRule] = &[
+    KindRule::new("function_expression", "function", NameRule::Field("name")),
+    KindRule::new("generator_function", "function", NameRule::Field("name")),
+    KindRule::new("class", "class", NameRule::Field("name")).when(|node| node.is_named()),
     KindRule::new("function_declaration", "function", NameRule::Field("name")),
     KindRule::new(
         "generator_function_declaration",
@@ -57,7 +62,7 @@ const KINDS: &[KindRule] = &[
 // {impl}`requirements.sdk.sources.typescript.attachments.comments`
 const TYPESCRIPT: Profile = Profile {
     name: "typescript",
-    fingerprint_scheme: "typescript-structural-v2",
+    fingerprint_scheme: "typescript-structural-v3",
     expando_char: '$',
     extensions: &["ts", "mts", "cts"],
     language: tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
@@ -76,7 +81,7 @@ pub static PROFILE: Profile = TYPESCRIPT;
 // {impl}`requirements.references.structural_hash`
 pub static TSX_PROFILE: Profile = Profile {
     name: "tsx",
-    fingerprint_scheme: "tsx-structural-v2",
+    fingerprint_scheme: "tsx-structural-v3",
     expando_char: '$',
     extensions: &["tsx"],
     language: tree_sitter_typescript::LANGUAGE_TSX,

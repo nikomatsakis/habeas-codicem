@@ -1256,46 +1256,17 @@ pub(crate) fn reference_set_digest<'a>(
 
 /// The same mode predicate is used for mandatory inputs and freshness.
 // {impl}`requirements.authoring.structural_review`
-// :::{fixme} requirements.authoring.structural_review
-// :github: nikomatsakis/habeas-codicem#51
-// The accepted routing compromise selects structural review only with supported
-// implementation roots and no test edges. Mixed requirements skip structural
-// review, and absent implementation edges do not trigger a structural absence
-// check. Existing routing tests pin this compromise; regression tests do not yet
-// establish independent structural checks for all four edge combinations.
-// :::
-// :::{fixme} requirements.authoring.behavioral_review
-// :github: nikomatsakis/habeas-codicem#51
-// Structural mode does not also run an independent behavioral check, including
-// establishing the absence of behavioral properties without test edges. Existing
-// tests cover exclusive selection, not both checks or removal of either edge kind.
-// :::
 pub(crate) fn structural_assessment(
     definition: &Declaration,
-    entries: &[ReferenceSetEntry],
+    _entries: &[ReferenceSetEntry],
 ) -> bool {
     definition.kind == DefinitionKind::Requirement
         && !crate::structural::has_query_directive(definition)
-        && !entries.iter().any(|entry| entry.role == "test")
-        && entries.iter().any(|entry| {
-            entry.role == "impl"
-                && !matches!(
-                    name_for_path(Path::new(&entry.file)),
-                    "plain-text" | "markdown"
-                )
-        })
 }
 
-/// Preserve the historical encoding for test review. Structural reviews add a
+/// Preserve the historical encoding for other review kinds. Requirement reviews add a
 /// marker to the hash only, never a synthetic edge to the graph.
 // {impl}`requirements.ci.reference_set`
-// :::{fixme} requirements.ci.reference_set
-// :github: nikomatsakis/habeas-codicem#51
-// The structural marker currently applies only to the exclusive structural mode.
-// Mixed requirements and requirements without implementation edges do not get
-// the marker required for their independent structural check. Regression tests
-// assert the current exclusive mode's digest, not full independent-check freshness.
-// :::
 pub(crate) fn digest_definition_entries(
     definition: &Declaration,
     entries: Vec<ReferenceSetEntry>,
@@ -1304,10 +1275,12 @@ pub(crate) fn digest_definition_entries(
     let digest = digest_entries(entries);
     if structural {
         use sha2::{Digest, Sha256};
-        Sha256::digest(format!("habeas-structural-assessment-v1\0{digest}"))
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        Sha256::digest(format!(
+            "habeas-structural-and-behavioral-assessment-v3\0{digest}"
+        ))
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
     } else {
         digest
     }
@@ -2371,6 +2344,90 @@ pub(crate) mod tests {
         assert_ne!(
             digest_entries(vec![words_one]),
             digest_entries(vec![words_two])
+        );
+    }
+
+    // {test}`requirements.ci.reference_set`
+    #[test]
+    fn reference_digests_pin_the_sha256_encoding_and_nonstructural_history() {
+        use sha2::{Digest, Sha256};
+        // Independently encoded fixture: three length-prefixed entries, ordered
+        // anchor, fenced-reference, reference. The fenced entry has two words.
+        let hex = concat!(
+            "080000000000000003000000000000000600000000000000616e63686f720400000000000000696d",
+            "706c08000000000000007372632f612e72730500000000000000666e5b615d100000000000000066",
+            "656e6365642d7265666572656e636505000000000000006669786d6508000000000000007372632f",
+            "612e72730500000000000000666e5b615d0800000000000000020000000000000003000000000000",
+            "0074776f0500000000000000776f72647309000000000000007265666572656e6365040000000000",
+            "00007465737408000000000000007372632f622e72730500000000000000666e5b625d",
+        );
+        let encoded: Vec<u8> = hex
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        const HISTORICAL: &str = "9fe18e35c6b555cb3715dc52a1c2aa23694a5401af6654efbe2a44f8a9061ef2";
+        assert_eq!(
+            Sha256::digest(encoded)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+            HISTORICAL
+        );
+        let entries = || {
+            vec![
+                ReferenceSetEntry {
+                    origin: "reference",
+                    role: "test",
+                    file: "src/b.rs".into(),
+                    item: "fn[b]".into(),
+                    words: vec![],
+                },
+                ReferenceSetEntry {
+                    origin: "fenced-reference",
+                    role: "fixme",
+                    file: "src/a.rs".into(),
+                    item: "fn[a]".into(),
+                    words: vec!["two".into(), "words".into()],
+                },
+                ReferenceSetEntry {
+                    origin: "anchor",
+                    role: "impl",
+                    file: "src/a.rs".into(),
+                    item: "fn[a]".into(),
+                    words: vec![],
+                },
+            ]
+        };
+        assert_eq!(digest_entries(entries()), HISTORICAL);
+        let temp = fixture();
+        fs::write(
+            temp.path().join("md/requirements.md"),
+            ":::{req} ready\nReady MUST hold.\n:::\n",
+        )
+        .unwrap();
+        let definitions = super::load_definitions(temp.path()).unwrap();
+        let ordinary = definitions.get("requirements.ready").unwrap();
+        assert_eq!(
+            super::digest_definition_entries(ordinary, entries()),
+            "7d9527369ccc30220b48fa00cb4c977dd6ae028fd60632900bb26750e6e6320d"
+        );
+        let mut example = ordinary.clone();
+        example.kind = crate::DefinitionKind::Example;
+        assert_eq!(
+            super::digest_definition_entries(&example, entries()),
+            HISTORICAL
+        );
+        let mut distributed = ordinary.clone();
+        distributed.raw_lines = vec![
+            "::::{req} ready".into(),
+            ":::{sites} each".into(),
+            ":::".into(),
+            "::::".into(),
+        ];
+        assert_eq!(
+            super::digest_definition_entries(&distributed, entries()),
+            HISTORICAL
         );
     }
 
@@ -4384,6 +4441,160 @@ api_key = 'PRIVATE_REMOTE'
             let changed = super::reference_set_digest_for(root, "requirements.ready").unwrap();
             assert!(seen.insert(changed), "{options}");
         }
+
+        let stamp = |references: &str| {
+            let definitions = super::load_definitions(root).unwrap();
+            fs::write(
+                root.join("evidence/requirements.ready.json"),
+                json!({
+                    "requirement": definitions.get("requirements.ready").unwrap().text,
+                    "determination": true,
+                    "rationale": "Checked.",
+                    "references": references,
+                    "inputs": [],
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+        let stale_reference_set = || {
+            super::validate_repository(root)
+                .unwrap()
+                .errors
+                .iter()
+                .any(|error| {
+                    error.starts_with("evidence/requirements.ready.json: reference set changed")
+                })
+        };
+
+        // Keep exactly one anchor, changing one coordinate at a time.
+        let unmarked = "fn run() {}\nfn other() {}\n";
+        digest(unmarked, "", "");
+        fs::write(root.join("src/second.rs"), unmarked).unwrap();
+        let original = ":impl: src/lib.rs#fn[run]\n";
+        fs::write(root.join("md/requirements.md"), declaration(original)).unwrap();
+        let anchored = super::reference_set_digest_for(root, "requirements.ready").unwrap();
+        stamp(&anchored);
+        assert!(!stale_reference_set());
+        for changed in [
+            ":test: src/lib.rs#fn[run]\n",
+            ":impl: src/second.rs#fn[run]\n",
+            ":impl: src/lib.rs#fn[other]\n",
+        ] {
+            fs::write(root.join("md/requirements.md"), declaration(changed)).unwrap();
+            assert_ne!(
+                super::reference_set_digest_for(root, "requirements.ready").unwrap(),
+                anchored
+            );
+            assert!(stale_reference_set(), "{changed}");
+            fs::write(root.join("md/requirements.md"), declaration(original)).unwrap();
+            assert!(!stale_reference_set());
+        }
+
+        // Move the sole source reference, preserving its role and selector.
+        fs::write(root.join("md/requirements.md"), declaration("")).unwrap();
+        let marked = format!("// {}\n{unmarked}", role("impl"));
+        let before_move = digest(&marked, "", "");
+        stamp(&before_move);
+        assert!(!stale_reference_set());
+        fs::write(root.join("src/lib.rs"), unmarked).unwrap();
+        fs::write(root.join("src/second.rs"), marked).unwrap();
+        assert_ne!(
+            super::reference_set_digest_for(root, "requirements.ready").unwrap(),
+            before_move
+        );
+        assert!(stale_reference_set());
+
+        // Pure removals invalidate the old record for every contributing role.
+        fs::write(root.join("src/second.rs"), unmarked).unwrap();
+        for reference in [
+            format!("// {}\n", role("impl")),
+            format!("// {}\n", role("test")),
+            "// :::{fixme} requirements.ready\n// :github: o/r#1\n// Pending behavior.\n// :::\n"
+                .to_owned(),
+        ] {
+            let before_removal = digest(&format!("{reference}{unmarked}"), "", "");
+            stamp(&before_removal);
+            assert!(!stale_reference_set());
+            assert_ne!(digest(unmarked, "", ""), before_removal);
+            assert!(stale_reference_set(), "{reference}");
+        }
+        for kind in ["impl", "test"] {
+            fs::write(
+                root.join("md/requirements.md"),
+                declaration(&format!(":{kind}: src/lib.rs#fn[run]\n")),
+            )
+            .unwrap();
+            let before_removal =
+                super::reference_set_digest_for(root, "requirements.ready").unwrap();
+            stamp(&before_removal);
+            assert!(!stale_reference_set());
+            fs::write(root.join("md/requirements.md"), declaration("")).unwrap();
+            assert_ne!(
+                super::reference_set_digest_for(root, "requirements.ready").unwrap(),
+                before_removal
+            );
+            assert!(stale_reference_set(), "{kind} anchor");
+        }
+
+        // Incoming book references use the owning declaration as their node.
+        for declaration_kind in ["req", "example"] {
+            let plain = declaration("")
+                .replace("{req} other", &format!("{{{declaration_kind}}} other"))
+                .replace(
+                    "Other MUST hold.",
+                    &format!("Other MUST hold. {}", role("cite")),
+                );
+            fs::write(root.join("md/requirements.md"), &plain).unwrap();
+            let absent = super::reference_set_digest_for(root, "requirements.ready").unwrap();
+            for kind in ["impl", "test"] {
+                stamp(&absent);
+                let marked = plain.replace(
+                    "Other MUST hold.",
+                    &format!("Other MUST hold. {}", role(kind)),
+                );
+                fs::write(root.join("md/requirements.md"), &marked).unwrap();
+                let present = super::reference_set_digest_for(root, "requirements.ready").unwrap();
+                assert_ne!(present, absent);
+                assert!(stale_reference_set());
+                stamp(&present);
+                assert!(!stale_reference_set());
+                for changed in [
+                    plain.clone(),
+                    marked.replace(
+                        &role(kind),
+                        &role(if kind == "impl" { "test" } else { "impl" }),
+                    ),
+                    format!(
+                        "{plain}\n:::{{{declaration_kind}}} third\nThird holds. {} {}\n:::\n",
+                        role(kind),
+                        role("cite")
+                    ),
+                ] {
+                    fs::write(root.join("md/requirements.md"), changed).unwrap();
+                    assert_ne!(
+                        super::reference_set_digest_for(root, "requirements.ready").unwrap(),
+                        present
+                    );
+                    assert!(stale_reference_set());
+                }
+                fs::write(root.join("md/requirements.md"), &plain).unwrap();
+            }
+            stamp(&absent);
+            fs::write(
+                root.join("md/requirements.md"),
+                plain.replace(
+                    "Other MUST hold.",
+                    &format!("Other MUST hold. {}", role("cite")),
+                ),
+            )
+            .unwrap();
+            assert_eq!(
+                super::reference_set_digest_for(root, "requirements.ready").unwrap(),
+                absent
+            );
+            assert!(!stale_reference_set());
+        }
     }
 
     // {test}`requirements.ci.reference_set`
@@ -4424,6 +4635,40 @@ api_key = 'PRIVATE_REMOTE'
         let current = super::reference_set_digest_for(root, "requirements.ready").unwrap();
         write(Some(json!(current)));
         assert!(errors().is_empty(), "{:?}", errors());
+
+        // Converting a legacy record preserves its wildcard review version.
+        // That wildcard must never bypass the structural reference-set marker.
+        let subject = crate::sdk::HabeasNode::Requirement(crate::sdk::RequirementId(
+            "requirements.ready".into(),
+        ));
+        let convert = || {
+            let legacy: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let native = crate::evidence_format::encode(
+                &crate::evidence_format::decode(&legacy, &subject).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(native["format_version"], 1);
+            assert_eq!(native["review_version"], "*");
+            fs::write(&path, native.to_string()).unwrap();
+        };
+        convert();
+        assert!(errors().is_empty(), "{:?}", errors());
+        let pre_structural = digest_entries(vec![ReferenceSetEntry {
+            origin: "reference",
+            role: "impl",
+            file: "src/lib.rs".into(),
+            item: "fn[run]".into(),
+            words: vec![],
+        }]);
+        assert_ne!(pre_structural, current);
+        write(Some(json!(pre_structural)));
+        convert();
+        let stale = errors();
+        assert!(
+            stale.iter().any(|error| error
+                .starts_with("evidence/requirements.ready.json: reference set changed")),
+            "{stale:?}"
+        );
 
         for (references, expected) in [
             (

@@ -1,8 +1,8 @@
 {
   "requirement": "Habeas MUST resolve its saved configuration before constructing Rig provider\nclients and completion models. The Habeas data structures MUST remain the saved\nformat. Rig model references MAY be reused internally without discarding the\nconnection settings they do not represent.\n\nThe Bedrock adapter MUST pass the chosen AWS profile and region through AWS SDK\nconfiguration, or use explicitly configured credentials. The Ollama adapter MUST use the chosen server, exact model ID,\nand optional authentication; the server MAY be local or remote. The OpenAI adapter MUST use the Responses API, selected endpoint, exact model\nID, and resolved API key. All adapters\nMUST supply the same tools and initial prompt.",
   "determination": true,
-  "rationale": "I judged the tests against each obligation in `requirements.authoring.rig_configuration_mapping`. I did not read implementation source, because the supplied tests and assertions were enough to map every clause.\n\n- **Resolve saved config first, and keep the Habeas structures as the saved format.**\n  - `tests/configuration.rs#fn[explicit_project_and_default_selections_choose_whole_configs]` checks that the explicit, project and default selections each resolve to whole configs with the right backend, model and endpoint. It also checks the missing-config and unknown-name errors.\n  - `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]` asserts that the user config file is byte-identical after a run.\n  - `tests/authoring_cli.rs#fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]` asserts the same for both workspace files, and that no user file is created.\n  - The Bedrock credentials test also asserts that the AWS config and credentials files and the environment are unchanged. This covers the point that Rig model references may be reused without discarding connection settings. The connection settings (endpoint, key, profile, region) reach the wire in the CLI tests.\n- **Bedrock profile and region.** `tests/authoring_cli.rs#fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]` runs both the untyped and the typed tool-call variants.\n  - It sets a wrong `[default]` profile and a profile-specific region of `eu-west-1`.\n  - It asserts that the request is signed with the selected profile's `FAKE_PROFILE_ACCESS_KEY`, that the wrong default key is absent, and that the credential scope is `us-west-2`.\n  - It asserts the exact model path `/model/fixture-bedrock-model/converse`.\n- **Bedrock explicit credentials.** `explicit_bedrock_credentials_reach_the_sdk_without_the_default_chain` runs in an isolated process with conflicting AWS environment variables and profile files. It checks that the configured access key, secret and session token reach the SDK, both with and without a session token. It also checks the region and that nothing from the default chain is used.\n- **Bedrock default chain.** The Bedrock branch of `all_adapters_preserve_prompt_tools_and_evidence_with_default_connections` covers the no-profile, no-region case through the SDK default chain.\n- **Ollama.**\n  - The Ollama CLI test asserts `POST /api/chat`, the exact `MODEL`, the bearer authorization header and the options.\n  - The workspace test asserts a literal API key reaches the header and the model, and that the key is absent from the request body.\n  - The Ollama branch of the all-adapters test asserts that no authorization header is sent when no authentication is configured. This covers optional authentication.\n  - The server is the configured endpoint (a mock server) in each case.\n- **OpenAI.**\n  - `openai_responses_replays_tool_calls_and_records_usage` asserts `POST /responses`, the exact model, the bearer key resolved from `api_key_env`, and the configured options.\n  - The all-adapters test asserts the same endpoint and model, and that the default `OPENAI_API_KEY` is resolved.\n- **Same tools and initial prompt for all adapters.** The all-adapters test extracts the prompt and tools through `prompt_and_tools` for Ollama, Bedrock and OpenAI. It asserts they are equal and that there are 12 tools. It also asserts that the resulting evidence documents are identical. The Bedrock and OpenAI tests separately check the prompt content and the tool schemas and names.\n- **Other tests.** `typed_client_calls_preserve_order_and_native_history`, `malformed_typed_client_calls_are_reported` and `bedrock_native_option_types_are_checked_and_only_max_tokens_is_defaulted` check Bedrock call normalization and option mapping. They support the mapping but add no gap.\n\nI found no gap and no marking gap.",
-  "references": "0de56d1c297836dbb64576f34d87e06c1584137f2d3f6696e717b91e30b64613",
+  "rationale": "Structural check:\nThe structural obligations of `requirements.authoring.rig_configuration_mapping` are supported. `src/authoring/mod.rs#fn[configured_assessment]` resolves the saved configuration before passing it into assessment. `src/config.rs#fn[resolve_authoring_with_workspace_from]` retains the selected backend record, and `src/config.rs#struct[ResolvedAuthoringConfig]` owns that record rather than only a Rig model reference. Habeas-owned serializable provider records remain the saved format (`src/config.rs#struct[BedrockConfig]`, `src/config.rs#struct[OllamaConfig]`, and `src/config.rs#struct[OpenAiConfig]`). `src/authoring/domain_tools.rs#fn[configure]` transfers the complete backend record into `AgentConfig`, retaining connection settings and installing the same tools independently of provider choice.\n\n`crates/trust-but-verify/src/agent/providers.rs#impl[RigProvider]/fn[connect]` constructs provider clients from those records: Bedrock uses an AWS SDK client, OpenAI explicitly selects `responses`, and Ollama uses the configured endpoint, optional key, and original model string. `crates/trust-but-verify/src/agent/providers.rs#fn[bedrock_sdk_loader]` delegates profile and region to AWS SDK configuration and installs explicit credentials when present; `fn[bedrock_sdk_config]` loads that configuration before client construction. `crates/trust-but-verify/src/agent/configured.rs#impl[ConfiguredAgent/Agent<D>]/fn[run]` uses the common `ToolAgent` path and forwards the same request and configured tools regardless of backend. No refining declaration delegates an additional structural obligation here.\n\nThe supplied marked tests provide relevant evidence, notably `tests/configuration.rs#fn[explicit_project_and_default_selections_choose_whole_configs]` and `tests/authoring_cli.rs#fn[all_adapters_preserve_prompt_tools_and_evidence_with_default_connections]`, which asserts equality of initial prompt/tool semantics across adapters. Profile/region delegation and explicit credentials also have targeted marked tests. This is a structural success, not certification of observable provider behavior: exact wire values, authentication outcomes, and prompt delivery remain matters for the independent behavioral assessment.\n\nBehavioral check:\nThe tests adequately check `requirements.authoring.rig_configuration_mapping`. Configuration resolution is checked in `tests/configuration.rs#fn[explicit_project_and_default_selections_choose_whole_configs]` (default, project and explicit selection, including retaining the selected endpoint rather than merging configurations), and exercised through client requests in `tests/authoring_cli.rs#fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]`. The latter asserts the workspace model and literal credential reach the request. It and `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]` assert saved configuration bytes remain unchanged, while the fixtures use the Habeas TOML configuration structures rather than Rig model-reference serialization.\n\nThe Ollama CLI test asserts the selected server's chat route, exact model and resolved authentication header. `tests/authoring_cli.rs#fn[all_adapters_preserve_prompt_tools_and_evidence_with_default_connections]` additionally exercises absent Ollama authentication and asserts no authorization header. Local versus remote servers is permissive, not an additional required network test.\n\n`tests/authoring_cli.rs#fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]` uses competing default/profile credentials and a profile region different from the selected region; its signing-header assertions enforce the selected profile and region. `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[explicit_bedrock_credentials_reach_the_sdk_without_the_default_chain]` independently asserts SDK credential values, with and without session tokens, and the configured region in an isolated environment with competing credentials.\n\n`tests/authoring_cli.rs#fn[openai_responses_replays_tool_calls_and_records_usage]` asserts the Responses route, exact model and resolved configured-environment key at the selected mock endpoint. The all-adapters test also checks the default OpenAI key source. Finally, that test compares initial prompt text and sorted complete tool definitions across all three adapters, using `tests/authoring_cli.rs#fn[prompt_and_tools]` and `tests/authoring_cli.rs#fn[opening]` to remove only provider envelopes. These equality assertions enforce the same-tools and same-initial-prompt obligations, rather than merely checking tool counts. No testing exemptions or implementation-source assumptions are needed.",
+  "references": "8a2ad0e1a8774bd9a4d7cfdae9262ba9b2c5d23792f5e86cfb29f826a835bd50",
   "inputs": [
     {
       "requirements": "requirements.authoring.rig_configuration_mapping",
@@ -45,9 +45,14 @@
       "hash": "4faebe00db5d52ab9d99ceae9a65736a3fd85009a2df98e617e49fab71d87d0b"
     },
     {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[configured_assessment]",
+      "hash": "a81eb452cbec146010322e18863ec2295db78fbcac6d0e3e79f125cc97afa542"
+    },
+    {
       "file": "tests/authoring_cli.rs",
       "item": "fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]",
-      "hash": "30a4bbe0281bcaab3304902e1cdc689db00f712739bd6c79978e075bb3611c36"
+      "hash": "a1a29569613b87b0764558fc1ad9ac04b85bfabe033f6f2b0fc307654d0f9bc5"
     },
     {
       "file": "tests/authoring_cli.rs",
@@ -57,22 +62,152 @@
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]",
-      "hash": "fc4fa4f250b30b409db9148c700f314a878b246281bb60f1a668dd10c79e04a4"
+      "hash": "bc3803b39e29c53a2e83cbcff7cc2ee6b8ba878f01b0b1d58a61ccd5eb9a51ce"
     },
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[all_adapters_preserve_prompt_tools_and_evidence_with_default_connections]",
-      "hash": "8c318a116d09a06f3884f3ee254c21a125825aadab9413abb4592d1c469f37c2"
+      "hash": "c90db94f48adcdfb2f78839fe2ce14005888e1e53c821fa2b056cf0787384571"
     },
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[openai_responses_replays_tool_calls_and_records_usage]",
-      "hash": "769d2800a7800584a8c940d39385ee6f226dcc532bf2c586f721c3474efec704"
+      "hash": "eec0229912407844fab6244fd0268fc9a8554f246029eb2539c7548881e7c7d1"
     },
     {
       "file": "tests/configuration.rs",
       "item": "fn[explicit_project_and_default_selections_choose_whole_configs]",
       "hash": "9b6f26d17ac393e367ff3451e746631a7acd51e4122fcb0a23647daeb9643285"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "",
+      "hash": "9a5dc0a66762e38aaec00e8ed59186ca54e12660789b472a7111d1c0be9ab146"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "impl[RigProvider]",
+      "hash": "9ff31e576f8299601ec8728960c39918f66037e8228364dd992fa98a3d355e94"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "fn[bedrock_sdk_loader]",
+      "hash": "00149b3270a8dd337fa000357dd3b4d553b3cc65fc102a921444757205b85be3"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "fn[bedrock_sdk_config]",
+      "hash": "7ab162b0d655b45cb67e7829a19541bbff5e40b7e91f6943a66eb0fc37167a8e"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[configured_record]",
+      "hash": "957347e05fb24e26ebfb92559c0386e2e009762e8308070d080e627f824c1bb1"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "impl[RigProvider]/fn[connect]",
+      "hash": "4aceeee346dc8ed3d743eb309f00fc0263d4d19929ee2c73cd27fdb6735205c9"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[assess_subject]",
+      "hash": "1f8ffb76aa090fb07c50bff5639bf18747fab68df768f17726d29819462f89d1"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "fn[resolve_authoring_with_workspace_from]",
+      "hash": "78f64359f19af54cb5323bbe810082cbe8ccf6e628ae840ff81adca43e22c159"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "struct[ResolvedAuthoringConfig]",
+      "hash": "61c4dae82e448772a52c1b5a312140ba9d078252ee0e329d46e88433462997e6"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "fn[resolve_authoring]",
+      "hash": "2fb277fc2ea1a1aed5d0a37cc3d9be0b0f97b41555f06cbff44571c2fffe05c0"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[assess]",
+      "hash": "d1154250f65d43bc1f19603e9556816a5821497d02fd085fed1b0b5b74fb3e89"
+    },
+    {
+      "file": "src/authoring/sdk.rs",
+      "item": "fn[assess]",
+      "hash": "e6f6825ab9d6d605ea2cc902c56ef60e12ff6cbb83e2e53f0607d7171075aa94"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "struct[UserConfig]",
+      "hash": "5ca27331b076fcf81f134db2bcb9a411fac504a9fea82f170d5fdc7a96428af9"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "struct[BedrockConfig]",
+      "hash": "e123937a7e339468258c2a8a9a0926311f6b446c5430b1aaf5668aa82d758e15"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "struct[OllamaConfig]",
+      "hash": "75a1dacb21ac62202f7a625fbd76627d723870f174a00fed5d8ec05515f76fc9"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "struct[OpenAiConfig]",
+      "hash": "e461a99c1e9e9f37109a845e66b022b00f9aeae0af212d81f0dac2ebb39d0a51"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "impl[RigProvider/CompletionProvider]",
+      "hash": "35c820b6b678fdfdf7731d9c1ccfd94ad12e1490d6ed26c51ecc6d4838a5cf82"
+    },
+    {
+      "file": "src/authoring/sdk.rs",
+      "item": "fn[run]",
+      "hash": "523f01215aa31a4ebe31bdde6a15f5bcf6f6b6be002187caac24fe1151e1658e"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/configured.rs",
+      "item": "impl[ConfiguredAgent/Agent<D>]/fn[run]",
+      "hash": "f909ba44142455488cfee442b537f570268b6f8e757a6b8202323e54009fbf7b"
+    },
+    {
+      "file": "src/authoring/domain_tools.rs",
+      "item": "fn[configure]",
+      "hash": "78be5e82a699379ac95254e91f5f71d2fe9f4b688a44a5633600c32676de0c95"
+    },
+    {
+      "file": "src/config.rs",
+      "item": "enum[BackendConfig]",
+      "hash": "021d3215d0c12d74640c3ca5707ac7430c183ef7654f3d5c25909d839124e06f"
+    },
+    {
+      "file": "tests/authoring_cli.rs",
+      "item": "impl[Fixture]/fn[new]",
+      "hash": "d04a4f21e7e85c0a2983a8174051481751cb4b851c39bd67ed69064de859dcc1"
+    },
+    {
+      "file": "tests/authoring_cli.rs",
+      "item": "impl[Fixture]/fn[command]",
+      "hash": "04b3b298ba6a090e89f3af768db69bdf575501b913250b494652bfebee232071"
+    },
+    {
+      "file": "tests/authoring_cli.rs",
+      "item": "fn[prompt_and_tools]",
+      "hash": "90c2533007ea67c4906ba38eeb72627c05c1357cdf4cbfcc715f570c1e5c2c94"
+    },
+    {
+      "file": "tests/authoring_cli.rs",
+      "item": "fn[prompt_text]",
+      "hash": "375e5b6c63239d99da1c42db45f908a865071994c6ba9a3ac277dd674360d1f1"
+    },
+    {
+      "file": "tests/authoring_cli.rs",
+      "item": "fn[opening]",
+      "hash": "feee250650434c76690bdb37aef6a0815b02344c82dc751d90bb1a06a22fe94e"
     }
   ],
   "format_version": 1,
@@ -85,7 +220,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "0de56d1c297836dbb64576f34d87e06c1584137f2d3f6696e717b91e30b64613"
+          "value": "8a2ad0e1a8774bd9a4d7cfdae9262ba9b2c5d23792f5e86cfb29f826a835bd50"
         }
       ]
     },
@@ -97,7 +232,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "229fd50b246b57aa601666284d55d392d2ecaa776ca08f54319b752d8900e3e5"
+          "value": "03d4159404be079986a3e1b1050867431ad8d9ab1376515b747f4413f957d610"
         }
       ]
     },
@@ -186,6 +321,23 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[configured_assessment]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "a81eb452cbec146010322e18863ec2295db78fbcac6d0e3e79f125cc97afa542"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "tests/authoring_cli.rs"
             },
             "selector": "fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]"
@@ -193,7 +345,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "30a4bbe0281bcaab3304902e1cdc689db00f712739bd6c79978e075bb3611c36"
+          "value": "a1a29569613b87b0764558fc1ad9ac04b85bfabe033f6f2b0fc307654d0f9bc5"
         }
       ]
     },
@@ -227,7 +379,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "fc4fa4f250b30b409db9148c700f314a878b246281bb60f1a668dd10c79e04a4"
+          "value": "bc3803b39e29c53a2e83cbcff7cc2ee6b8ba878f01b0b1d58a61ccd5eb9a51ce"
         }
       ]
     },
@@ -244,7 +396,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "8c318a116d09a06f3884f3ee254c21a125825aadab9413abb4592d1c469f37c2"
+          "value": "c90db94f48adcdfb2f78839fe2ce14005888e1e53c821fa2b056cf0787384571"
         }
       ]
     },
@@ -261,7 +413,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "7237b4f467af9ae685aa91ba9fd4a61f8cce1e5fb9758e9560fbdeffab5df841"
+          "value": "f57589b2e5b4f8c6b27ed9a4b5eeef341b62db04398c059076185cee372271f3"
         }
       ]
     },
@@ -279,6 +431,448 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "9b6f26d17ac393e367ff3451e746631a7acd51e4122fcb0a23647daeb9643285"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": ""
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "195eafe199e7841201ffe12b8b6e83b1f2862993575799c3b2822f0498fe9613"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "impl[RigProvider]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "63b29e639f4a926cbb7c8349cd4f5b1acb703822e20ea3faa0b0d0df7055a93a"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "fn[bedrock_sdk_loader]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "00149b3270a8dd337fa000357dd3b4d553b3cc65fc102a921444757205b85be3"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "fn[bedrock_sdk_config]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7ab162b0d655b45cb67e7829a19541bbff5e40b7e91f6943a66eb0fc37167a8e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[configured_record]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "957347e05fb24e26ebfb92559c0386e2e009762e8308070d080e627f824c1bb1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "impl[RigProvider]/fn[connect]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4aceeee346dc8ed3d743eb309f00fc0263d4d19929ee2c73cd27fdb6735205c9"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[assess_subject]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1f8ffb76aa090fb07c50bff5639bf18747fab68df768f17726d29819462f89d1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "fn[resolve_authoring_with_workspace_from]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "78f64359f19af54cb5323bbe810082cbe8ccf6e628ae840ff81adca43e22c159"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[ResolvedAuthoringConfig]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "61c4dae82e448772a52c1b5a312140ba9d078252ee0e329d46e88433462997e6"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "fn[resolve_authoring]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2fb277fc2ea1a1aed5d0a37cc3d9be0b0f97b41555f06cbff44571c2fffe05c0"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[assess]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d1154250f65d43bc1f19603e9556816a5821497d02fd085fed1b0b5b74fb3e89"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "fn[assess]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e6f6825ab9d6d605ea2cc902c56ef60e12ff6cbb83e2e53f0607d7171075aa94"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[UserConfig]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5ca27331b076fcf81f134db2bcb9a411fac504a9fea82f170d5fdc7a96428af9"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[BedrockConfig]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e123937a7e339468258c2a8a9a0926311f6b446c5430b1aaf5668aa82d758e15"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[OllamaConfig]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "75a1dacb21ac62202f7a625fbd76627d723870f174a00fed5d8ec05515f76fc9"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[OpenAiConfig]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e461a99c1e9e9f37109a845e66b022b00f9aeae0af212d81f0dac2ebb39d0a51"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "impl[RigProvider/CompletionProvider]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "88829f4a3d2c964c41d66a7df11fde197a1492ec45bcb359115499594329ce25"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "fn[run]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b5b4249ee9120fc85f069c1a4a845aebc4ef7ec5a3674dbfc4026f4b0d00d3b7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/configured.rs"
+            },
+            "selector": "impl[ConfiguredAgent/Agent<D>]/fn[run]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f909ba44142455488cfee442b537f570268b6f8e757a6b8202323e54009fbf7b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/domain_tools.rs"
+            },
+            "selector": "fn[configure]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "78be5e82a699379ac95254e91f5f71d2fe9f4b688a44a5633600c32676de0c95"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "enum[BackendConfig]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "021d3215d0c12d74640c3ca5707ac7430c183ef7654f3d5c25909d839124e06f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "impl[Fixture]/fn[new]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d04a4f21e7e85c0a2983a8174051481751cb4b851c39bd67ed69064de859dcc1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "impl[Fixture]/fn[command]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "04b3b298ba6a090e89f3af768db69bdf575501b913250b494652bfebee232071"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[prompt_and_tools]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "90c2533007ea67c4906ba38eeb72627c05c1357cdf4cbfcc715f570c1e5c2c94"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[prompt_text]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "375e5b6c63239d99da1c42db45f908a865071994c6ba9a3ac277dd674360d1f1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[opening]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "feee250650434c76690bdb37aef6a0815b02344c82dc751d90bb1a06a22fe94e"
         }
       ]
     }

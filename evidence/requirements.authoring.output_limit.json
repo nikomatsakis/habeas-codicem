@@ -1,8 +1,8 @@
 {
   "requirement": "When a Bedrock configuration sets no `maxTokens` option, each provider request\nMUST ask for at most 16,384 output tokens. A configured `maxTokens` MUST be used\nas given.\n\nWhen a response stops because it reached a known output limit, the harness MUST\ncontinue the same conversation once, adding a user message with an error result\nfor each tool call in the cut-off response, followed by this text with `<limit>`\nreplaced by the limit:\n\n```text\nThe response was cut off at <limit> tokens. Continue with a shorter response and finish with submit_result.\n```\n\nA second response that reaches the limit, or a response that stops at an\noutput limit that is not known, MUST fail the assessment as an incomplete\nresponse. Where the provider reports whether a response stopped at the output\nlimit or because the conversation exceeded the model's context window, the\nharness SHOULD continue only the former and fail the assessment on the latter;\nwhere it does not, the stop MUST be treated as reaching the output limit.",
   "determination": true,
-  "rationale": "The reviewed tests cover every obligation in `requirements.authoring.output_limit`.\n\n**Default limit.**\n- `providers.rs#mod[tests]/fn[bedrock_native_option_types_are_checked_and_only_max_tokens_is_defaulted]` asserts that `apply_bedrock_options` sets `max_tokens` to 16,384 when no `maxTokens` is configured.\n- `tests/authoring_cli.rs#fn[bedrock_requests_without_max_tokens_ask_for_at_most_16k_output_tokens]` asserts `inferenceConfig == {maxTokens:16384}` on every request, for two models.\n\n**Configured `maxTokens` used as given.**\n- `fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]` asserts 321 in both requests.\n- `fn[a_configured_bedrock_limit_controls_requests_and_the_continuation_note]` asserts 321 on every request.\n\n**Continuation after a known limit.**\n- `fn[a_response_cut_off_at_the_output_limit_is_continued_once]` checks the following:\n  - The same conversation continues. The earlier messages are preserved, and the cut-off assistant turn is sent as it was.\n  - A single user message carries an error `toolResult` for each of the two cut-off tool calls, `cut` and `read-cut`.\n  - The note text follows those results, and it equals `LIMIT_NOTE`. The exact wording is \"The response was cut off at 16384 tokens. Continue with a shorter response and finish with submit_result.\"\n  - Exactly two attempts are made.\n- The `<limit>` substitution is checked with a configured Bedrock limit (321) and with an Ollama `num_predict` (512), in `fn[a_configured_bedrock_limit_controls_requests_and_the_continuation_note]` and `fn[a_configured_ollama_num_predict_is_the_known_output_limit]`.\n- The agent-level tests `fn[retries_and_cut_off_tools_preserve_inputs_and_submission_skips_other_reads]` and `fn[generic_conversations_can_use_default_telemetry_through_retry_and_continuation]` check that the cut-off tool calls get \"not run\" results and that the limit appears in the continuation.\n\n**Failure cases.**\n- A second response at the limit fails as incomplete: `fn[a_second_response_at_the_output_limit_fails_the_assessment]` asserts a non-zero exit, \"incomplete\" in stderr, and exactly two requests.\n- A stop at an output limit that is not known fails: `fn[a_stop_at_an_output_limit_that_is_not_known_fails_the_assessment]` uses Ollama with no `num_predict` and asserts failure with no continuation. `fn[truncation_without_a_provider_output_limit_fails_before_dispatch]` asserts an incomplete-response error and no dispatch.\n\n**Context window versus output limit (SHOULD).** `fn[a_context_window_overflow_fails_without_a_continuation]` uses a Bedrock `model_context_window_exceeded` stop. It asserts failure, \"context window\" in stderr, and no continuation request.\n\nWhere the provider does not distinguish the two stops, the stop is treated as reaching the output limit. The Ollama `length` reply is continued when the limit is known and failed when it is not, which covers that clause.\n\nI found no marking gap and no gap in the assertions.",
-  "references": "bcfa912cbff6c6cbd139742810a1d59c670adfa381e9ac8e4eea28cc6942b586",
+  "rationale": "Structural check:\n`requirements.authoring.output_limit` specifies request values and conversation behavior, but mandates no particular signatures, field ownership, type relationships, or interface delegation. No structural gap was found. `crates/trust-but-verify/src/agent/providers.rs#fn[apply_bedrock_options]` assigns the configured value to `request.max_tokens`, or uses `crates/trust-but-verify/src/agent/providers.rs#const[DEFAULT_BEDROCK_MAX_TOKENS]` (16,384). `crates/trust-but-verify/src/agent.rs#fn[converse]` retains the request history and delegates continuation-message construction to `Conversation::cut_off`. `crates/trust-but-verify/src/agent/tools.rs#impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[cut_off]` constructs error results for all cut-off tool calls followed by the specified limit-substituted text. The supplied `tests/authoring_cli.rs#fn[a_response_cut_off_at_the_output_limit_is_continued_once]` explicitly checks the resulting single user message, error results, and exact text. There are no refining declarations to assess separately. This is a structural determination only: request delivery, continuation counts, stop classification, and assessment failure outcomes remain subject to the independent behavioral check, rather than being certified from implementation structure.\n\nBehavioral check:\nThe reviewed tests adequately check `requirements.authoring.output_limit`.\n\n- Default and configured Bedrock limits: `tests/authoring_cli.rs#fn[bedrock_requests_without_max_tokens_ask_for_at_most_16k_output_tokens]` asserts 16,384 on both requests for two models, satisfying the stated upper bound. Its `bedrock_run` and `bedrock_exchange_with_limit` helpers establish that no limit is configured. `tests/authoring_cli.rs#fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]` asserts that configured 321 is preserved on initial and subsequent requests; `tests/authoring_cli.rs#fn[a_configured_bedrock_limit_controls_requests_and_the_continuation_note]` checks it on continuation requests as well.\n- Known-limit continuation: `tests/authoring_cli.rs#fn[a_response_cut_off_at_the_output_limit_is_continued_once]` checks two requests, preservation of the existing conversation, the appended assistant turn, and a user message containing error results identified with both cut-off tool calls, followed by the exact required text. `tests/authoring_cli.rs#const[LIMIT_NOTE]` matches the requirement verbatim. The configured-limit test checks substitution of 321. `crates/trust-but-verify/src/agent/tests.rs#fn[generic_conversations_can_use_default_telemetry_through_retry_and_continuation]` additionally exercises continuation after a text-only truncated response and checks preservation of earlier tool results.\n- A second limit stop: `tests/authoring_cli.rs#fn[a_second_response_at_the_output_limit_fails_the_assessment]` asserts unsuccessful completion, an incomplete-response diagnostic, failed usage outcome, and exactly two requests.\n- Unknown limit: `tests/authoring_cli.rs#fn[a_stop_at_an_output_limit_that_is_not_known_fails_the_assessment]` checks failure with an incomplete/unknown-limit diagnostic, no continuation, and unchanged evidence. `tests/authoring_cli.rs#fn[a_configured_ollama_num_predict_is_the_known_output_limit]` checks the contrasting known-limit case, successful continuation, and substitution of 512.\n- The applicable SHOULD distinguishing context-window overflow is covered by `tests/authoring_cli.rs#fn[a_context_window_overflow_fails_without_a_continuation]`, which asserts failure, a context-window diagnostic, and only one request. For the undifferentiated stop case, `tests/authoring_cli.rs#fn[ollama_cut_off_reply]` supplies `done_reason = length`; the known- and unknown-limit Ollama tests check that this is treated as an output-limit stop rather than ignored.\n\nNo delegated obligations, testing exemptions, or acknowledged gaps were needed. Expected outcomes were derived from the requirement; no implementation inspection was needed.",
+  "references": "de7fbc806aea0203a815ea2574c7dbd248e96b0d2c6f2090399f46361293446b",
   "inputs": [
     {
       "requirements": "requirements.authoring.output_limit",
@@ -35,6 +35,11 @@
     },
     {
       "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "fn[apply_bedrock_options]",
+      "hash": "f469a46a9d4ff0bdb10ee9b7acff7bdc793b65f5a1247eaaf9133c7e46e63025"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
       "item": "mod[tests]/fn[bedrock_native_option_types_are_checked_and_only_max_tokens_is_defaulted]",
       "hash": "21ed7d2e0bae0f433277592a822919ef35507c8d6cba25226e95fdfc3245727f"
     },
@@ -54,9 +59,14 @@
       "hash": "8ed001e20faf00ba0c965b2988852bcbd7797a27f56395b308b89f1348a3beda"
     },
     {
+      "file": "crates/trust-but-verify/src/agent.rs",
+      "item": "fn[converse]",
+      "hash": "e8e0fe20d0e50acb2f464efd2b1800b3d85375b389a0c26af2d3bc07089ba006"
+    },
+    {
       "file": "tests/authoring_cli.rs",
       "item": "fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]",
-      "hash": "fc4fa4f250b30b409db9148c700f314a878b246281bb60f1a668dd10c79e04a4"
+      "hash": "bc3803b39e29c53a2e83cbcff7cc2ee6b8ba878f01b0b1d58a61ccd5eb9a51ce"
     },
     {
       "file": "tests/authoring_cli.rs",
@@ -66,32 +76,62 @@
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[a_configured_bedrock_limit_controls_requests_and_the_continuation_note]",
-      "hash": "152ff5798e30b1bf6cc76031d220fec310dc5ccdb87e407e3191f9409cfebe39"
+      "hash": "85f413c9957827ec33014c398696f211425182f315e54343e6cc6beddd0e15af"
     },
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[a_response_cut_off_at_the_output_limit_is_continued_once]",
-      "hash": "8b0f839773c06723cc71444afa6e3b576282d9e6a65adb7a82b90a035f11580b"
+      "hash": "ff46fd76a75fc20228fa53f9bd94cd294ff1dbefc2d1b5abf69d3903b77c71cf"
     },
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[a_second_response_at_the_output_limit_fails_the_assessment]",
-      "hash": "689275c9f9004b70c6132d7394d64a37abb79b6b3db23f29b05153aeb0154ec1"
+      "hash": "9de442a90f76393ba79edf67ab4d3079755b176688ccf0c56d8d89caf9ef81a6"
     },
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[a_context_window_overflow_fails_without_a_continuation]",
-      "hash": "899bbbb2925c5d8b6cd7b7d3e7d4354c5c27de771e5bdd42464e7f2b2779cb90"
+      "hash": "0ffdf36b381987d898fe4f55c86709fdfc58396c9102ca9ee9fa17a9243092ec"
     },
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[a_stop_at_an_output_limit_that_is_not_known_fails_the_assessment]",
-      "hash": "45ca50ff5a991ece001f7f411f0ef8c9b7f61de3f0fd0bf683cb11646e57baa3"
+      "hash": "0ac182217bb5499e5b2d91dbe3192ed34fae24d18621bbee10ab0660e4fddd2c"
     },
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[a_configured_ollama_num_predict_is_the_known_output_limit]",
       "hash": "7e7d6f488ab00c94ce63f75a4efda7a293482be028e656debf866615a7f22788"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[cut_off]",
+      "hash": "c697d93475d08818d997234038e7d797bfa74b5e006e55f7c5e6136b5b7c3b29"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent.rs",
+      "item": "trait[Conversation]/fn[cut_off]",
+      "hash": "c24f23a21579697c24e5c7ce80f981c14d35daf47637fd8cad821a7d6f5a210c"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "const[DEFAULT_BEDROCK_MAX_TOKENS]",
+      "hash": "7771b138f2adc95a6e477f96b27f6f9947828a1183504d7b2bd1bf72329aa7cc"
+    },
+    {
+      "file": "tests/authoring_cli.rs",
+      "item": "fn[bedrock_run]",
+      "hash": "da7d4cbb28e1fafc479c9556b2c960870889a88e668f77f32eb0a97a91b87bc4"
+    },
+    {
+      "file": "tests/authoring_cli.rs",
+      "item": "fn[bedrock_exchange]",
+      "hash": "0db231d7785fa2bb3fcb4ea5cb746ca99f05892fa724c7a769d04376ce7f97e8"
+    },
+    {
+      "file": "tests/authoring_cli.rs",
+      "item": "fn[bedrock_exchange_with_limit]",
+      "hash": "e0c1b5b8ee790c63a0374ba6bb2f3fda105f176c184be96556f3b875f515ed3c"
     },
     {
       "file": "tests/authoring_cli.rs",
@@ -119,7 +159,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "bcfa912cbff6c6cbd139742810a1d59c670adfa381e9ac8e4eea28cc6942b586"
+          "value": "de7fbc806aea0203a815ea2574c7dbd248e96b0d2c6f2090399f46361293446b"
         }
       ]
     },
@@ -131,7 +171,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "9b6e6bf785824e4f87829ff645ba80172b89fa6caddaca8c4ce8ca30a8235357"
+          "value": "9f7a58f367ac67edb9e0d7611be62bb7d3100eadfb74a96e46fa34b3b9e78b22"
         }
       ]
     },
@@ -143,6 +183,23 @@
         {
           "scheme": "habeas-input-v1",
           "value": "94f868087d3c8d1cd4093d6a44f4a68b2246640d65cbe47b93d403a2b42fc0a1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "fn[apply_bedrock_options]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f469a46a9d4ff0bdb10ee9b7acff7bdc793b65f5a1247eaaf9133c7e46e63025"
         }
       ]
     },
@@ -220,6 +277,23 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent.rs"
+            },
+            "selector": "fn[converse]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e8e0fe20d0e50acb2f464efd2b1800b3d85375b389a0c26af2d3bc07089ba006"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "tests/authoring_cli.rs"
             },
             "selector": "fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]"
@@ -227,7 +301,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "fc4fa4f250b30b409db9148c700f314a878b246281bb60f1a668dd10c79e04a4"
+          "value": "bc3803b39e29c53a2e83cbcff7cc2ee6b8ba878f01b0b1d58a61ccd5eb9a51ce"
         }
       ]
     },
@@ -261,7 +335,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "152ff5798e30b1bf6cc76031d220fec310dc5ccdb87e407e3191f9409cfebe39"
+          "value": "85f413c9957827ec33014c398696f211425182f315e54343e6cc6beddd0e15af"
         }
       ]
     },
@@ -278,7 +352,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "8b0f839773c06723cc71444afa6e3b576282d9e6a65adb7a82b90a035f11580b"
+          "value": "ff46fd76a75fc20228fa53f9bd94cd294ff1dbefc2d1b5abf69d3903b77c71cf"
         }
       ]
     },
@@ -295,7 +369,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "689275c9f9004b70c6132d7394d64a37abb79b6b3db23f29b05153aeb0154ec1"
+          "value": "9de442a90f76393ba79edf67ab4d3079755b176688ccf0c56d8d89caf9ef81a6"
         }
       ]
     },
@@ -312,7 +386,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "899bbbb2925c5d8b6cd7b7d3e7d4354c5c27de771e5bdd42464e7f2b2779cb90"
+          "value": "0ffdf36b381987d898fe4f55c86709fdfc58396c9102ca9ee9fa17a9243092ec"
         }
       ]
     },
@@ -329,7 +403,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "45ca50ff5a991ece001f7f411f0ef8c9b7f61de3f0fd0bf683cb11646e57baa3"
+          "value": "0ac182217bb5499e5b2d91dbe3192ed34fae24d18621bbee10ab0660e4fddd2c"
         }
       ]
     },
@@ -347,6 +421,108 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "7e7d6f488ab00c94ce63f75a4efda7a293482be028e656debf866615a7f22788"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[cut_off]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c697d93475d08818d997234038e7d797bfa74b5e006e55f7c5e6136b5b7c3b29"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent.rs"
+            },
+            "selector": "trait[Conversation]/fn[cut_off]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c24f23a21579697c24e5c7ce80f981c14d35daf47637fd8cad821a7d6f5a210c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "const[DEFAULT_BEDROCK_MAX_TOKENS]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7771b138f2adc95a6e477f96b27f6f9947828a1183504d7b2bd1bf72329aa7cc"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[bedrock_run]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "da7d4cbb28e1fafc479c9556b2c960870889a88e668f77f32eb0a97a91b87bc4"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[bedrock_exchange]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "0db231d7785fa2bb3fcb4ea5cb746ca99f05892fa724c7a769d04376ce7f97e8"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[bedrock_exchange_with_limit]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e0c1b5b8ee790c63a0374ba6bb2f3fda105f176c184be96556f3b875f515ed3c"
         }
       ]
     },

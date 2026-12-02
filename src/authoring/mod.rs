@@ -926,21 +926,16 @@ fn initial_prompt(sources: &AssessmentSources) -> io::Result<Prompt> {
     initial_prompt_with_inputs(sources, &sources.model_mandatory_inputs())
 }
 
-// :::{fixme} requirements.ci.review_criteria
-// :github: nikomatsakis/habeas-codicem#51
-// One prompt is selected rather than ensuring independent structural and
-// behavioral checks. Mixed requirements receive only the behavioral task; absent
-// edge kinds do not each receive an explicit absence check. Tests exercise the
-// exclusive prompt paths and confirmation, not the full independent-check matrix.
-// :::
-// :::{fixme} requirements.ci.outcomes
-// :github: nikomatsakis/habeas-codicem#51
-// The current single-task result does not ensure both structural and behavioral
-// conclusions before accepting true. Regression tests cover existing outcomes,
-// but do not yet reject an overall success when the omitted check would find a gap.
-// :::
 // {impl}`requirements.authoring.corrections.coverage`
 fn initial_prompt_with_inputs(sources: &AssessmentSources, inputs: &[Value]) -> io::Result<Prompt> {
+    initial_prompt_for_check(sources, inputs, sources.structural)
+}
+
+fn initial_prompt_for_check(
+    sources: &AssessmentSources,
+    inputs: &[Value],
+    structural: bool,
+) -> io::Result<Prompt> {
     let mandatory = serde_json::to_string_pretty(inputs)?;
     let mut values = shared_blocks().to_vec();
     values.push(("mandatory_inputs", &mandatory));
@@ -957,7 +952,7 @@ fn initial_prompt_with_inputs(sources: &AssessmentSources, inputs: &[Value]) -> 
                 ("acknowledgments", &acknowledgments),
             ]);
             Prompt::filled(
-                if sources.structural {
+                if structural {
                     "structural_prompt"
                 } else {
                     "initial_prompt"
@@ -1036,6 +1031,7 @@ fn site_submission(arguments: &Value) -> io::Result<(Judgment, String, bool)> {
 }
 
 // {impl}`requirements.authoring.persistence`
+// {impl}`requirements.ci.reference_set`
 fn record(
     sources: &AssessmentSources,
     judgment: &Judgment,
@@ -1072,7 +1068,10 @@ mod tests {
         let mut sources = AssessmentSources::prepare(project.path(), subject).unwrap();
         let mut usage = UsageLog::start(state.path(), project.path(), subject).unwrap();
         let Assessment { record, .. } = assess(
-            &RecordingProvider::new(vec![judgment(json!(true), "Covered.")]),
+            &RecordingProvider::new(vec![
+                judgment(json!(true), "Covered."),
+                judgment(json!(true), "Covered."),
+            ]),
             &mut sources,
             &mut usage,
         )
@@ -1197,7 +1196,9 @@ mod tests {
     fn initial_prompt_carries_the_review_criteria() {
         let project = inputs::tests::project();
         let sources = AssessmentSources::prepare(project.path(), "requirements.ready").unwrap();
-        let prompt = initial_prompt(&sources).unwrap().joined();
+        let prompt = initial_prompt_for_check(&sources, &sources.model_mandatory_inputs(), false)
+            .unwrap()
+            .joined();
         for criterion in [
             "Subject: requirement requirements.ready\nJudge against: the subject's text.",
             approved_text("habeas_background", 0),
@@ -1483,7 +1484,12 @@ mod tests {
         let subject = AuthoringSubject::Definition("requirements.ready".into());
         let sources = subject.sources(project.path()).unwrap();
         let mut usage = UsageLog::start(state.path(), project.path(), &subject.label()).unwrap();
-        let provider = RecordingProvider::new(turns);
+        let provider = RecordingProvider::new(
+            turns
+                .into_iter()
+                .flat_map(|turn| [turn.clone(), turn])
+                .collect(),
+        );
         let result = assess_subject(
             &provider,
             project.path(),
@@ -1523,7 +1529,7 @@ mod tests {
             } else {
                 "Covered."
             }));
-            assert_eq!(provider.requests.lock().unwrap().len(), 1);
+            assert_eq!(provider.requests.lock().unwrap().len(), 2);
             assert_eq!(logs.len(), 1);
         }
     }
@@ -1539,7 +1545,10 @@ mod tests {
         let mut sources = subject.sources(project.path()).unwrap();
         let state = tempfile::tempdir().unwrap();
         let mut usage = UsageLog::start(state.path(), project.path(), &subject.label()).unwrap();
-        let provider = RecordingProvider::new(vec![judgment(json!(true), "Fresh assessment.")]);
+        let provider = RecordingProvider::new(vec![
+            judgment(json!(true), "Fresh assessment."),
+            judgment(json!(true), "Fresh assessment."),
+        ]);
         let Assessment { record, .. } = assess(&provider, &mut sources, &mut usage).await.unwrap();
         assert!(
             record["inputs"]
@@ -1552,7 +1561,10 @@ mod tests {
             assert!(!record.to_string().contains(stale));
             assert!(!provider.prompts()[0].0.contains(stale));
         }
-        assert_eq!(record["rationale"], "Fresh assessment.");
+        assert_eq!(
+            record["rationale"],
+            "Structural check:\nFresh assessment.\n\nBehavioral check:\nFresh assessment."
+        );
     }
 
     // {test}`requirements.authoring.github_reads`
@@ -1576,6 +1588,7 @@ mod tests {
         let provider = RecordingProvider::new(vec![
             ("github", json!({"issue":"example/repo#42"})),
             judgment(json!(true), "The requirement is covered."),
+            judgment(json!(true), "The requirement is covered."),
         ]);
         let mut log = UsageLog::start(state.path(), root.path(), "requirements.ready").unwrap();
         let Assessment { record, .. } = assess(&provider, &mut sources, &mut log).await.unwrap();
@@ -1590,8 +1603,10 @@ mod tests {
             delivered,
             json!({"reference":"example/repo#42","state":"closed","title":"Distinct issue title","body":"Distinct issue body"})
         );
-        let baseline =
-            RecordingProvider::new(vec![judgment(json!(true), "The requirement is covered.")]);
+        let baseline = RecordingProvider::new(vec![
+            judgment(json!(true), "The requirement is covered."),
+            judgment(json!(true), "The requirement is covered."),
+        ]);
         let mut plain = AuthoringSubject::parse("requirements.ready")
             .sources(root.path())
             .unwrap();
@@ -1650,13 +1665,30 @@ mod tests {
             }
             turns.push(("submit_result", json!({"result":answer})));
             let provider = RecordingProvider::new(turns);
-            let inputs = assess(&provider, &mut sources, &mut log)
+            let record = assess(&provider, &mut sources, &mut log)
                 .await
                 .unwrap()
-                .record["inputs"]
-                .as_array()
+                .record;
+            let inputs = record["inputs"].as_array().unwrap().clone();
+            use trust_but_verify::domain::{Domain, NodeContents};
+            use trust_but_verify::graph::Dependency;
+            let subject_node =
+                crate::sdk::HabeasNode::review_subject(&AuthoringSubject::parse(subject));
+            let dependencies = crate::evidence_format::decode(&record, &subject_node)
                 .unwrap()
-                .clone();
+                .dependencies;
+            for selector in ["fn[first]", "fn[second]"] {
+                let node = crate::sdk::HabeasNode::from(&crate::inputs::InputSelector::Outline {
+                    file: "src/lib.rs".into(),
+                    item: selector.into(),
+                });
+                let id = sources.domain.cache().intern_node(node.clone());
+                let expected = sources.domain.node_content(&id).unwrap().fingerprint();
+                assert!(
+                    dependencies.contains(&Dependency::Node(node, expected)),
+                    "{dependencies:?}"
+                );
+            }
             if example {
                 let requests = provider.requests.lock().unwrap();
                 assert_eq!(requests.len(), 6);
@@ -1901,14 +1933,19 @@ mod tests {
             ..
         } = result.unwrap();
         assert_eq!(judgment, Judgment::Fixme(vec!["#1".into()]));
-        assert_eq!(record["rationale"], "First.");
+        assert_eq!(
+            record["rationale"],
+            "Structural check:\nFirst.\n\nBehavioral check:\nFirst."
+        );
         // Two independent conversations, each with the initial prompt and its
         // own usage record.
         let prompts = provider.prompts();
-        assert_eq!(prompts.len(), 2);
-        assert_eq!(prompts[0], prompts[1]);
+        assert_eq!(prompts.len(), 4);
+        assert_eq!(prompts[0], prompts[2]);
+        assert_eq!(prompts[1], prompts[3]);
         assert!(prompts.iter().all(|(text, tools)| {
-            text.contains("Assess whether a project's tests adequately check")
+            (text.contains("Assess whether a project's tests adequately check")
+                || text.contains("stated structural obligations"))
                 && tools.contains(&"submit_result".to_owned())
         }));
         assert_eq!(logs.len(), 2);
@@ -2496,7 +2533,7 @@ mod tests {
             (
                 "requirements.other",
                 "requirements.second",
-                "initial_prompt",
+                "structural_prompt",
             ),
             (
                 "requirements.structure_one",
@@ -2982,6 +3019,123 @@ no_match:
         }
     }
 
+    // {test}`requirements.definitions.authoring_inputs`
+    // {test}`requirements.definitions.dependencies`
+    // {test}`requirements.authoring.delivered_inputs`
+    // {test}`requirements.authoring.behavioral_review`
+    #[tokio::test]
+    async fn each_check_receives_the_definitions_for_its_own_reads() {
+        let root = inputs::tests::project();
+        fs::write(
+            root.path().join("md/terms.md"),
+            ":::{definition} special\n:phrase: special\nUNIQUE_REVIEW_TERM_BODY\n:::\n",
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("src/lib.rs"),
+            "// {impl}`requirements.ready`\n/// Uses {term}`terms.special`.\npub fn api() {}\n",
+        )
+        .unwrap();
+        let provider = RecordingProvider::new(vec![
+            judgment(json!(true), "The structure is supported."),
+            (
+                "read_node",
+                json!({"path":"src/lib.rs","location":"fn[api]"}),
+            ),
+            judgment(json!(true), "The behavior is supported."),
+            ("read_node", json!({"data":{"Definition":"terms.special"}})),
+            judgment(
+                json!(true),
+                "The behavior is supported under the supplied definition.",
+            ),
+        ]);
+        let mut sources = AssessmentSources::prepare(root.path(), "requirements.ready").unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let mut log = UsageLog::start(state.path(), root.path(), "requirements.ready").unwrap();
+        let result = assess(&provider, &mut sources, &mut log).await.unwrap();
+        assert_eq!(result.determination, Judgment::True);
+        let prompts = provider.prompts();
+        assert_eq!(prompts.len(), 5);
+        assert!(prompts[0].0.contains("UNIQUE_REVIEW_TERM_BODY"));
+        assert!(!prompts[1].0.contains("UNIQUE_REVIEW_TERM_BODY"));
+        assert!(
+            prompts[3]
+                .0
+                .contains("Reviewed inputs refer to additional definitions")
+        );
+        assert!(prompts[4].0.contains("UNIQUE_REVIEW_TERM_BODY"));
+        assert_eq!(log.record.provider_usage.attempts, 5);
+        assert_eq!(
+            result.record["inputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|input| input["definition"] == "terms.special")
+                .count(),
+            1
+        );
+    }
+
+    // {test}`requirements.authoring.line_numbers.rejection`
+    // {test}`requirements.authoring.line_numbers.resubmission`
+    // {test}`requirements.authoring.structural_review`
+    // {test}`requirements.authoring.behavioral_review`
+    // {test}`requirements.authoring.usage_requests.failures`
+    #[tokio::test]
+    async fn both_checks_share_one_line_number_rejection_per_assessment() {
+        let root = inputs::tests::project();
+        let state = tempfile::tempdir().unwrap();
+        for second_cites_lines in [false, true] {
+            let provider = RecordingProvider::new(vec![
+                judgment(json!(true), "See src/lib.rs:4."),
+                judgment(json!(true), "The structural obligation is fulfilled."),
+                judgment(
+                    json!(true),
+                    if second_cites_lines {
+                        "See src/lib.rs:9."
+                    } else {
+                        "The behavioral obligation is tested."
+                    },
+                ),
+            ]);
+            let mut sources =
+                AssessmentSources::prepare(root.path(), "requirements.ready").unwrap();
+            let mut log = UsageLog::start(state.path(), root.path(), "requirements.ready").unwrap();
+            let result = assess(&provider, &mut sources, &mut log).await;
+            if second_cites_lines {
+                let error = result
+                    .err()
+                    .expect("the second line citation must fail the whole assessment");
+                assert!(
+                    error
+                        .to_string()
+                        .contains("after a rejection for citing them"),
+                    "{error}"
+                );
+            } else {
+                assert_eq!(result.unwrap().determination, Judgment::True);
+            }
+            let prompts = provider.prompts();
+            assert_eq!(prompts.len(), 3);
+            assert!(
+                prompts[1]
+                    .0
+                    .contains("Not accepted: the rationale cites line numbers")
+            );
+            assert!(
+                prompts[2]
+                    .0
+                    .contains("Derive testable obligations and expected outcomes")
+            );
+            assert!(
+                !prompts[2]
+                    .0
+                    .contains("Not accepted: the rationale cites line numbers")
+            );
+            assert_eq!(log.record.provider_usage.attempts, 3);
+        }
+    }
+
     // {test}`requirements.authoring.structural_review`
     // {test}`requirements.authoring.behavioral_review`
     // {test}`requirements.authoring.structural_inputs`
@@ -3096,23 +3250,23 @@ no_match:
                 .iter()
                 .any(|error| error.contains("input") && error.contains("changed"))
         );
-        // Adding a test selects test adequacy, including with an implementation anchor.
+        // Adding a test preserves implementation inputs and both independent checks.
         fs::write(
             root.path().join("src/lib.rs"),
             format!("{implementation}\n// {test_role}\n#[test]\nfn checks_api() {{ api(); }}\n"),
         )
         .unwrap();
         let tested = AssessmentSources::prepare(root.path(), "requirements.ready").unwrap();
-        assert!(!tested.structural);
+        assert!(tested.structural);
         assert!(
-            !tested
+            tested
                 .mandatory_inputs()
                 .iter()
                 .any(|input| input["item"] == "fn[api]")
         );
         let definitions = crate::evidence::load_definitions(root.path()).unwrap();
         let domain = crate::sdk::HabeasDomain::new(root.path(), &definitions, &tested.outlines);
-        assert_eq!(
+        assert_ne!(
             tested.reference_set,
             crate::evidence::digest_entries(
                 domain
@@ -3120,7 +3274,7 @@ no_match:
                     .unwrap()
             )
         );
-        // Test anchors have the same precedence as in-source test references.
+        // Test anchors also retain the independent structural check.
         fs::write(root.path().join("src/lib.rs"), &implementation).unwrap();
         fs::write(
             root.path().join("md/requirements.md"),
@@ -3128,7 +3282,7 @@ no_match:
         )
         .unwrap();
         assert!(
-            !AssessmentSources::prepare(root.path(), "requirements.ready")
+            AssessmentSources::prepare(root.path(), "requirements.ready")
                 .unwrap()
                 .structural
         );
@@ -3161,10 +3315,139 @@ no_match:
         fs::write(root.path().join("md/requirements.md"), format!(":::{{req}} ready\nStructure.\n:::\n:::{{req}} refined\n{impl_role}\nRefinement.\n:::\n")).unwrap();
         fs::write(root.path().join("src/lib.rs"), "fn unreferenced() {}\n").unwrap();
         assert!(
-            !AssessmentSources::prepare(root.path(), "requirements.ready")
+            AssessmentSources::prepare(root.path(), "requirements.ready")
                 .unwrap()
                 .structural
         );
+    }
+
+    // {test}`requirements.authoring.structural_review`
+    // {test}`requirements.authoring.behavioral_review`
+    // {test}`requirements.authoring.structural_inputs`
+    // {test}`requirements.ci.review_criteria`
+    // {test}`requirements.ci.outcomes`
+    // {test}`requirements.ci.reference_set`
+    #[tokio::test]
+    async fn every_requirement_gets_both_checks_with_or_without_either_edge_kind() {
+        for anchored in [false, true] {
+            for implementation in [false, true] {
+                for tests in [false, true] {
+                    let root = inputs::tests::project();
+                    let mut declaration = String::from(":::{req} ready\n");
+                    if anchored && implementation {
+                        declaration.push_str(":impl: src/lib.rs#fn[api]\n");
+                    }
+                    if anchored && tests {
+                        declaration.push_str(":test: src/lib.rs#fn[check]\n");
+                    }
+                    declaration.push_str("The public API returns its argument unchanged.\n:::\n");
+                    fs::write(root.path().join("md/requirements.md"), declaration).unwrap();
+                    let impl_marker = if implementation && !anchored {
+                        "// {impl}`requirements.ready`\n"
+                    } else {
+                        ""
+                    };
+                    let test_marker = if tests && !anchored {
+                        "// {test}`requirements.ready`\n"
+                    } else {
+                        ""
+                    };
+                    fs::write(root.path().join("src/lib.rs"), format!("{impl_marker}pub fn api(x: u8) -> u8 {{ x }}\n{test_marker}fn check() {{ assert_eq!(api(7), 7); }}\n")).unwrap();
+                    for (structural_ok, behavioral_ok) in
+                        [(true, true), (false, true), (true, false), (false, false)]
+                    {
+                        let mut sources =
+                            AssessmentSources::prepare(root.path(), "requirements.ready").unwrap();
+                        assert!(sources.structural);
+                        let inputs = sources.mandatory_inputs();
+                        assert_eq!(
+                            inputs.iter().any(|v| v["item"] == "fn[api]"),
+                            implementation
+                        );
+                        assert_eq!(inputs.iter().any(|v| v["item"] == "fn[check]"), tests);
+                        let definitions = crate::evidence::load_definitions(root.path()).unwrap();
+                        let domain = crate::sdk::HabeasDomain::new(
+                            root.path(),
+                            &definitions,
+                            &sources.outlines,
+                        );
+                        let edges = domain
+                            .reference_entries(&crate::sdk::RequirementId(
+                                "requirements.ready".into(),
+                            ))
+                            .unwrap();
+                        assert_ne!(
+                            sources.reference_set,
+                            crate::evidence::digest_entries(edges)
+                        );
+                        let provider = RecordingProvider::new(vec![
+                            judgment(
+                                json!(structural_ok),
+                                if structural_ok {
+                                    "Every structural property is supported, or none needs evidence."
+                                } else {
+                                    "A structural obligation lacks implementation evidence."
+                                },
+                            ),
+                            judgment(
+                                json!(behavioral_ok),
+                                if behavioral_ok {
+                                    "Behavior is tested, delegated, or exempt as an unchanged pass-through."
+                                } else {
+                                    "A behavioral obligation lacks test evidence."
+                                },
+                            ),
+                        ]);
+                        let state = tempfile::tempdir().unwrap();
+                        let mut log =
+                            UsageLog::start(state.path(), root.path(), "requirements.ready")
+                                .unwrap();
+                        let assessment = assess(&provider, &mut sources, &mut log).await.unwrap();
+                        assert_eq!(
+                            assessment.determination,
+                            if structural_ok && behavioral_ok {
+                                Judgment::True
+                            } else {
+                                Judgment::False
+                            }
+                        );
+                        let prompts = provider.prompts();
+                        assert_eq!(prompts.len(), 2);
+                        let structural_text = &prompts[0].0;
+                        let behavioral_text = &prompts[1].0;
+                        assert_eq!(structural_text.contains("pub fn api(x:"), implementation);
+                        assert!(!behavioral_text.contains("pub fn api(x:"));
+                        assert_eq!(behavioral_text.contains("fn check()"), tests);
+                        assert!(
+                            prompts[0]
+                                .0
+                                .contains("Derive the stated structural obligations")
+                        );
+                        assert!(
+                            prompts[0]
+                                .0
+                                .contains("A missing or conflicting structural element is a gap")
+                        );
+                        assert!(
+                            prompts[1]
+                                .0
+                                .contains("Derive testable obligations and expected outcomes")
+                        );
+                        assert!(prompts[1].0.contains("Identify obligations delegated"));
+                        assert!(
+                            prompts[1]
+                                .0
+                                .contains("An untested obligation is a gap unless")
+                        );
+                        let rationale = assessment.record["rationale"].as_str().unwrap();
+                        assert!(
+                            rationale.contains("Structural check:")
+                                && rationale.contains("Behavioral check:")
+                        );
+                    }
+                }
+            }
+        }
     }
 
     // {test}`requirements.authoring.structural_inputs`
@@ -3271,7 +3554,9 @@ no_match:
         );
         let provider = RecordingProvider::new(vec![
             judgment(json!(true), "The structure is present."),
+            judgment(json!(true), "The behavior is covered."),
             judgment(json!(false), "The required signature is absent."),
+            judgment(json!(true), "The behavior is covered."),
         ]);
         let state = tempfile::tempdir().unwrap();
         let mut usage = UsageLog::start(state.path(), root.path(), "requirements.ready").unwrap();
@@ -3300,13 +3585,17 @@ no_match:
                 .any(|input| input["item"] == "fn[api]")
         );
         let prompts = provider.prompts();
-        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts.len(), 4);
         provider.assert_tools(0);
         provider.assert_tools(1);
-        assert!(prompts.iter().all(
-            |(prompt, _)| prompt.contains("stated structural obligations")
-                || prompt.contains("Inspect the supplied implementation roots")
-        ));
+        for (index, (prompt, _)) in prompts.iter().enumerate() {
+            assert!(prompt.contains(if index % 2 == 0 {
+                "stated structural obligations"
+            } else {
+                "Testing criteria:"
+            }));
+            provider.assert_tools(index);
+        }
         for (prompt, _) in &prompts {
             assert!(prompt.contains("requirements.ready"));
             assert!(prompt.contains("The remaining structural gap."));

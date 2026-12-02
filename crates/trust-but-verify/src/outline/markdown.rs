@@ -165,6 +165,7 @@ struct Builder<'a> {
     diagnostic: Option<OutlineError>,
 }
 
+// {impl}`requirements.sdk.sources.markdown.fingerprints`
 // {impl}`requirements.sdk.sources.markdown.paragraphs`
 // {impl}`requirements.sdk.sources.markdown.fenced_blocks`
 // {impl}`requirements.sdk.sources.markdown.fenced_blocks.contents`

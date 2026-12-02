@@ -181,7 +181,7 @@ fn coverage_progress_on_a_pty_preserves_reports_and_plain_output_policy() {
     let root = temp.path();
     let source = fs::read_to_string(root.join("src/lib.rs")).unwrap();
     fs::write(root.join("src/lib.rs"), format!("{source}\n#[test] fn deliberate_failure() {{ panic!(\"fixture failure\"); }}\nunsafe extern \"C\" {{ fn _exit(status: i32) -> !; }}\n#[test] fn missing_profile() {{ unsafe {{ _exit(0) }} }}\n")).unwrap();
-    let run_on_pty = |term: &str, filter: &str| {
+    let run_on_pty = |term: &str, filter: &str, retries: &str| {
         let mut master = -1;
         let mut slave = -1;
         // The returned descriptors are owned by this test and transferred
@@ -209,7 +209,15 @@ fn coverage_progress_on_a_pty_preserves_reports_and_plain_output_policy() {
             output
         });
         let child = Command::new(env!("CARGO_BIN_EXE_habeas"))
-            .args(["coverage", "--", "-E", filter, "--color=never"])
+            .args([
+                "coverage",
+                "--",
+                "-E",
+                filter,
+                "--color=never",
+                "--retries",
+                retries,
+            ])
             .current_dir(root)
             .env("CARGO_NET_OFFLINE", "true")
             .env("TERM", term)
@@ -229,8 +237,8 @@ fn coverage_progress_on_a_pty_preserves_reports_and_plain_output_policy() {
         output.stderr = reader.join().unwrap();
         output
     };
-    let assert_conversion_cleared = |text: &str| {
-        let count = text.rfind("1/1 attempts").unwrap();
+    let assert_conversion_cleared = |text: &str, total: usize| {
+        let count = text.rfind(&format!("{total}/{total} attempts")).unwrap();
         let location = text.find("Coverage retained in ").unwrap();
         assert!(text[count..location].contains("\x1b[2K"), "{text}");
         assert!(
@@ -238,8 +246,31 @@ fn coverage_progress_on_a_pty_preserves_reports_and_plain_output_policy() {
             "final reports must remain plain and readable: {text}"
         );
     };
+    let assert_plain = |text: &str| {
+        assert!(
+            text.contains("Coverage retained in "),
+            "missing artifact location: {text}"
+        );
+        let normalized = text.replace("\r\n", "\n");
+        assert!(
+            !normalized
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t')),
+            "terminal control character in plain output: {text:?}"
+        );
+        assert!(
+            !text.chars().any(|c| ('\u{2800}'..='\u{28ff}').contains(&c)),
+            "spinner frame in plain output: {text}"
+        );
+        for label in ["Preparing coverage:", "Converting coverage"] {
+            assert!(
+                !text.contains(label),
+                "progress animation in plain output: {text}"
+            );
+        }
+    };
     for term in ["xterm", "dumb"] {
-        let output = run_on_pty(term, "test(second)");
+        let output = run_on_pty(term, "test(second)", "0");
         assert_success(&output);
         let text = String::from_utf8_lossy(&output.stderr);
         if term == "xterm" {
@@ -258,16 +289,21 @@ fn coverage_progress_on_a_pty_preserves_reports_and_plain_output_policy() {
                 text.contains("\x1b["),
                 "PTY progress should update in place"
             );
-            assert!(!text.contains("\x1b[3"), "NO_COLOR must suppress color");
-            assert_conversion_cleared(&text);
+            assert!(
+                !regex::Regex::new(r"\x1b\[[0-9;:]*m")
+                    .unwrap()
+                    .is_match(&text),
+                "NO_COLOR must suppress SGR styling: {text}"
+            );
+            assert_conversion_cleared(&text, 1);
         } else {
-            assert!(!text.contains("Converting coverage"), "{text}");
-            assert!(!text.contains("\x1b["), "{text}");
+            assert_plain(&text);
         }
         assert!(text.contains("Coverage retained in "), "{text}");
         let saved = runs(root);
         let records = attempts(&saved.last().unwrap().0);
         assert_eq!(records.len(), 1);
+        assert_profiles_present(&saved.last().unwrap().0, &records[0]);
         assert_eq!(records[0]["outcome"], "success");
         assert_eq!(records[0]["processes"].as_array().unwrap().len(), 1);
         assert!(
@@ -280,9 +316,11 @@ fn coverage_progress_on_a_pty_preserves_reports_and_plain_output_policy() {
     let output = coverage(root, &["-E", "test(second)", "--color=never"]);
     assert_success(&output);
     let text = String::from_utf8_lossy(&output.stderr);
-    assert!(!text.contains("Converting coverage"), "{text}");
-    assert!(!text.contains("\x1b["), "{text}");
+    assert_plain(&text);
     let saved = runs(root);
+    for (run, _) in &saved {
+        assert_profiles_present(run, &attempts(run)[0]);
+    }
     let first = attempts(&saved[0].0);
     for (run, _) in &saved[1..] {
         let records = attempts(run);
@@ -295,12 +333,53 @@ fn coverage_progress_on_a_pty_preserves_reports_and_plain_output_policy() {
             first[0]["processes"][0]["functions"]
         );
     }
+    let sysroot = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .unwrap();
+    assert_success(&sysroot);
+    let version = Command::new("rustc").arg("-vV").output().unwrap();
+    assert_success(&version);
+    let version = String::from_utf8(version.stdout).unwrap();
+    let host = version
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .unwrap();
+    let profdata = std::path::PathBuf::from(String::from_utf8(sysroot.stdout).unwrap().trim())
+        .join("lib/rustlib")
+        .join(host)
+        .join("bin/llvm-profdata");
+    let measurements = |run: &Path, attempt: &Value| {
+        let mut result = Vec::new();
+        for process in attempt["processes"].as_array().unwrap() {
+            let mut profiles = Vec::new();
+            for profile in process["profiles"].as_array().unwrap() {
+                let path = run
+                    .join("attempts")
+                    .join(attempt["id"].as_str().unwrap())
+                    .join(profile.as_str().unwrap());
+                // Decode the retained raw data: process IDs, filenames, and
+                // address relocations may differ, but function counters must not.
+                let decoded = Command::new(&profdata)
+                    .args(["show", "--all-functions", "--counts"])
+                    .arg(path)
+                    .output()
+                    .unwrap();
+                assert_success(&decoded);
+                profiles.push(String::from_utf8(decoded.stdout).unwrap());
+            }
+            profiles.sort();
+            result.push(serde_json::json!({"lines":process["lines"], "functions":process["functions"], "profiles":profiles}).to_string());
+        }
+        result.sort();
+        result
+    };
     for (filter, succeeds, outcome, processes) in [
         ("test(child_process)", true, "success", 2),
         ("test(deliberate_failure)", false, "failed", 1),
         ("test(missing_profile)", false, "success", 0),
     ] {
-        let output = run_on_pty("xterm", filter);
+        let output = run_on_pty("xterm", filter, "0");
         assert_eq!(
             output.status.success(),
             succeeds,
@@ -308,8 +387,42 @@ fn coverage_progress_on_a_pty_preserves_reports_and_plain_output_policy() {
             String::from_utf8_lossy(&output.stderr)
         );
         let text = String::from_utf8_lossy(&output.stderr);
-        assert_conversion_cleared(&text);
+        assert_conversion_cleared(&text, 1);
+        if !succeeds && processes > 0 {
+            let diagnostic = text
+                .find("fixture failure")
+                .expect("test failure remains visible");
+            assert!(
+                text[..diagnostic].contains("\x1b[2K"),
+                "preparation clears before diagnostics: {text}"
+            );
+            // Track vertical motion after the diagnostic. Progress may clear
+            // its own rows, but must never return to the diagnostic's row.
+            let controls = regex::Regex::new(r"\x1b\[([0-9;]*)([A-Za-z])|\n").unwrap();
+            let mut row = 0i64;
+            for control in controls.captures_iter(&text[diagnostic..]) {
+                if &control[0] == "\n" {
+                    row += 1;
+                    continue;
+                }
+                let count = control[1].parse::<i64>().unwrap_or(1).max(1);
+                match &control[2] {
+                    "A" => {
+                        row -= count;
+                        assert!(row > 0, "cursor overwrote diagnostic: {text}");
+                    }
+                    "B" => row += count,
+                    "K" => assert!(row > 0, "cleared diagnostic: {text}"),
+                    "C" | "D" | "G" | "m" => {}
+                    other => panic!("unexpected terminal control {other}: {text}"),
+                }
+            }
+        }
         if processes == 0 {
+            let diagnostic = text.rfind("coverage: ").unwrap();
+            let completed = text.rfind("1/1 attempts").unwrap();
+            assert!(text[completed..diagnostic].contains("\x1b[2K"), "{text}");
+            assert!(!text[diagnostic..].contains("\x1b["), "{text}");
             assert!(text.contains("coverage: "), "{text}");
             assert!(
                 text.contains("partial profiles and reports have been retained"),
@@ -319,25 +432,85 @@ fn coverage_progress_on_a_pty_preserves_reports_and_plain_output_policy() {
         let saved = runs(root);
         let records = attempts(&saved.last().unwrap().0);
         assert_eq!(records.len(), 1);
+        if processes > 0 {
+            assert_profiles_present(&saved.last().unwrap().0, &records[0]);
+        }
         assert_eq!(records[0]["outcome"], outcome);
         assert_eq!(records[0]["processes"].as_array().unwrap().len(), processes);
         for process in records[0]["processes"].as_array().unwrap() {
             assert!(!process["lines"].as_object().unwrap().is_empty());
             assert!(process["functions"].is_array());
         }
+        let progress_measurements = measurements(&saved.last().unwrap().0, &records[0]);
+        let redirected = coverage(root, &["-E", filter, "--color=never"]);
+        assert_eq!(redirected.status.success(), succeeds);
+        let text = String::from_utf8_lossy(&redirected.stderr);
+        assert_plain(&text);
+        if processes == 0 {
+            assert!(text.contains("coverage: "), "{text}");
+        } else if !succeeds {
+            assert!(text.contains("fixture failure"), "{text}");
+        }
+        let saved = runs(root);
+        let redirected_records = attempts(&saved.last().unwrap().0);
+        assert_eq!(redirected_records.len(), 1);
+        assert_eq!(redirected_records[0]["outcome"], outcome);
+        assert_eq!(
+            measurements(&saved.last().unwrap().0, &redirected_records[0]),
+            progress_measurements,
+            "{filter}"
+        );
     }
+    let output = run_on_pty(
+        "xterm",
+        "test(second) | test(retries) | test(child_process)",
+        "1",
+    );
+    assert_success(&output);
+    let text = String::from_utf8_lossy(&output.stderr);
+    let saved = runs(root);
+    let selected = attempts(&saved.last().unwrap().0);
+    // Only the latest retry is selected for conversion. Child processes
+    // contribute profiles to that attempt, not additional progress units.
+    assert_eq!(selected.len(), 3);
+    let retry = selected
+        .iter()
+        .find(|attempt| attempt["test"] == "retries")
+        .unwrap();
+    assert_eq!(retry["attempt"], "2");
+    assert_eq!(
+        selected
+            .iter()
+            .map(|attempt| attempt["processes"].as_array().unwrap().len())
+            .sum::<usize>(),
+        4
+    );
+    assert!(text.contains("0/3 attempts"), "{text}");
+    assert!(text.contains("3/3 attempts"), "{text}");
+    assert!(!text.contains("/4 attempts"), "{text}");
+    assert_conversion_cleared(&text, 3);
+
+    let output = run_on_pty("xterm", "test(no_such_test)", "0");
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("0/0 attempts"), "{text}");
+    assert!(text.contains("[00:"), "{text}");
+    assert_conversion_cleared(&text, 0);
+    assert!(text.contains("Empty test selection"), "{text}");
+
     // An error during preparation must also clear the stage before the CLI
     // prints its diagnostic, without manufacturing test attempts.
     // Cargo does not compile this unreferenced module, but source capture
     // must read it as UTF-8. This fails during preparation regardless of
     // permissions or Cargo's handling of missing build-script watch paths.
+    let before_preparation = runs(root);
+    let before_attempts = attempts(&before_preparation.last().unwrap().0);
     let input = root.join("src/uncompiled.rs");
     fs::write(&input, [0xff]).unwrap();
     assert_eq!(
         fs::read_to_string(&input).unwrap_err().kind(),
         std::io::ErrorKind::InvalidData
     );
-    let output = run_on_pty("xterm", "test(second)");
+    let output = run_on_pty("xterm", "test(second)", "0");
     let text = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{text}");
     let stage = text.rfind("Preparing coverage: recording inputs").unwrap();
@@ -345,9 +518,10 @@ fn coverage_progress_on_a_pty_preserves_reports_and_plain_output_policy() {
     assert!(text[stage..diagnostic].contains("\x1b[2K"), "{text}");
     assert!(!text[diagnostic..].contains("\x1b["), "{text}");
     let saved = runs(root);
-    assert_eq!(saved.last().unwrap().1["outcome"], "failed");
-    assert!(
-        !attempts(&saved.last().unwrap().0).is_empty(),
+    assert_eq!(saved, before_preparation);
+    assert_eq!(
+        attempts(&saved.last().unwrap().0),
+        before_attempts,
         "earlier current results survive preparation failure"
     );
 }

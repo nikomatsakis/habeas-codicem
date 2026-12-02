@@ -1,8 +1,8 @@
 {
   "requirement": "Calling `config.with_tool(Arc::new(tool))` configures an agent with that\n{term}`requirements.sdk.graph.agent-harness.domain_tool`. Each chained call adds\none tool and preserves the preceding registrations. Every request run by this\nagent offers its registered tools alongside the built-in tools. Agents configured\nindependently from the same backend settings have independent tool sets.\n\nAn application can deserialize its backend settings as `AgentConfig`, attach\nits Rust tools, and pass the configured agent to `ValidationCache::with_agent`.\nA name collision with a built-in or another tool on the same agent fails the\nask with `ValidationError::Agent` before the model is called.\n\n```rust,ignore\nimpl AgentConfig {\n    pub fn with_tool<D: Domain, A: DeserializeOwned + JsonSchema + 'static, R: Serialize + 'static>(\n        self,\n        tool: Arc<impl Tool<D, A, R> + 'static>,\n    ) -> AgentWithTools<D>;\n}\n```",
   "determination": true,
-  "rationale": "The two supplied tests cover each obligation in `requirements.sdk.graph.agent-harness.with_tool`. I did not read the implementation.\n\n**Tool registration and chaining.**\n- `registered_tools_use_the_current_context_and_ordinary_node_ids` in `crates/trust-but-verify/src/agent/configured.rs` chains `.with_tool(Lookup(\"lookup_requirements\")).with_tool(Inspect)` on the backend config.\n- The test asserts that the first registration survives the second. Each request's tool list is exactly the four built-ins followed by `lookup_requirements` and `inspect`, in order.\n- Each chained call adds exactly one tool.\n\n**Tools are offered on every request.**\n- The test loops over `requests[..4]`, which are all the requests of the first agent's ask. Each one carries the registered tools alongside the built-ins.\n- It also checks the tool schema and description sent to the model.\n\n**Tools are usable.**\n- The model calls both tools. The outputs are asserted, covering the typed argument (`pattern`) and the invalid-argument case.\n- Usage stats and the recorded dependencies are asserted, which shows the tools run with the current context.\n\n**Independent tool sets.**\n- A second agent is built from the same `backend` with only `Lookup(\"other\")`.\n- Its request (`requests[4]`) contains `other` and neither `inspect` nor `lookup_requirements`.\n- The first agent keeps its own tools, so independently configured agents do not share state.\n\n**Name collisions.**\n- `duplicate_tool_names_fail_the_ask_before_any_completion` registers `lookup` and then a second tool named `read_node` (a built-in), `lookup` (another tool on the same agent) or `search_text`.\n- Each case asserts that `ask` returns `ValidationError::Agent` with a \"duplicate agent tool name\" message that includes the colliding name.\n- `server.join().unwrap().is_empty()` asserts that the model backend received no request, so the failure happens before the model is called.\n- Both collision kinds the text names, built-in and tool-versus-tool, are exercised. The test checks only one built-in name by example, but built-ins make up a single class, and the text does not distinguish between them.\n\nBoth tests carry `{test}` references to the subject. I found no gaps or missing markers.",
-  "references": "bfe9dd3f10ff2e3cb25bdae983f042b5f401f130fb53ddf1d2b4f6a079ccc705",
+  "rationale": "Structural check:\nThe structural obligations of `requirements.sdk.graph.agent-harness.with_tool` are supported. `crates/trust-but-verify/src/agent/config.rs#impl[AgentConfig]#1/fn[with_tool]` has the stated public, consuming signature, generic bounds, `Arc<impl Tool<D, A, R> + 'static>` parameter, and `AgentWithTools<D>` return. It owns the backend and initializes a fresh registration vector. `crates/trust-but-verify/src/agent/config.rs#impl[AgentWithTools<D>]/fn[with_tool]` consumes and returns the configured agent while appending a typed wrapper without replacing preceding registrations. The backend and per-agent tool vector are fields of `crates/trust-but-verify/src/agent/config.rs#struct[AgentWithTools]`.\n\nThe contextual domain-tool relationship is supported by `crates/trust-but-verify/src/agent/config.rs#trait[Tool]/fn[execute]`, which receives typed arguments and a `ValidationContext` and returns a typed future result; `crates/trust-but-verify/src/agent/domain_tools.rs#impl[TypedTool<T,%20A,%20R>/RegisteredTool<D>]/fn[call]` delegates through that interface. `AgentConfig` derives `Deserialize` at `crates/trust-but-verify/src/agent/config.rs#enum[AgentConfig]`. The configured agent implements `AgentSettings<D>` at `crates/trust-but-verify/src/agent/config.rs#impl[AgentWithTools<D>/AgentSettings<D>]`, satisfying the parameter interface of `crates/trust-but-verify/src/domain.rs#impl[ValidationCache<D>]/fn[with_agent]`.\n\nNo structural gap or ambiguity was found. Request-time tool offerings, isolation outcomes, and collision failure ordering remain matters for the independent behavioral assessment, not certified by this structural result. Relevant marked tests supplied for that assessment are `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[registered_tools_use_the_current_context_and_ordinary_node_ids]` and `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[duplicate_tool_names_fail_the_ask_before_any_completion]`.\n\nBehavioral check:\nThe tests adequately check `requirements.sdk.graph.agent-harness.with_tool`. In `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[registered_tools_use_the_current_context_and_ordinary_node_ids]`, two chained `with_tool` calls attach distinct Rust tools to backend settings and pass the resulting agent to `ValidationCache::with_agent`. Assertions inspect all four model requests for that agent and require both registrations alongside the built-in tools, checking additive registration, preservation, and advertisement on subsequent requests. Tool-result and call assertions also establish that the attached tools are usable. A second agent built independently from the same cloned backend settings advertises `other` and explicitly excludes the first agent's two tools, checking independent tool sets.\n\n`crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[duplicate_tool_names_fail_the_ask_before_any_completion]` covers collisions with another registered tool (`lookup`) and built-in names (`read_node` and `search_text`). Each ask must return `ValidationError::Agent` identifying the duplicate, rather than completing successfully. The empty local-backend script and its empty request assertion support rejection before model completion; `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[local_backend]` supplies the controlled transport and records requests for these tests. The application-integration prose is exercised through attaching tools to `AgentConfig` and supplying the configured result to the cache; it does not impose a separate serialization format obligation. No unacknowledged test-adequacy gap was found.",
+  "references": "254296b31f93cebc8bbff9dc9d35724fa5f8a48033e1c977019cc192782e8366",
   "inputs": [
     {
       "requirements": "requirements.sdk.graph.agent-harness.with_tool",
@@ -34,6 +34,16 @@
       ]
     },
     {
+      "file": "crates/trust-but-verify/src/agent/config.rs",
+      "item": "impl[AgentConfig]#1/fn[with_tool]",
+      "hash": "bcccc3698f16024ed0dd8b7acb4a9cf94d68b5844de4c6a2894f8bea81a5a0c7"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/config.rs",
+      "item": "impl[AgentWithTools<D>]/fn[with_tool]",
+      "hash": "a0d54d79c61b9b7b4e77a0a930ee6117d8447697423a6e794a125df390e03ccd"
+    },
+    {
       "file": "crates/trust-but-verify/src/agent/configured.rs",
       "item": "mod[tests]/fn[registered_tools_use_the_current_context_and_ordinary_node_ids]",
       "hash": "1bf97cc8cd53fefba38eba8a9c2426fe72f0fd8d8f2f957083dc512fc16577cb"
@@ -54,6 +64,56 @@
         "criterion's `ValidationContext` and returns a typed result.",
         ":::"
       ]
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/config.rs",
+      "item": "struct[AgentWithTools]",
+      "hash": "d0f7e836ee2c4c9de45615e648e60124128a3222e8424fcf6ee576d2eca808c4"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/config.rs",
+      "item": "trait[Tool]",
+      "hash": "aa3eec2bc9ea21ba475f4cdc42d805361b878240071dd7c00672ace295caa883"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/config.rs",
+      "item": "enum[AgentConfig]",
+      "hash": "42fa0e71e4831941d1e9b9df8480d4a0b52cabc7348b81f4e84f0e400c810c96"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/config.rs",
+      "item": "impl[AgentWithTools<D>/AgentSettings<D>]",
+      "hash": "b615fa8ac710f318887ef4697911148ebad9180492cc974b35b90294e0303872"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/config.rs",
+      "item": "trait[Tool]/fn[execute]",
+      "hash": "7628e51264c15d88847647dc3a2fd0402cff6f921f707127165f88605993e149"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "impl[ValidationCache<D>]/fn[with_agent]",
+      "hash": "654bf1cca4a8cc3a9bc0e5c2a8114a0b6105241d653cf8839406d341c547d2f3"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/domain_tools.rs",
+      "item": "impl[TypedTool<T,%20A,%20R>/RegisteredTool<D>]",
+      "hash": "001db222b49be4eef93ed8cebe941f9e6c21925250c297592cd1d1d2d5261c5b"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/domain_tools.rs",
+      "item": "impl[TypedTool<T,%20A,%20R>/RegisteredTool<D>]/fn[call]",
+      "hash": "f4a45338fcb6780748fc02b3b2b48f2130939027c6141e9d863d24445f78002b"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/domain_tools.rs",
+      "item": "struct[TypedTool]",
+      "hash": "918748c6a5cb8f51fcc9fa3c936ca11841ac4c573be630b15702cffd19e6cc5d"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/configured.rs",
+      "item": "mod[tests]/fn[local_backend]",
+      "hash": "92a47351fb53a0b7cc3d977551c4648b1dcda8d55c9368e657a44194e2a3b0bc"
     }
   ],
   "format_version": 1,
@@ -66,7 +126,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "bfe9dd3f10ff2e3cb25bdae983f042b5f401f130fb53ddf1d2b4f6a079ccc705"
+          "value": "254296b31f93cebc8bbff9dc9d35724fa5f8a48033e1c977019cc192782e8366"
         }
       ]
     },
@@ -78,7 +138,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "d8ee55f690b79ab521da8cb8e489fe7ff78858a94f20fead249526ac07530ab0"
+          "value": "846c251b9000bdf49119d36dd4842f5c98f92b7a88e4be92c85bb9881ec3fe22"
         }
       ]
     },
@@ -90,6 +150,40 @@
         {
           "scheme": "habeas-input-v1",
           "value": "7487ff89c41fd9c84c20b73ca2022f9c3922948f52fc2a800db2797dda6a8185"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/config.rs"
+            },
+            "selector": "impl[AgentConfig]#1/fn[with_tool]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "bcccc3698f16024ed0dd8b7acb4a9cf94d68b5844de4c6a2894f8bea81a5a0c7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/config.rs"
+            },
+            "selector": "impl[AgentWithTools<D>]/fn[with_tool]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "a0d54d79c61b9b7b4e77a0a930ee6117d8447697423a6e794a125df390e03ccd"
         }
       ]
     },
@@ -135,6 +229,176 @@
         {
           "scheme": "habeas-input-v1",
           "value": "75a24ce6c34939bdf28c1694fa593f26b4a37901157b1dbc2de8456173d7cd2a"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/config.rs"
+            },
+            "selector": "struct[AgentWithTools]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d0f7e836ee2c4c9de45615e648e60124128a3222e8424fcf6ee576d2eca808c4"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/config.rs"
+            },
+            "selector": "trait[Tool]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "eb6abd483b998366dbd5c68fd4439c55810c8943e4f3a26a89348f25ae1f5e0d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/config.rs"
+            },
+            "selector": "enum[AgentConfig]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "42fa0e71e4831941d1e9b9df8480d4a0b52cabc7348b81f4e84f0e400c810c96"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/config.rs"
+            },
+            "selector": "impl[AgentWithTools<D>/AgentSettings<D>]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b615fa8ac710f318887ef4697911148ebad9180492cc974b35b90294e0303872"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/config.rs"
+            },
+            "selector": "trait[Tool]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7628e51264c15d88847647dc3a2fd0402cff6f921f707127165f88605993e149"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "impl[ValidationCache<D>]/fn[with_agent]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "654bf1cca4a8cc3a9bc0e5c2a8114a0b6105241d653cf8839406d341c547d2f3"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/domain_tools.rs"
+            },
+            "selector": "impl[TypedTool<T,%20A,%20R>/RegisteredTool<D>]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "064a2634749cbc22323e24a526cf0b6f4c1b7062cd3893cf88881153196c6fc0"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/domain_tools.rs"
+            },
+            "selector": "impl[TypedTool<T,%20A,%20R>/RegisteredTool<D>]/fn[call]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f4a45338fcb6780748fc02b3b2b48f2130939027c6141e9d863d24445f78002b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/domain_tools.rs"
+            },
+            "selector": "struct[TypedTool]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "918748c6a5cb8f51fcc9fa3c936ca11841ac4c573be630b15702cffd19e6cc5d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/configured.rs"
+            },
+            "selector": "mod[tests]/fn[local_backend]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f98e09adf07cb1b54195077f6c15f392c7cd9e1d215ea349d76f74da24a44a32"
         }
       ]
     }

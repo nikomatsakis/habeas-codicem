@@ -1,8 +1,8 @@
 {
   "requirement": "Every {term}`requirements.sdk.application_domain` implements\n`trust_but_verify::domain::Domain`. A domain is cloneable and safe to share between\nexecutions. The following chapters introduce its members one capability at a\ntime.\n\n```rust,ignore\npub trait Domain: Clone + Send + Sync {\n    type Error: Send;\n    type NodeData: Clone + Eq + Hash + Send + Sync;\n    type NodeContent: NodeContents;\n    type EdgeLabel: Clone + Send + Sync;\n\n    fn cache(&self) -> &ValidationCache<Self>;\n    fn node_path(&self, node: &NodeId<Self>) -> NodePath;\n    fn node_content(\n        &self,\n        node: &NodeId<Self>,\n    ) -> Result<Self::NodeContent, Self::Error>;\n    fn outgoing_edges(\n        &self,\n        node: &NodeId<Self>,\n        label: Self::EdgeLabel,\n    ) -> Result<Vec<NodeId<Self>>, Self::Error>;\n    fn load_evidence(\n        &self,\n        node: &NodeId<Self>,\n        criterion: &CriterionPath,\n    ) -> impl Future<Output = Result<Option<Record<Self::NodeData, Self::EdgeLabel>>, Self::Error>> + Send;\n    fn store_evidence(\n        &self,\n        node: &NodeId<Self>,\n        criterion: &CriterionPath,\n        record: &Record<Self::NodeData, Self::EdgeLabel>,\n    ) -> impl Future<Output = Result<(), Self::Error>> + Send;\n\n    fn project_sources(&self) -> Option<SourceProject<Self>> { ... }\n    fn source_node(\n        &self,\n        item: &OutlineData,\n    ) -> Result<Self::NodeData, SourceError> { ... }\n    fn source_address(&self, _data: &Self::NodeData) -> Option<OutlineData> { ... }\n}\n```",
   "determination": true,
-  "rationale": "The tests adequately check `requirements.sdk.domain`. I derived these obligations from its text:\n\n1. Every application domain implements `Domain`.\n2. A domain is `Clone + Send + Sync`.\n3. A domain can be shared between executions.\n4. The associated types carry these bounds:\n   - `Error: Send`.\n   - `NodeData: Clone + Eq + Hash + Send + Sync`.\n   - `NodeContent: NodeContents`.\n   - `EdgeLabel: Clone + Send + Sync`.\n5. The required methods `cache`, `node_path`, `node_content`, `outgoing_edges`, `load_evidence` and `store_evidence` exist with the declared signatures. The two evidence futures are `Send`.\n6. The default methods `project_sources`, `source_node` and `source_address` exist and have sensible defaults.\n\nHow the tests cover them:\n\n- **Bounds.** `crates/trust-but-verify/tests/contracts.rs#fn[domain_relationships_accept_opaque_types_and_send_only_errors]` defines an opaque `Relationships` domain. Its `GraphError` holds a `Cell`, so it is `Send` but not `Sync`. Its `Identity` and `Label` types are also opaque. The nested generic `check_bounds<G: Domain>` is compiled against the declared bounds:\n  - `domain::<G>()` requires `Clone + Send + Sync` on the domain.\n  - `identity` requires `Clone + Eq + Hash + Send + Sync` on `NodeData`.\n  - `label` requires `Clone + Send + Sync` on `EdgeLabel`.\n  - `error` requires only `Send` on `Error`.\n  - `contents` requires `NodeContents + Send + Sync` on `NodeContent`.\n  - `send(graph.load_evidence(..))` and `send(graph.store_evidence(..))` check that the evidence futures are `Send`.\n  - A bound that is loosened or too strict would fail to compile.\n- **Required methods.** The same test asserts the outcomes of the required methods:\n  - `node_content` returns `format` \"1\" and a fingerprint value of \"1\".\n  - `load_evidence` returns `None` and `store_evidence` returns `Ok`.\n  - `node_path` returns `[\"relationships\", \"1\"]` and differs between nodes.\n  - `outgoing_edges` returns the expected lists for several labels, including an empty list.\n  - `outgoing_edges` returns an error for an unknown node, and that error is checked as `Send`.\n- **Default methods.** `domain_relationships_accept_opaque_types_and_send_only_errors` asserts that `project_sources()` is `None` and that `source_node` returns `SourceError::Invalid`. `domain_without_project_sources_leaves_source_tools_disabled` asserts the same for `Application`. It also asserts that `source_address` is `None`. The case where a domain does supply project sources belongs to the sources requirements, not to this one.\n- **Application domains implement the trait.** The `Application` and `Relationships` fixtures implement `Domain`. The `public_exports_match_the_appendix` test (`crates/trust-but-verify/tests/public_api.rs`) also compiles the shipping Habeas consumer against the SDK.\n- **Sharing between executions.** The concurrent tests run executions against one shared domain, each with its own context or validator: `concurrent_same_criterion_executions_keep_complete_independent_records`, `concurrent_single_node_validations_keep_separate_traces`, `shared_context_allows_independent_concurrent_agent_calls` and `concurrent_tool_agents_isolate_histories_pages_and_submissions_and_share_reads`. They assert that each execution's records and traces stay isolated.\n- **Typical use.** `deterministic_validation_uses_required_storage_without_an_agent`, `behavioral_adequacy_uses_domain_contents_and_returns_a_typed_fingerprinted_answer` and `criteria_keep_typed_answers_and_persist_only_when_requested` show the trait's methods used together through validation, storage and reload.\n\nI found no untested obligation. I also found no marking gap.",
-  "references": "1219af9c261c7c256deaf030045562c41b04d884087245d89e34d2f09aa8f735",
+  "rationale": "Structural check:\nStructural obligations of `requirements.sdk.domain` are fulfilled. `crates/trust-but-verify/src/domain.rs#trait[Domain]` requires `Clone + Send + Sync`; its associated types exactly impose `Error: Send`, `NodeData: Clone + Eq + Hash + Send + Sync`, `NodeContent: NodeContents`, and `EdgeLabel: Clone + Send + Sync`. Its `cache`, `node_path`, `node_content`, and `outgoing_edges` members have the stated borrowed receivers, domain-specific node identities, arguments, and return relationships. Its `load_evidence` and `store_evidence` members use the stated criterion and record types and require Send futures with the specified result types. The three source-related members have the specified signatures and default implementations in that same trait.\n\nThe application domain explicitly implements this interface at `src/sdk.rs#impl[HabeasDomain/Domain]`, binding the associated types to `std::io::Error`, `HabeasNode`, `HabeasNodeContent`, and `HabeasEdgeLabel`. `src/sdk.rs#struct[HabeasDomain]` derives `Clone` and holds shared state through shared ownership and synchronization; its trait implementation is subject to the interface's Send and Sync bounds. The implementation's methods preserve the required relationships, including borrowing its validation cache and accepting records parameterized by its node data and edge label. Source-project support uses the trait default, with application-specific source mapping methods.\n\nStructural contract evidence is present in `crates/trust-but-verify/tests/contracts.rs#fn[domain_relationships_accept_opaque_types_and_send_only_errors]` and its `fn[check_bounds]` helper, which exercises generic associated-type relationships and Send storage futures, including a Send-only application error. No structural gap or ambiguity was found. This conclusion is limited to structure; it does not certify runtime outcomes, storage behavior, or concurrency isolation, which remain matters for the independent behavioral assessment.\n\nBehavioral check:\nThe tests adequately check `requirements.sdk.domain` at its stated level: the Domain capability contract, cloneability, and safe sharing between executions. The declaration introduces member signatures; it does not itself specify additional node, edge, or storage semantics from later chapters.\n\n`crates/trust-but-verify/tests/contracts.rs#fn[domain_relationships_accept_opaque_types_and_send_only_errors]` exercises the associated types and required methods using opaque application types and a Send-only error. Its reached helper, `crates/trust-but-verify/tests/contracts.rs#fn[domain_relationships_accept_opaque_types_and_send_only_errors]/fn[check_bounds]`, checks the generic Domain Clone + Send + Sync bound, NodeData Clone + Eq + Hash + Send + Sync bounds, EdgeLabel Clone + Send + Sync bounds, Error Send bound, NodeContents capability, and Send storage futures. These are compile-time checks, not merely unasserted runtime calls. The enclosing test also asserts content, path, labeled edge results, storage outcomes, and error handling. `crates/trust-but-verify/tests/contracts.rs#fn[domain_without_project_sources_leaves_source_tools_disabled]` exercises the optional source capability defaults.\n\nSafe sharing is exercised with observable outcomes: `crates/trust-but-verify/src/graph/validation_tests.rs#fn[concurrent_single_node_validations_keep_separate_traces]` runs three validators against one domain, asserts overlapping execution, and checks separate complete dependency records. `crates/trust-but-verify/tests/contracts.rs#fn[concurrent_same_criterion_executions_keep_complete_independent_records]` checks concurrent same-criterion results and ensures stored output, revision, and dependencies belong to one complete execution rather than a mixture. `crates/trust-but-verify/src/agent/tests.rs#fn[concurrent_tool_agents_isolate_histories_pages_and_submissions_and_share_reads]` additionally asserts independent agent results and the shared domain's tracked reads.\n\n`crates/trust-but-verify/tests/contracts.rs#fn[criteria_keep_typed_answers_and_persist_only_when_requested]` and `crates/trust-but-verify/src/agent/tests.rs#fn[behavioral_adequacy_uses_domain_contents_and_returns_a_typed_fingerprinted_answer]` demonstrate that application graph contents and evidence storage are available together during criterion execution, asserting returned answers and persisted/restored records. No additional failure boundary or distinct mode is prescribed by this subject. No testing exemption or acknowledgment is needed.",
+  "references": "56140904657da220411459e404779c4561f43a8d623bab6daa9d28a983ba889f",
   "inputs": [
     {
       "requirements": "requirements.sdk.domain",
@@ -74,6 +74,11 @@
       "hash": "e28b69f092651a66561d8b9ed54e6b7c678f70b7543352ad8fe674bfbba1cbe9"
     },
     {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]",
+      "hash": "5abdac8dda64bef8d024c61374aa97fffaff702fb143a55d50224c4b96b634de"
+    },
+    {
       "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
       "item": "fn[contexts_render_once_allow_non_send_values_and_hash_exact_prefix_text]",
       "hash": "01441102387ed039d6d594f89e6345ded7bd3d4eb83fd7a3ac86e75297c3cdc5"
@@ -115,6 +120,11 @@
     },
     {
       "file": "src/sdk.rs",
+      "item": "impl[HabeasDomain/Domain]",
+      "hash": "75185ec1bd4950e8b24df70391bfa6e5bd39e463c37c8ba499e8180842d7eef6"
+    },
+    {
+      "file": "src/sdk.rs",
       "item": "mod[tests]/fn[domain_formats_supplied_contents_without_resolving_a_replacement]",
       "hash": "21810abef2babd76af80ac45074aec57489ea7a56fdaa1f4596a8eb6e048e796"
     },
@@ -139,109 +149,154 @@
       ]
     },
     {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/type[Error]",
+      "hash": "0baf92189557c7e7e87899475c56a71b666dc3a747d2d9addf5a1fdfed3f2154"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/type[NodeData]",
+      "hash": "9ba0b9dd205fef75690d47decc2bc1026e617bd4a2c5872d94c897dd14081895"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/type[NodeContent]",
+      "hash": "d3578cae90a75b065bb5f7a0239375f852f0c593b49c815899a49a076ad41384"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/type[EdgeLabel]",
+      "hash": "29665d20e0ff9e1764c6f7087d3df94ed389a0a8d50db5f528fde354655d03ad"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/fn[cache]",
+      "hash": "b6643ca9300f8f55068cb0cfac4ca4069707bf3a453ba3eabe039f8bcc6348f7"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/fn[node_path]",
+      "hash": "116e6a452ed4ac5e9ccbcbe8345c5cf06711a2bd94eccfa8a47232cbe69922a2"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/fn[node_content]",
+      "hash": "a0359b21a50961012f41d6dd5f946335b93b9a8b71856de60360c5b97993b5b8"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/fn[outgoing_edges]",
+      "hash": "80e59db6cd4239daefc81892bab3280745bbf21bbc80b814b86a8d6c9ed98d5d"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/fn[load_evidence]",
+      "hash": "8ec941154a72aeada388430fbae74362dccc195f0f33c9e98076857b977b36db"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/fn[store_evidence]",
+      "hash": "b467be098cbbbbc089b671ccabc3354238da19c3aa2a8a404cf62761e7afe7b5"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/fn[project_sources]",
+      "hash": "7e2d7410f834a61a2accca905d01bbc4cc5f6f65783b431fbd84c1b8d3825eae"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/fn[source_node]",
+      "hash": "031f3f125568c5a7d2071ed6c1cc478759e21d01d4c85e80588c27d04004f2ed"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/fn[source_address]",
+      "hash": "2b4d0d0abe0d0a3d3b546ca2799462aaf3c83cda7f2837cb9d8808759ea1a85e"
+    },
+    {
       "file": "crates/trust-but-verify/tests/contracts.rs",
       "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/fn[check_bounds]",
       "hash": "a5fb9fcb355c9171ac801dc5fb3a2c2492433dcbc58030ddb43c5ef3cee573f4"
     },
     {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/struct[Relationships]",
-      "hash": "52c48247f83aa45bf3eb5a97676597c33fee2202a04365cf1fa9350b983dbe09"
+      "file": "src/sdk.rs",
+      "item": "struct[HabeasDomain]",
+      "hash": "615f5f4dd3f88556e61e1fe80a2f6b0b4ebd418d46a35c9bd125872d739ccecb"
     },
     {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/struct[GraphError]",
-      "hash": "a6542fd04cb2dcd76559c26f004c50fcaa9f7e5d63dcc62e6ed44afd9ed72b42"
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasDomain/Domain]/fn[cache]",
+      "hash": "a9d3e37fa7036ff9aa6efa26f7e78f8a403929dfa55178049a85968db78180c6"
     },
     {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/impl[Relationships/Domain]",
-      "hash": "c8bc8b9bb0392e6d0488b5c991886d483244b8ff5c030cc0107210a2092e433a"
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasDomain/Domain]/fn[outgoing_edges]",
+      "hash": "31f12cd4792fadfb1f0e98e571b88fec6d86a9535b0255856b3e2334c23a1bf9"
     },
     {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "impl[Application/Domain]",
-      "hash": "d3392c36beba9725d9269d7703fc9c660abbdc3b045a70c43ff955b9bd69d9c4"
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasDomain/Domain]/fn[load_evidence]",
+      "hash": "b58e9677cdfbec9407169b852506ebe79ee4cba6fa7d7950db9dcdb6e8623275"
     },
     {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "impl[Application/Domain]/fn[node_path]",
-      "hash": "7359a1bd81bfbfbe03299691f7a6b459a4647bd57f72f1e31460598b2ebf5185"
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasDomain/Domain]/fn[store_evidence]",
+      "hash": "571ec527643987a805a27820c5d1d458a9b5e481b38ec48046723fee3b012cd9"
     },
     {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "impl[Application/Domain]/type[Error]",
-      "hash": "551a0e80fc7e25180690b51cdcf3f7ad1c80aa8396da471078d1ec78aaf5ba35"
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasDomain/Domain]/fn[node_content]",
+      "hash": "4095239d87d30ca4c077a31d38172842ec52e077947528c5d3261b7b56a764bb"
     },
     {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "impl[Application/Domain]/type[EdgeLabel]",
-      "hash": "b833f1ea122b3751ddc87e26a82fa10001ba4d6b35791ca86d4acc421424316c"
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasDomain/Domain]/fn[node_path]",
+      "hash": "a8e9f80f5f4eb55bff2313c3f572f2d0e120d432a1334ac81951ea0061f77db0"
     },
     {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "impl[Application/Domain]/type[NodeData]",
-      "hash": "22fa68e02578f5f825a65c217732834c12fe76e6924b7167ee9ab914254bdbd0"
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasDomain/Domain]/fn[source_node]",
+      "hash": "8731963f71d3f62b0687bd453ee827791ad53cb6443837cd7dddff479b1047c1"
     },
     {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "impl[Application/Domain]/fn[cache]",
-      "hash": "f3e0ec9f9b7d4bb5776f15e85b5189e4349e7b817df22010b4e39be65806ccd2"
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasDomain/Domain]/fn[source_address]",
+      "hash": "fc11e82a0f1f55337c8eadb4170b8fd69787fd14b77e25c93cf6747010ae2c3d"
     },
     {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/impl[Relationships/Domain]/fn[node_content]",
-      "hash": "6450e8350b2a86851d4c6fad978aa34726edc16c1bcee7c0341d84df1350ca7f"
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasNodeContent/NodeContents]",
+      "hash": "2c347329e385694e4d27ec271a8934529dbc116f5ba893c5f2b05571ee05cda6"
     },
     {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/impl[Relationships/Domain]/type[NodeContent]",
-      "hash": "9403fc2c770be7edb9c9efc74f9cb2a7172d333cc9156c862676cbcc13252652"
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasNodeContent/NodeContents]/fn[format]",
+      "hash": "aa9f9bebbd844890df5875b757d9926564a51ef306ec5ef02d1c8400381b4579"
     },
     {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/impl[Relationships/Domain]/type[Error]",
-      "hash": "88c429640082e807daa9fb0a0b1ac41fb83832d0b09123b2af748bdb558c7cce"
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasNodeContent/NodeContents]/fn[fingerprint]",
+      "hash": "483344764d47472a3057338955fe106ea9ed2304e749ad24a67859569671cdbe"
     },
     {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/impl[Relationships/Domain]/type[EdgeLabel]",
-      "hash": "b2a0f9aca70fc413b49070effbf29df5f98bcea8e2a188e6f1646b5f8df67eb7"
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasDomain/Domain]/type[NodeData]",
+      "hash": "d04c7fbc1c5983597edad306d5439a62ec847ef708e91f1af84123e3cd2f5e38"
     },
     {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/impl[Relationships/Domain]/type[NodeData]",
-      "hash": "0a77ba9ced5caa0f8bcb0fe633f1d170bcdbb545df9ad2c793aa52740a157d5c"
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasDomain/Domain]/type[EdgeLabel]",
+      "hash": "fed2e47ac65a217fcf2991b15711985d8d8d046d386db41b6f414ce71b873413"
     },
     {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/impl[Relationships/Domain]/fn[cache]",
-      "hash": "b54f3cac1e9a8206672f6b95838e64807cefc89aa7847e1e7630fe3e2a9782b8"
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasDomain/Domain]/type[Error]",
+      "hash": "62dd2d61f39ef576158fd851694893cb48481616a20e5c083fd67186a12fc910"
     },
     {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/fn[check_bounds]/fn[contents]",
-      "hash": "1cdfc48748881839e1eb712ff332d4eb745569cd8488ed7cf3252e82627e4a66"
-    },
-    {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/fn[check_bounds]/fn[error]",
-      "hash": "1907bd3e65295c1ffd9887ad2096e9e9e06b809b95b858a0f9483f48e5685df4"
-    },
-    {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/fn[check_bounds]/fn[label]",
-      "hash": "c0900dd6b2e9466518fb7ed070f52710e39ebb4af6d1d2760c3ffca87237e44b"
-    },
-    {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/fn[check_bounds]/fn[identity]",
-      "hash": "0b71529ed29d3f46a1b87a0f15bf0786263d753169804dca5ac454d011a94551"
-    },
-    {
-      "file": "crates/trust-but-verify/tests/contracts.rs",
-      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/fn[check_bounds]/fn[domain]",
-      "hash": "1f54b6f29d1b9220ee5269d656f9ba97cb6b3cb46a4f7d23b79a6de4cd5e613b"
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasDomain/Domain]/type[NodeContent]",
+      "hash": "ba4e4c47d3e7f6f9f96f0286e9d3fbd67fbbb445d2e0731c0d8d561cc1424007"
     }
   ],
   "format_version": 1,
@@ -254,7 +309,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "1219af9c261c7c256deaf030045562c41b04d884087245d89e34d2f09aa8f735"
+          "value": "56140904657da220411459e404779c4561f43a8d623bab6daa9d28a983ba889f"
         }
       ]
     },
@@ -266,7 +321,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "26c8e9266521d58cb7e8b50b14aa9576156850fb89f79fb97b80105e0a6bd7d6"
+          "value": "2f759351c430b550ad098f71dce8b7b4a06c12c219802feabbe851c03d493e2c"
         }
       ]
     },
@@ -329,6 +384,23 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "e28b69f092651a66561d8b9ed54e6b7c678f70b7543352ad8fe674bfbba1cbe9"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "791fd1acb425a19e2d261ab268c1a080ac7f19b8e8a6906c4407d8b6723e6264"
         }
       ]
     },
@@ -476,6 +548,23 @@
               "scheme": "repo",
               "location": "src/sdk.rs"
             },
+            "selector": "impl[HabeasDomain/Domain]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7897926727d1b312b3efbdb76462f0b1991e3e2ea864a19321e9ad57b198118a"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sdk.rs"
+            },
             "selector": "mod[tests]/fn[domain_formats_supplied_contents_without_resolving_a_replacement]"
           }
         },
@@ -519,6 +608,227 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/type[Error]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "0baf92189557c7e7e87899475c56a71b666dc3a747d2d9addf5a1fdfed3f2154"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/type[NodeData]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9ba0b9dd205fef75690d47decc2bc1026e617bd4a2c5872d94c897dd14081895"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/type[NodeContent]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d3578cae90a75b065bb5f7a0239375f852f0c593b49c815899a49a076ad41384"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/type[EdgeLabel]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "29665d20e0ff9e1764c6f7087d3df94ed389a0a8d50db5f528fde354655d03ad"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/fn[cache]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b6643ca9300f8f55068cb0cfac4ca4069707bf3a453ba3eabe039f8bcc6348f7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/fn[node_path]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "116e6a452ed4ac5e9ccbcbe8345c5cf06711a2bd94eccfa8a47232cbe69922a2"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/fn[node_content]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "a0359b21a50961012f41d6dd5f946335b93b9a8b71856de60360c5b97993b5b8"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/fn[outgoing_edges]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "80e59db6cd4239daefc81892bab3280745bbf21bbc80b814b86a8d6c9ed98d5d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/fn[load_evidence]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8ec941154a72aeada388430fbae74362dccc195f0f33c9e98076857b977b36db"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/fn[store_evidence]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b467be098cbbbbc089b671ccabc3354238da19c3aa2a8a404cf62761e7afe7b5"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/fn[project_sources]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7e2d7410f834a61a2accca905d01bbc4cc5f6f65783b431fbd84c1b8d3825eae"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/fn[source_node]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "031f3f125568c5a7d2071ed6c1cc478759e21d01d4c85e80588c27d04004f2ed"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/fn[source_address]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2b4d0d0abe0d0a3d3b546ca2799462aaf3c83cda7f2837cb9d8808759ea1a85e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "crates/trust-but-verify/tests/contracts.rs"
             },
             "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/fn[check_bounds]"
@@ -536,14 +846,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
+              "location": "src/sdk.rs"
             },
-            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/struct[Relationships]"
+            "selector": "struct[HabeasDomain]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "52c48247f83aa45bf3eb5a97676597c33fee2202a04365cf1fa9350b983dbe09"
+          "value": "615f5f4dd3f88556e61e1fe80a2f6b0b4ebd418d46a35c9bd125872d739ccecb"
         }
       ]
     },
@@ -553,14 +863,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
+              "location": "src/sdk.rs"
             },
-            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/struct[GraphError]"
+            "selector": "impl[HabeasDomain/Domain]/fn[cache]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "a6542fd04cb2dcd76559c26f004c50fcaa9f7e5d63dcc62e6ed44afd9ed72b42"
+          "value": "a9d3e37fa7036ff9aa6efa26f7e78f8a403929dfa55178049a85968db78180c6"
         }
       ]
     },
@@ -570,14 +880,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
+              "location": "src/sdk.rs"
             },
-            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/impl[Relationships/Domain]"
+            "selector": "impl[HabeasDomain/Domain]/fn[outgoing_edges]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "f037b32d435a4629481a99380ab71f5f285418c5ac82d52f49ac99611ebf140d"
+          "value": "31f12cd4792fadfb1f0e98e571b88fec6d86a9535b0255856b3e2334c23a1bf9"
         }
       ]
     },
@@ -587,14 +897,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
+              "location": "src/sdk.rs"
             },
-            "selector": "impl[Application/Domain]"
+            "selector": "impl[HabeasDomain/Domain]/fn[load_evidence]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "7fef08619649f8596b3af5b46c68dc08e700d089889359f20a1771daa88163f6"
+          "value": "b58e9677cdfbec9407169b852506ebe79ee4cba6fa7d7950db9dcdb6e8623275"
         }
       ]
     },
@@ -604,14 +914,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
+              "location": "src/sdk.rs"
             },
-            "selector": "impl[Application/Domain]/fn[node_path]"
+            "selector": "impl[HabeasDomain/Domain]/fn[store_evidence]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "7359a1bd81bfbfbe03299691f7a6b459a4647bd57f72f1e31460598b2ebf5185"
+          "value": "571ec527643987a805a27820c5d1d458a9b5e481b38ec48046723fee3b012cd9"
         }
       ]
     },
@@ -621,14 +931,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
+              "location": "src/sdk.rs"
             },
-            "selector": "impl[Application/Domain]/type[Error]"
+            "selector": "impl[HabeasDomain/Domain]/fn[node_content]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "551a0e80fc7e25180690b51cdcf3f7ad1c80aa8396da471078d1ec78aaf5ba35"
+          "value": "4095239d87d30ca4c077a31d38172842ec52e077947528c5d3261b7b56a764bb"
         }
       ]
     },
@@ -638,14 +948,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
+              "location": "src/sdk.rs"
             },
-            "selector": "impl[Application/Domain]/type[EdgeLabel]"
+            "selector": "impl[HabeasDomain/Domain]/fn[node_path]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "b833f1ea122b3751ddc87e26a82fa10001ba4d6b35791ca86d4acc421424316c"
+          "value": "a8e9f80f5f4eb55bff2313c3f572f2d0e120d432a1334ac81951ea0061f77db0"
         }
       ]
     },
@@ -655,14 +965,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
+              "location": "src/sdk.rs"
             },
-            "selector": "impl[Application/Domain]/type[NodeData]"
+            "selector": "impl[HabeasDomain/Domain]/fn[source_node]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "22fa68e02578f5f825a65c217732834c12fe76e6924b7167ee9ab914254bdbd0"
+          "value": "8731963f71d3f62b0687bd453ee827791ad53cb6443837cd7dddff479b1047c1"
         }
       ]
     },
@@ -672,14 +982,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
+              "location": "src/sdk.rs"
             },
-            "selector": "impl[Application/Domain]/fn[cache]"
+            "selector": "impl[HabeasDomain/Domain]/fn[source_address]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "f3e0ec9f9b7d4bb5776f15e85b5189e4349e7b817df22010b4e39be65806ccd2"
+          "value": "fc11e82a0f1f55337c8eadb4170b8fd69787fd14b77e25c93cf6747010ae2c3d"
         }
       ]
     },
@@ -689,14 +999,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
+              "location": "src/sdk.rs"
             },
-            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/impl[Relationships/Domain]/fn[node_content]"
+            "selector": "impl[HabeasNodeContent/NodeContents]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "6450e8350b2a86851d4c6fad978aa34726edc16c1bcee7c0341d84df1350ca7f"
+          "value": "239060573fc9c35e13ad586c0aa54d0f5166fff2a2b3e1bc429b673b0bb18ec2"
         }
       ]
     },
@@ -706,14 +1016,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
+              "location": "src/sdk.rs"
             },
-            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/impl[Relationships/Domain]/type[NodeContent]"
+            "selector": "impl[HabeasNodeContent/NodeContents]/fn[format]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "9403fc2c770be7edb9c9efc74f9cb2a7172d333cc9156c862676cbcc13252652"
+          "value": "aa9f9bebbd844890df5875b757d9926564a51ef306ec5ef02d1c8400381b4579"
         }
       ]
     },
@@ -723,14 +1033,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
+              "location": "src/sdk.rs"
             },
-            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/impl[Relationships/Domain]/type[Error]"
+            "selector": "impl[HabeasNodeContent/NodeContents]/fn[fingerprint]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "88c429640082e807daa9fb0a0b1ac41fb83832d0b09123b2af748bdb558c7cce"
+          "value": "483344764d47472a3057338955fe106ea9ed2304e749ad24a67859569671cdbe"
         }
       ]
     },
@@ -740,14 +1050,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
+              "location": "src/sdk.rs"
             },
-            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/impl[Relationships/Domain]/type[EdgeLabel]"
+            "selector": "impl[HabeasDomain/Domain]/type[NodeData]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "b2a0f9aca70fc413b49070effbf29df5f98bcea8e2a188e6f1646b5f8df67eb7"
+          "value": "d04c7fbc1c5983597edad306d5439a62ec847ef708e91f1af84123e3cd2f5e38"
         }
       ]
     },
@@ -757,14 +1067,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
+              "location": "src/sdk.rs"
             },
-            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/impl[Relationships/Domain]/type[NodeData]"
+            "selector": "impl[HabeasDomain/Domain]/type[EdgeLabel]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "0a77ba9ced5caa0f8bcb0fe633f1d170bcdbb545df9ad2c793aa52740a157d5c"
+          "value": "fed2e47ac65a217fcf2991b15711985d8d8d046d386db41b6f414ce71b873413"
         }
       ]
     },
@@ -774,14 +1084,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
+              "location": "src/sdk.rs"
             },
-            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/impl[Relationships/Domain]/fn[cache]"
+            "selector": "impl[HabeasDomain/Domain]/type[Error]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "b54f3cac1e9a8206672f6b95838e64807cefc89aa7847e1e7630fe3e2a9782b8"
+          "value": "62dd2d61f39ef576158fd851694893cb48481616a20e5c083fd67186a12fc910"
         }
       ]
     },
@@ -791,82 +1101,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
+              "location": "src/sdk.rs"
             },
-            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/fn[check_bounds]/fn[contents]"
+            "selector": "impl[HabeasDomain/Domain]/type[NodeContent]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "1cdfc48748881839e1eb712ff332d4eb745569cd8488ed7cf3252e82627e4a66"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
-            },
-            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/fn[check_bounds]/fn[error]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "1907bd3e65295c1ffd9887ad2096e9e9e06b809b95b858a0f9483f48e5685df4"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
-            },
-            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/fn[check_bounds]/fn[label]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "c0900dd6b2e9466518fb7ed070f52710e39ebb4af6d1d2760c3ffca87237e44b"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
-            },
-            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/fn[check_bounds]/fn[identity]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "0b71529ed29d3f46a1b87a0f15bf0786263d753169804dca5ac454d011a94551"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/contracts.rs"
-            },
-            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/fn[check_bounds]/fn[domain]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "1f54b6f29d1b9220ee5269d656f9ba97cb6b3cb46a4f7d23b79a6de4cd5e613b"
+          "value": "ba4e4c47d3e7f6f9f96f0286e9d3fbd67fbbb445d2e0731c0d8d561cc1424007"
         }
       ]
     }

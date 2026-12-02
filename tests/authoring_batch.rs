@@ -193,6 +193,20 @@ fn serve(
         .expect("assessment subject")
         .to_owned();
 
+    // Batch scripts control the opening structural conversation of ordinary
+    // requirements. Supply a successful behavioral side-check without adding
+    // it to the scripted request timeline; the dual-check result matrix is
+    // covered by the authoring unit tests. Examples and distributed subjects
+    // retain their single scripted task.
+    if subject.starts_with("requirement ")
+        && prompt.contains("Judge against: the subject's text.")
+        && !prompt.contains("This subject is a distributed requirement.")
+    {
+        let response = json!({"model":"fixture-model","created_at":"2026-01-01T00:00:00Z","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"submit_result","arguments":{"result":{"status":"success","rationale":"The fixture's behavioral obligations are satisfied."}}}}]},"done":true,"done_reason":"stop","prompt_eval_count":0,"eval_count":0}).to_string();
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+        return;
+    }
+
     let (lock, arrived) = &*requests;
     let mut state = lock.lock().unwrap();
     if let Some(path) = &state.observed_source {
@@ -705,7 +719,7 @@ fn batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inp
     fs::write(&source, changed).unwrap();
     let unread_change = fixture.run(&["author", "--all"]);
     assert!(unread_change.status.success(), "{unread_change:?}");
-    assert_eq!(server.subjects().len(), 6);
+    assert_eq!(server.subjects().len(), 7);
     fs::write(
         &source,
         fs::read_to_string(&source).unwrap().replace(
@@ -731,12 +745,12 @@ fn batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inp
         "{}",
         String::from_utf8_lossy(&updated.stderr)
     );
-    assert_eq!(server.subjects().len(), 7);
+    assert_eq!(server.subjects().len(), 8);
     assert_eq!(
         server.subjects().last().unwrap(),
         "requirement requirements.alpha"
     );
-    assert_eq!(fixture.usage().len(), 7);
+    assert_eq!(fixture.usage().len(), 8);
     assert_eq!(
         String::from_utf8_lossy(&updated.stdout).trim(),
         "1 authored; 5 skipped as current; 0 failed; policy once"
@@ -855,14 +869,19 @@ fn throttled_assessment_retries_within_itself_while_others_proceed() {
         .iter()
         .find(|run| run["subject"] == "requirements.alpha")
         .unwrap();
-    assert_eq!(alpha["provider_usage"]["attempts"], 2);
+    assert_eq!(alpha["provider_usage"]["attempts"], 3);
     assert_eq!(alpha["provider_usage"]["failed_attempts"], 1);
     assert_eq!(alpha["provider_usage"]["retries"], 1);
     assert!(
         usage
             .iter()
             .filter(|run| run["subject"] != "requirements.alpha")
-            .all(|run| run["provider_usage"]["attempts"] == 1)
+            .all(|run| run["provider_usage"]["attempts"]
+                == if run["subject_kind"] == "requirement" {
+                    2
+                } else {
+                    1
+                })
     );
 }
 

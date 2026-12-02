@@ -188,7 +188,7 @@ pub(crate) fn untested_tests(
 }
 
 /// Whether a reference with role `kind` to `name` covers the item it belongs
-/// to: a requirement, a named example that traces to a requirement, or a
+/// to: a requirement, a named example, or a
 /// built-in in a role it permits.
 // {impl}`requirements.references.rust_item_coverage`
 // {impl}`requirements.references.coverage.tests`
@@ -210,10 +210,7 @@ fn covering_reference(
     }
     definitions.get(name).is_some_and(|d| match d.kind {
         crate::DefinitionKind::Requirement => true,
-        // An example counts only when it traces to a requirement itself.
-        crate::DefinitionKind::Example => {
-            crate::evidence::example_references_requirement(d, definitions)
-        }
+        crate::DefinitionKind::Example => true,
         crate::DefinitionKind::Term => false,
     })
 }
@@ -519,7 +516,7 @@ mod tests {
     // {test}`requirements.references.coverage.tests`
     // {test}`requirements.references.rust_item_coverage`
     #[test]
-    fn a_test_reference_to_an_example_counts_only_when_it_references_a_requirement() {
+    fn test_coverage_accepts_named_examples_independently_of_example_validity() {
         let mut definitions = definitions();
         definitions.insert(
             "requirements.orphan".to_owned(),
@@ -538,7 +535,7 @@ mod tests {
             .into_iter()
             .map(|(_, _, name)| name)
             .collect();
-        assert_eq!(names, ["orphan"]);
+        assert!(names.is_empty());
     }
 
     // {test}`requirements.references.coverage.tests`

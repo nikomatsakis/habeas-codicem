@@ -1,8 +1,8 @@
 {
   "requirement": "For node reads, the SDK constructs a `Snapshot` from\nthe contents returned by `Domain::node_content` and their\n`NodeContents::fingerprint` under\n{cite}`requirements.sdk.graph.node_content.fingerprint`, without another read.\n\n```rust,ignore\n#[non_exhaustive]\npub struct Snapshot<T> {\n    pub content: T,\n    pub fingerprint: Fingerprint,\n}\n\nimpl<T> Snapshot<T> {\n    pub fn new(content: T, fingerprint: Fingerprint) -> Self;\n}\n```\n\nTrait implementations\n\n```rust,ignore\nimpl<T: Clone> Clone for Snapshot<T>;\nimpl<T: Debug> Debug for Snapshot<T>;\n```",
   "determination": true,
-  "rationale": "The reviewed tests adequately cover `requirements.sdk.graph.snapshot`.\n\n- **Snapshot comes from the contents and their fingerprint.**\n  - `crates/trust-but-verify/src/graph/validation_tests.rs#fn[direct_reads_return_complete_unicode_contents_and_snapshots]` checks `read_snapshot` for an empty string and a large Unicode string. It asserts that `content.format()` equals the original and that `fingerprint` equals the expected fingerprint. It also asserts that the recorded `Dependency::Node` carries the same fingerprint.\n  - `crates/trust-but-verify/tests/contracts.rs#fn[identities_remain_stable_and_fingerprinting_uses_the_supplied_snapshot]` asserts `snapshot.content.fingerprint() == snapshot.fingerprint` and `fingerprint.value == \"before\"`.\n  - `src/sdk.rs#mod[tests]/fn[requirement_edges_and_input_freshness_use_the_sdk]` checks the fingerprints of retained node contents against the expected `Fingerprint` values.\n- **No other read.**\n  - In `crates/trust-but-verify/src/graph/validation_tests.rs#fn[snapshots_record_exact_reads_and_retain_distinct_versions]`, the recorded reads are exactly `[1, 1, 1, 2]`. That is one read per node read, including `read_snapshot`.\n  - The `[1]` read-count assertion in `crates/trust-but-verify/tests/contracts.rs#fn[identities_remain_stable_and_fingerprinting_uses_the_supplied_snapshot]` shows the snapshot was built from the supplied contents. After the domain changed to \"after\", the snapshot's fingerprint and `format()` stayed at \"before\".\n  - `explicit_insertions_preserve_order_repetition_and_selection_snapshots` (same test file as the snapshot-versions test) asserts reads `[1,3,2,3,1]` with matching per-read fingerprints.\n  - The agent tests `graph_tools_record_delivered_snapshots_and_prepared_pages_do_not_record_delivery` and `agent_edge_tools_record_selections_without_validating_targets` (both in `crates/trust-but-verify/src/agent/tests.rs`) assert the recorded `Dependency::Node` fingerprints for tool reads.\n- **Struct shape and constructor.** `crates/trust-but-verify/tests/contracts.rs#fn[callers_can_pair_content_with_its_fingerprint]` is an integration test, so it only sees the public API. It builds a snapshot with `Snapshot::new`, which is the only construction path available outside the crate under `#[non_exhaustive]`. It asserts the public `content` and `fingerprint` fields. `crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]` checks the export inventory.\n- **`Clone` and `Debug` impls.** I found no test that exercises them. They are `#[derive(Clone, Debug)]` on `Snapshot` in `crates/trust-but-verify/src/graph.rs#struct[Snapshot]`. A derive has no conditional and no transformation of its own, so the untested-obligation exemption applies.\n\nI found no requirement-violating behavior that these tests would accept.",
-  "references": "6783b2a4d0b4e2c98352e3255d1bb07342bc13f8749e2cee76ad5948eb461b69",
+  "rationale": "Structural check:\nThe structural obligations of `requirements.sdk.graph.snapshot` are supported. `crates/trust-but-verify/src/graph.rs#struct[Snapshot]` declares the public, non-exhaustive generic `Snapshot<T>` with owned public `content: T` and `fingerprint: Fingerprint` fields. Its derived `Clone` and `Debug` implementations supply the specified implementations for `T: Clone` and `T: Debug`. `crates/trust-but-verify/src/graph.rs#impl[Snapshot<T>]` supplies the required public `new(content: T, fingerprint: Fingerprint) -> Self` constructor and stores both arguments directly.\n\nThe node-read delegation is explicit in `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d,%20D>]#2/fn[read_snapshot]` and its helper `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d,%20D>]#2/fn[prepare_read]`: the helper obtains content through `self.graph.node_content(node)`, calls `fingerprint()` on that retained content, and moves both into the returned snapshot. There is no intervening or additional resource read in this construction. The cited `requirements.sdk.graph.node_content.fingerprint` supplies the retained-content fingerprint contract; its implementations are not a separate subject of this review. No refining declaration delegates an additional structural obligation.\n\nRelevant supplied tests include `crates/trust-but-verify/tests/contracts.rs#fn[callers_can_pair_content_with_its_fingerprint]` for constructor field pairing and `crates/trust-but-verify/tests/contracts.rs#fn[identities_remain_stable_and_fingerprinting_uses_the_supplied_snapshot]` for retained content, fingerprint pairing, and a single recorded read. This success is a structural determination, not certification of observable behavior; the overall requirement judgment must also account for its independent behavioral assessment.\n\nBehavioral check:\nThe tests adequately check `requirements.sdk.graph.snapshot`. `crates/trust-but-verify/tests/contracts.rs#fn[callers_can_pair_content_with_its_fingerprint]` asserts that `Snapshot::new` retains both supplied fields. `crates/trust-but-verify/tests/contracts.rs#fn[identities_remain_stable_and_fingerprinting_uses_the_supplied_snapshot]` checks that a node-read snapshot contains the returned \"before\" contents, has their fingerprint (including equality with `content.fingerprint()`), remains paired after the backing contents change, and performs exactly one resource read. The fixture's `impl[Application/Domain]/fn[node_content]` records every read and clones the stored contents; `impl[Content/NodeContents]/fn[fingerprint]` fingerprints those retained contents with scheme `text-v1`. Thus these assertions check application of the cited fingerprint requirement without reassessing that requirement generally.\n\n`crates/trust-but-verify/src/graph/validation_tests.rs#fn[direct_reads_return_complete_unicode_contents_and_snapshots]` additionally asserts complete snapshot content and fingerprint for empty and long Unicode contents, retention after replacement, and exactly one read per requested read. `crates/trust-but-verify/src/graph/validation_tests.rs#fn[snapshots_record_exact_reads_and_retain_distinct_versions]` checks fingerprints across successive changed observations and exact read counts, excluding an extra read to construct each snapshot. Its fixture fingerprints the retained content and records each domain read.\n\nI inspected `crates/trust-but-verify/src/graph.rs#struct[Snapshot]` specifically to determine whether the listed Clone and Debug implementations require separate behavioral tests: both are standard derives, with no custom conditional or transformation of their own, so the stated testing exemption applies. The public fields and generic constructor are exercised directly by the contract test. There are no delegated obligations or acknowledged gaps needed for this conclusion.",
+  "references": "92927201ae240baeb0be4a31dc88dcf0042854a893878267fe752116bc477219",
   "inputs": [
     {
       "requirements": "requirements.sdk.graph.snapshot",
@@ -94,6 +94,16 @@
       "hash": "70a10d4d72283c94cabf0fac6591f0f2a097104d8a4321c8d87c3196b534da0d"
     },
     {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "struct[Snapshot]",
+      "hash": "e9d6631a26d4e1c45d47715b2e5ec32b86afcc492f9d438ef6ed9bcced605789"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#2/fn[read_snapshot]",
+      "hash": "5e3efe54a48c8f95e29eb184caacad03019678d83ccf4910bcd1f67c52801b00"
+    },
+    {
       "file": "crates/trust-but-verify/tests/contracts.rs",
       "item": "fn[callers_can_pair_content_with_its_fingerprint]",
       "hash": "936a8aed992ffd7a4ccac5f7855515d3a7b08eeda3994582bc4dd5c6ae98a92b"
@@ -130,11 +140,6 @@
     },
     {
       "file": "crates/trust-but-verify/src/graph.rs",
-      "item": "struct[Snapshot]",
-      "hash": "e9d6631a26d4e1c45d47715b2e5ec32b86afcc492f9d438ef6ed9bcced605789"
-    },
-    {
-      "file": "crates/trust-but-verify/src/graph.rs",
       "item": "impl[Snapshot<T>]",
       "hash": "f005de92aa3d66c7efa5b63abe5ae8bfe58d2bdcd115dd820d8b62d0d49174a8"
     },
@@ -149,9 +154,44 @@
       "hash": "fbcf18f9d49e19cd802b06c9e7f7c44e95e1a92cbfe433f6f876632ce008b54a"
     },
     {
-      "file": "crates/trust-but-verify/src/procedure.rs",
-      "item": "impl[ValidationContext<'d,%20D>]#2/fn[read_snapshot]",
-      "hash": "5e3efe54a48c8f95e29eb184caacad03019678d83ccf4910bcd1f67c52801b00"
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "impl[Application/Domain]",
+      "hash": "d3392c36beba9725d9269d7703fc9c660abbdc3b045a70c43ff955b9bd69d9c4"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "impl[Application/Domain]/fn[node_content]",
+      "hash": "9fa7d80ae9a4a25fa04e2956b6f1e3a3ed0f001291a9325195084347b477e245"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "impl[Content/NodeContents]",
+      "hash": "e2368bb48a308e55bd474e684427aff7e363ec8ac1aa464a435a4e2013648554"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[Memory/Domain]/fn[node_content]",
+      "hash": "b349c79de3f7318fb56a0371a63b05bef13c245cd377e32967bf0d7c01aa9374"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "impl[Content/NodeContents]/fn[fingerprint]",
+      "hash": "c5df2acfd58f00acd9e6870bb158171424df127dc4be55da7e0a09f465871124"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[Content/NodeContents]",
+      "hash": "6f7a0077d40c67501aed683d2bb1f2a1eaefd2c878277c0e7b3ce22e7facdc0f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[Content/NodeContents]/fn[format]",
+      "hash": "ada87c0cb193eeb4db8886928daf4fa3f851e106ef0ebba36c9b13742b3c2171"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[Content/NodeContents]/fn[fingerprint]",
+      "hash": "9f139a4b7345360377d3616d85e8e8208a1a38d3d2f556a249bc979d14f764c9"
     }
   ],
   "format_version": 1,
@@ -164,7 +204,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "6783b2a4d0b4e2c98352e3255d1bb07342bc13f8749e2cee76ad5948eb461b69"
+          "value": "92927201ae240baeb0be4a31dc88dcf0042854a893878267fe752116bc477219"
         }
       ]
     },
@@ -176,7 +216,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "2d3a2c6a0d7f599e54bab4f62b4f614c6de086e663e62de2f45b642adb1ef5cd"
+          "value": "40b1188e43cc690571ae92bdb6a8cba3f735e73c83ded2f94909ffa110acdd13"
         }
       ]
     },
@@ -293,6 +333,40 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "struct[Snapshot]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e9d6631a26d4e1c45d47715b2e5ec32b86afcc492f9d438ef6ed9bcced605789"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[read_snapshot]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5e3efe54a48c8f95e29eb184caacad03019678d83ccf4910bcd1f67c52801b00"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "crates/trust-but-verify/tests/contracts.rs"
             },
             "selector": "fn[callers_can_pair_content_with_its_fingerprint]"
@@ -374,23 +448,6 @@
               "scheme": "repo",
               "location": "crates/trust-but-verify/src/graph.rs"
             },
-            "selector": "struct[Snapshot]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "e9d6631a26d4e1c45d47715b2e5ec32b86afcc492f9d438ef6ed9bcced605789"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/graph.rs"
-            },
             "selector": "impl[Snapshot<T>]"
           }
         },
@@ -440,14 +497,133 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/src/procedure.rs"
+              "location": "crates/trust-but-verify/tests/contracts.rs"
             },
-            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[read_snapshot]"
+            "selector": "impl[Application/Domain]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "5e3efe54a48c8f95e29eb184caacad03019678d83ccf4910bcd1f67c52801b00"
+          "value": "7fef08619649f8596b3af5b46c68dc08e700d089889359f20a1771daa88163f6"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "impl[Application/Domain]/fn[node_content]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9fa7d80ae9a4a25fa04e2956b6f1e3a3ed0f001291a9325195084347b477e245"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "impl[Content/NodeContents]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "40f2b2361e6d3ded72097b8b23b58853645ffa3b5704270399b6fd7bd658a7c6"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[Memory/Domain]/fn[node_content]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b349c79de3f7318fb56a0371a63b05bef13c245cd377e32967bf0d7c01aa9374"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "impl[Content/NodeContents]/fn[fingerprint]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c5df2acfd58f00acd9e6870bb158171424df127dc4be55da7e0a09f465871124"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[Content/NodeContents]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "40f2b2361e6d3ded72097b8b23b58853645ffa3b5704270399b6fd7bd658a7c6"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[Content/NodeContents]/fn[format]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ada87c0cb193eeb4db8886928daf4fa3f851e106ef0ebba36c9b13742b3c2171"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[Content/NodeContents]/fn[fingerprint]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9f139a4b7345360377d3616d85e8e8208a1a38d3d2f556a249bc979d14f764c9"
         }
       ]
     }

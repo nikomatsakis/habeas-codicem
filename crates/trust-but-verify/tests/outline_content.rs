@@ -789,7 +789,7 @@ fn bundled_languages_claim_extensions_and_supply_the_same_public_outline() {
         "function check() {}",
         "function[check]",
         &["ts", "mts", "cts"],
-        "typescript-structural-v2",
+        "typescript-structural-v3",
     );
     check(
         languages::Tsx,
@@ -797,7 +797,7 @@ fn bundled_languages_claim_extensions_and_supply_the_same_public_outline() {
         "function check() { return <div />; }",
         "function[check]",
         &["tsx"],
-        "tsx-structural-v2",
+        "tsx-structural-v3",
     );
     check(
         languages::Markdown,
@@ -1411,6 +1411,7 @@ fn bundled_fingerprints_exclude_comments_and_preserve_word_boundaries() {
     );
 }
 
+// {test}`requirements.sdk.sources.typescript.items.arrows`
 // {test}`requirements.sdk.outlines.node_contents`
 // {test}`requirements.sdk.sources.typescript.Tsx`
 // {test}`requirements.sdk.outlines.attachments.fingerprint`

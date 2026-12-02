@@ -1,8 +1,8 @@
 {
   "requirement": "The method is declared under {cite}`requirements.sdk.graph.running-criteria.check_inputs`.\n\nThe method resolves the recorded dependencies through graph operations and\nfingerprinting, comparing each with its saved observation. A fingerprint\nmismatch returns `Ok(false)` and permits an early return; it need not resolve\nlater dependencies. An encountered dependency-resolution failure returns an\nerror.\n\nThe method observes the current state that the caller intends to inspect.\nFreshness checking has a separate observation scope from criterion execution.\nChecked observations enter the new trace when execution explicitly reads\nor delivers them.\nA checked snapshot can be reused if it still represents the current state.",
-  "determination": true,
-  "rationale": "The tests cover each obligation in `requirements.sdk.graph.evidence.checking_records`. I did not read the implementation. Expected behavior comes from the requirement text, and the assertions enforce it.\n\n- **Resolve and compare each dependency; a mismatch returns `Ok(false)`.**\n  - `wildcard_versions_still_check_inputs_and_errors` covers a changed node fingerprint and a different fingerprint scheme.\n  - `a_matching_dependency_does_not_hide_a_later_changed_dependency` covers a later changed node dependency and a later changed `OutgoingEdges` dependency. A matching earlier dependency does not mask them.\n  - `labeled_selections_track_only_target_membership_without_reading_contents` covers edge selections. Unrelated-label changes stay current, target-set changes become stale, and no content reads happen.\n  - `changing_one_criteria_input_does_not_invalidate_another` and `absence_certification_is_invalidated_by_the_first_selected_root` cover `Validator::check_inputs` returning false for the changed record and true for the unchanged one.\n  - `input_checking_and_execution_keep_separate_observations` and `dependency_resolution_failures_do_not_execute_or_replace_saved_answers` also assert `Ok(false)` and `Ok(true)` through `check_inputs`.\n- **Early return is permitted.** Nothing requires it, so it needs no test.\n- **A dependency-resolution failure returns an error.**\n  - `dependency_resolution_failures_do_not_execute_or_replace_saved_answers` fails node reads and then edge listing. It asserts `check_inputs` returns `Err(\"read\")` or `Err(\"edges\")`. In the edge case the earlier node dependency resolves first. It also asserts the saved record is not replaced and nothing is executed.\n  - `wildcard_versions_still_check_inputs_and_errors` and `labeled_selections_track_only_target_membership_without_reading_contents` assert `is_current` returns `Err` for read and edge failures.\n- **Checking observes the current state the caller intends to inspect.** `requirement_edges_and_input_freshness_use_the_sdk` checks real SDK domain observations. A changed reference set makes the record stale, and a retained snapshot keeps its fingerprint.\n- **Checking has a separate observation scope from execution, and checked observations enter the new trace only through an explicit read or delivery.**\n  - `input_checking_and_execution_keep_separate_observations` and `historical_freshness_reads_do_not_enter_the_replacement_trace` assert this. The new record contains only the explicitly read dependency, and the read log shows the checked reads were not carried over.\n  - `refresh_evaluates_missing_incompatible_or_changed_evidence_with_a_fresh_trace` asserts a fresh trace for each cause: missing, revision, contents and successors.\n  - `typed_loading_reports_decode_errors_even_for_stale_evidence` asserts that loading performs no input reads.\n  - `source_reads_track_optional_dependencies_and_empty_searches_remain_discovery` covers delivery through tools, with and without a recorded dependency.\n- **A checked snapshot can be reused if it still represents the current state.** This is permissive wording. `requirement_edges_and_input_freshness_use_the_sdk` also checks that a retained snapshot's fingerprint is unaffected by later file changes.\n\nI found no unmarked relevant tests and no acknowledged gaps.",
-  "references": "1a140db5cfd72734d74d09631c658a283acc255bcc5de4c811f64f3bb4d76c7c",
+  "determination": false,
+  "rationale": "Add a test marked for `requirements.sdk.graph.evidence.checking_records` that checks saved inputs, changes an observed dependency, and then explicitly reads that same dependency during execution through the same Validator. Assert that execution observes the changed content and records its changed fingerprint, not the checked snapshot. Exercise the analogous outgoing-selection case as well. — Structural check:\nThe structural obligations of `requirements.sdk.graph.evidence.checking_records` are supported. `crates/trust-but-verify/src/graph.rs#impl[Validator<'d,%20D>]/fn[check_inputs]` has the generic borrowed-input signature declared in contextual `requirements.sdk.graph.running-criteria.check_inputs`, returning `Result<bool, D::Error>`, and delegates to `crates/trust-but-verify/src/graph.rs#fn[dependencies_are_current]`. That helper resolves node observations through `Domain::node_content` and content fingerprinting, and edge observations through `Domain::outgoing_edges` and `edge_fingerprint`; it compares saved fingerprints, propagates resolution errors, and permits early mismatch return. The other implementation root, `crates/trust-but-verify/src/graph.rs#impl[Record<N,%20L>]/fn[is_current]`, reaches the same helper after restoring recorded identities through `restore_dependencies` and `map_dependencies`.\n\nObservation scopes are structurally separate: checking operates directly on the domain without an execution trace; `crates/trust-but-verify/src/graph.rs#impl[Validator<'d,%20D>]/fn[execute]` constructs a new context and obtains dependencies from that context. `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d,%20D>]#1/fn[configured]` initializes fresh observations. Snapshot reuse is optional, not required. No additional obligation is delegated to a refining declaration here.\n\nRelevant marked tests are supplied, including `crates/trust-but-verify/tests/contracts.rs#fn[input_checking_and_execution_keep_separate_observations]` and `crates/trust-but-verify/tests/contracts.rs#fn[dependency_resolution_failures_do_not_execute_or_replace_saved_answers]`. This success is a structural determination only: current-state runtime outcomes, failure cases, and behavioral test adequacy remain subject to the independent behavioral assessment, not certified by this implementation inspection.\n\nBehavioral check:\nAdd a test marked for `requirements.sdk.graph.evidence.checking_records` that checks saved inputs, changes an observed dependency, and then explicitly reads that same dependency during execution through the same Validator. Assert that execution observes the changed content and records its changed fingerprint, not the checked snapshot. Exercise the analogous outgoing-selection case as well. — The current-state and separate-observation-scope clauses require that a checked snapshot be reused only while it still represents current state. Existing coverage checks matching and changed fingerprints (including later dependencies), node and edge resolution errors, and exclusion of historical-only observations. However, `crates/trust-but-verify/tests/contracts.rs#fn[input_checking_and_execution_keep_separate_observations]` changes the input before checking, not between checking and execution; its execution goes through `crates/trust-but-verify/tests/contracts.rs#fn[persist]`, which creates a new Validator. `crates/trust-but-verify/src/graph/validation_tests.rs#fn[historical_freshness_reads_do_not_enter_the_replacement_trace]` uses one Validator but checks node 2 and executes a read of node 1. `crates/trust-but-verify/tests/contracts.rs#fn[refresh_evaluates_missing_incompatible_or_changed_evidence_with_a_fresh_trace]` likewise replaces old dependencies with a different input. Thus a validator that retains checked snapshots and reuses them unconditionally when execution explicitly reads the same node or selection could pass these assertions while delivering obsolete state after an intervening change. Targeted searches of graph, agent, and contract tests found no test ruling out this state transition. This is distinct from merely detecting a mismatch during checking: it tests the explicit restriction on later reuse of checked observations. No supplied acknowledgment covers this gap.",
+  "references": "5ac1617a6ffdbc8cd32acde0933788ae64354a156c700eaf0d1e75c4d0303f52",
   "inputs": [
     {
       "requirements": "requirements.sdk.graph.evidence.checking_records",
@@ -74,6 +74,16 @@
       "hash": "99523765d03546a8080ace6dab2053ee9b74cfbd8ee76dd224c1693883961924"
     },
     {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[Record<N,%20L>]/fn[is_current]",
+      "hash": "93d6e22a92726afdf0b3ee8438ab48952ea07c806733c4f704a0129c211b8fed"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[Validator<'d,%20D>]/fn[check_inputs]",
+      "hash": "8e3ba61462ffd0d4a05d3ddf8e954439b176803beaa0330ac7b163aba06d9018"
+    },
+    {
       "file": "crates/trust-but-verify/tests/contracts.rs",
       "item": "fn[criteria_keep_typed_answers_and_persist_only_when_requested]",
       "hash": "f47c40151c7d8ba4e5cd3b84d1c8d19288a02beb3f6148a79bdbcf6bc857964c"
@@ -112,6 +122,83 @@
       "file": "src/sdk.rs",
       "item": "mod[tests]/fn[requirement_edges_and_input_freshness_use_the_sdk]",
       "hash": "31f193d35a164fef1a88a2b59a8c2b7be575148cb46f4a4c12acf57f20bdfe48"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "fn[dependencies_are_current]",
+      "hash": "4c26499b686c87c01a0d27a9ea401cdf5cdcf3bd0c3d52cb2d13d7772c69d0b1"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "fn[restore_dependencies]",
+      "hash": "86c797e1378971d211866ba56319aa6479945920e67dc44398b11518679b3575"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "fn[map_dependencies]",
+      "hash": "08726a57c4edc9d2c2d2d5306efce141e79edf24180f59c08bb4570d31923e2f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[Validator<'d,%20D>]/fn[execute]",
+      "hash": "807a5015afd77dd876f866ed3e422875eef8103383fe82adb04d64b7c839be51"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "struct[Fingerprinted]",
+      "hash": "c6e18fa4a798779be3a50fb4fa254440d06777576dca8b7f55cfff442bcbad3e"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "struct[Validator]",
+      "hash": "d90727e1b0872aad81bb82e69b079f8a1c110387ba7e0fd7b3f7e9057d44543e"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "fn[edge_fingerprint]",
+      "hash": "fa540d8077eea21345607a2b0d423bb65db6787d9171e34f5acb0a845bc00202"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#1/fn[configured]",
+      "hash": "8949a12bea88991a132561dd361e084ad980bf948bac22ff87626e6f06e47116"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#2/fn[dependencies]",
+      "hash": "72fa58502abbc09e86c6141200426ecd38a65056564b8449255e86b55a6567d2"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "impl[Review<O>/Criterion<Application>]",
+      "hash": "a202e3d0ad8c390e39b5761a40097d16970aed50c75a5335758831dbce63b749"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "impl[Review<O>/Criterion<Application>]/fn[execute]",
+      "hash": "9d26a67d5a4cead54b0c25e6135bcc2ce90c3014138cc5f27910df87d12d2d50"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "fn[persist]",
+      "hash": "da8ca71d755296b628c2dd4408b4bfc90a3cfee719919c597361aeff45402da9"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "fn[behavioral_adequacy_uses_domain_contents_and_returns_a_typed_fingerprinted_answer]",
+      "hash": "e28b69f092651a66561d8b9ed54e6b7c678f70b7543352ad8fe674bfbba1cbe9"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "fn[caller_reuses_negative_answers_and_compares_revisions_explicitly]",
+      "hash": "4050d7164d344983064df2ae023af8d39fc28f0cfe0437e2e558d3f65111498c"
+    }
+  ],
+  "corrections": [
+    {
+      "kind": "manual",
+      "instruction": "Add a test marked for `requirements.sdk.graph.evidence.checking_records` that checks saved inputs, changes an observed dependency, and then explicitly reads that same dependency during execution through the same Validator. Assert that execution observes the changed content and records its changed fingerprint, not the checked snapshot. Exercise the analogous outgoing-selection case as well.",
+      "rationale": "Structural check:\nThe structural obligations of `requirements.sdk.graph.evidence.checking_records` are supported. `crates/trust-but-verify/src/graph.rs#impl[Validator<'d,%20D>]/fn[check_inputs]` has the generic borrowed-input signature declared in contextual `requirements.sdk.graph.running-criteria.check_inputs`, returning `Result<bool, D::Error>`, and delegates to `crates/trust-but-verify/src/graph.rs#fn[dependencies_are_current]`. That helper resolves node observations through `Domain::node_content` and content fingerprinting, and edge observations through `Domain::outgoing_edges` and `edge_fingerprint`; it compares saved fingerprints, propagates resolution errors, and permits early mismatch return. The other implementation root, `crates/trust-but-verify/src/graph.rs#impl[Record<N,%20L>]/fn[is_current]`, reaches the same helper after restoring recorded identities through `restore_dependencies` and `map_dependencies`.\n\nObservation scopes are structurally separate: checking operates directly on the domain without an execution trace; `crates/trust-but-verify/src/graph.rs#impl[Validator<'d,%20D>]/fn[execute]` constructs a new context and obtains dependencies from that context. `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d,%20D>]#1/fn[configured]` initializes fresh observations. Snapshot reuse is optional, not required. No additional obligation is delegated to a refining declaration here.\n\nRelevant marked tests are supplied, including `crates/trust-but-verify/tests/contracts.rs#fn[input_checking_and_execution_keep_separate_observations]` and `crates/trust-but-verify/tests/contracts.rs#fn[dependency_resolution_failures_do_not_execute_or_replace_saved_answers]`. This success is a structural determination only: current-state runtime outcomes, failure cases, and behavioral test adequacy remain subject to the independent behavioral assessment, not certified by this implementation inspection.\n\nBehavioral check:\nAdd a test marked for `requirements.sdk.graph.evidence.checking_records` that checks saved inputs, changes an observed dependency, and then explicitly reads that same dependency during execution through the same Validator. Assert that execution observes the changed content and records its changed fingerprint, not the checked snapshot. Exercise the analogous outgoing-selection case as well. — The current-state and separate-observation-scope clauses require that a checked snapshot be reused only while it still represents current state. Existing coverage checks matching and changed fingerprints (including later dependencies), node and edge resolution errors, and exclusion of historical-only observations. However, `crates/trust-but-verify/tests/contracts.rs#fn[input_checking_and_execution_keep_separate_observations]` changes the input before checking, not between checking and execution; its execution goes through `crates/trust-but-verify/tests/contracts.rs#fn[persist]`, which creates a new Validator. `crates/trust-but-verify/src/graph/validation_tests.rs#fn[historical_freshness_reads_do_not_enter_the_replacement_trace]` uses one Validator but checks node 2 and executes a read of node 1. `crates/trust-but-verify/tests/contracts.rs#fn[refresh_evaluates_missing_incompatible_or_changed_evidence_with_a_fresh_trace]` likewise replaces old dependencies with a different input. Thus a validator that retains checked snapshots and reuses them unconditionally when execution explicitly reads the same node or selection could pass these assertions while delivering obsolete state after an intervening change. Targeted searches of graph, agent, and contract tests found no test ruling out this state transition. This is distinct from merely detecting a mismatch during checking: it tests the explicit restriction on later reuse of checked observations. No supplied acknowledgment covers this gap."
     }
   ],
   "format_version": 1,
@@ -124,7 +211,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "1a140db5cfd72734d74d09631c658a283acc255bcc5de4c811f64f3bb4d76c7c"
+          "value": "5ac1617a6ffdbc8cd32acde0933788ae64354a156c700eaf0d1e75c4d0303f52"
         }
       ]
     },
@@ -136,7 +223,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "280708b9c8fb348a6445727b8812a215a43baecd5c12b24ca05035f70eaccaa2"
+          "value": "c282dc67071a4f69d8211a272e036a9f9e2a1d02122ea62adfb509cb9edf9b9e"
         }
       ]
     },
@@ -244,6 +331,40 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "99523765d03546a8080ace6dab2053ee9b74cfbd8ee76dd224c1693883961924"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Record<N,%20L>]/fn[is_current]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "93d6e22a92726afdf0b3ee8438ab48952ea07c806733c4f704a0129c211b8fed"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Validator<'d,%20D>]/fn[check_inputs]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8e3ba61462ffd0d4a05d3ddf8e954439b176803beaa0330ac7b163aba06d9018"
         }
       ]
     },
@@ -380,6 +501,244 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "31f193d35a164fef1a88a2b59a8c2b7be575148cb46f4a4c12acf57f20bdfe48"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "fn[dependencies_are_current]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4c26499b686c87c01a0d27a9ea401cdf5cdcf3bd0c3d52cb2d13d7772c69d0b1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "fn[restore_dependencies]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "86c797e1378971d211866ba56319aa6479945920e67dc44398b11518679b3575"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "fn[map_dependencies]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "08726a57c4edc9d2c2d2d5306efce141e79edf24180f59c08bb4570d31923e2f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Validator<'d,%20D>]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "807a5015afd77dd876f866ed3e422875eef8103383fe82adb04d64b7c839be51"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "struct[Fingerprinted]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c6e18fa4a798779be3a50fb4fa254440d06777576dca8b7f55cfff442bcbad3e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "struct[Validator]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d90727e1b0872aad81bb82e69b079f8a1c110387ba7e0fd7b3f7e9057d44543e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "fn[edge_fingerprint]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "fa540d8077eea21345607a2b0d423bb65db6787d9171e34f5acb0a845bc00202"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#1/fn[configured]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8949a12bea88991a132561dd361e084ad980bf948bac22ff87626e6f06e47116"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[dependencies]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "72fa58502abbc09e86c6141200426ecd38a65056564b8449255e86b55a6567d2"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "impl[Review<O>/Criterion<Application>]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "dd06a9abe1c4e7dee6f4ff6de4605552d338bd8c0a3407066b6a434ca35fbcc9"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "impl[Review<O>/Criterion<Application>]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9d26a67d5a4cead54b0c25e6135bcc2ce90c3014138cc5f27910df87d12d2d50"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "fn[persist]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "da8ca71d755296b628c2dd4408b4bfc90a3cfee719919c597361aeff45402da9"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "fn[behavioral_adequacy_uses_domain_contents_and_returns_a_typed_fingerprinted_answer]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e28b69f092651a66561d8b9ed54e6b7c678f70b7543352ad8fe674bfbba1cbe9"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "fn[caller_reuses_negative_answers_and_compares_revisions_explicitly]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4050d7164d344983064df2ae023af8d39fc28f0cfe0437e2e558d3f65111498c"
         }
       ]
     }

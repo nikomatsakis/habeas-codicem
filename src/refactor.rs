@@ -620,7 +620,10 @@ impl States {
                 entry.item = item;
             }
         }
-        Ok(Some((current, crate::evidence::digest_entries(entries))))
+        Ok(Some((
+            current,
+            crate::evidence::digest_definition_entries(back, entries),
+        )))
     }
 }
 

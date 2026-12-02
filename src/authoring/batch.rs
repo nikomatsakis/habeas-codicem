@@ -867,7 +867,7 @@ mod tests {
     // {test}`requirements.authoring.prompt_parts`
     // {test}`requirements.authoring.structural_review`
     #[test]
-    fn structural_and_test_reviews_warm_separately_without_changing_usage_labels() {
+    fn requirements_share_the_structural_opening_regardless_of_edge_kinds() {
         let project = super::super::inputs::tests::project();
         let root = project.path();
         fs::write(
@@ -890,19 +890,14 @@ mod tests {
             .to_vec();
         let mut warmup = CacheWarmup::default();
         assert_eq!(warmup.next(&mut queue).unwrap().0, "structural requirement");
-        assert_eq!(warmup.next(&mut queue).unwrap().0, "requirement");
         assert!(warmup.next(&mut queue).is_none());
         warmup.warmed("structural requirement");
-        let (kind, subject, warms) = warmup.next(&mut queue).unwrap();
-        assert_eq!(kind, "structural requirement");
-        assert_eq!(subject.label(), "requirements.more_structure");
-        assert!(!warms);
-        assert!(warmup.next(&mut queue).is_none());
-        warmup.warmed("requirement");
-        assert_eq!(
-            warmup.next(&mut queue).unwrap().1.label(),
-            "requirements.more_behavior"
-        );
+        for expected in ["behavior", "more_structure", "more_behavior"] {
+            let (kind, subject, warms) = warmup.next(&mut queue).unwrap();
+            assert_eq!(kind, "structural requirement");
+            assert_eq!(subject.label(), format!("requirements.{expected}"));
+            assert!(!warms);
+        }
         assert!(queue.is_empty());
     }
 

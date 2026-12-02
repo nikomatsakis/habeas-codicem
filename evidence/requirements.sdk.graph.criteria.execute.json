@@ -1,8 +1,8 @@
 {
   "requirement": "{cite}`requirements.sdk.graph.criteria.criterion_trait`\n\n`Criterion::execute` receives a context for its\n{term}`requirements.sdk.graph.criteria.source_node` and computes its\ncompleted answer:\n\n```rust,ignore\nuse std::future::Future;\n\npub trait Criterion<D: Domain>: Send + Sized {\n    // ...\n\n    /// Select inputs through cx and compute the completed answer.\n    fn execute(\n        self,\n        cx: &mut ValidationContext<'_, D>,\n    ) -> impl Future<Output = Result<Self::Ok, ValidationError<D::Error>>> + Send;\n\n    // ...\n}\n```\n\nAn `Ok` value is the answer defined by\n{cite}`requirements.sdk.graph.criteria.criterion_trait.answer`.\nAn `Err` value reports a [validation error](running-criteria.md#habeas-req-requirements.sdk.graph.running-criteria.ValidationError).",
   "determination": true,
-  "rationale": "Obligations derived from `requirements.sdk.graph.criteria.execute`:\n1. `execute` consumes the criterion and receives a context for the criterion's source node, with which it selects inputs.\n2. An `Ok` value is the completed answer, including a negative assessment.\n3. An `Err` value reports a `ValidationError`.\n4. The returned future is `Send`.\n\nCoverage:\n- Context and `Ok` answer: `crates/trust-but-verify/src/agent/tests.rs#fn[deterministic_validation_uses_required_storage_without_an_agent]` runs a `Review` criterion through `Validator::verify`. It asserts the computed output and rationale. It also asserts that the stored evidence has a `Dependency::Node(Node(1), fingerprint)` with the expected content. That dependency shows the criterion read through a context for its source node. `crates/trust-but-verify/src/graph/validation_tests.rs#fn[runner_does_not_store_a_missing_agent_error_and_supports_intermediate_calls]` also asserts the computed answer and the recorded `Dependency::Node`.\n- Negative answer: `criterion_decode_errors_are_execution_errors_and_false_is_a_completed_answer` shows a `false` answer returned as `Ok`. It checks the dependencies and the stored output `json!(false)`. This matches \"including any negative assessment\".\n- `Err` results:\n  - `criterion_decode_errors_are_execution_errors_and_false_is_a_completed_answer` returns `ValidationError::Output` for a decode error and stores nothing.\n  - `resolution_storage_and_callback_errors_are_not_judgments` covers `ValidationError::Graph` for a missing node read in a callback, and for load and store failures.\n  - `invalid_typed_submission_is_an_agent_error` and `runner_does_not_store_a_missing_agent_error_and_supports_intermediate_calls` cover `ValidationError::Agent` and `ValidationError::NoAgentConfigured`.\n  - `agent_errors_expose_the_agreed_string_payload` checks the `ValidationError::Agent` payload.\n  - These tests show that `Err` is reported and not converted into an answer.\n- `Send` future: `crates/trust-but-verify/tests/contracts.rs#fn[validation_and_answer_need_send_without_sync]` wraps `verify`, `store_evidence`, `load_evidence` and `refresh_evidence` in a `send(..)` helper. The helper requires the futures to be `Send`, and the test executes a criterion with a non-`Sync` `Cell` answer.\n\nNo test of the required behavior is missing, and the assertions enforce the outcomes. The answer type's serialization, `criterion_trait` and `ValidationError` details belong to the cited or refining requirements, so I did not reassess them.",
-  "references": "8d7a37259ec17f9c7d822f2704b0c57908eb90d1ce82d31332ea8443f56b3d05",
+  "rationale": "Structural check:\nThe structural obligations of `requirements.sdk.graph.criteria.execute` are supported. `crates/trust-but-verify/src/graph.rs#trait[Criterion]` declares `Criterion<D: Domain>: Send + Sized`; its `trait[Criterion]/fn[execute]` consumes `self`, borrows `&mut ValidationContext<'_, D>`, and returns `impl Future<Output = Result<Self::Ok, ValidationError<D::Error>>> + Send`, matching the required ownership, domain relationship, answer and error types. `crates/trust-but-verify/src/graph.rs#trait[Criterion]/type[Ok]` supplies the serializable, deserializable, `Send` answer type described by the cited `requirements.sdk.graph.criteria.criterion_trait.answer`. `crates/trust-but-verify/src/graph.rs#enum[ValidationError]` provides the error type.\n\nThe source-node context relationship is supported by `crates/trust-but-verify/src/graph.rs#impl[Validator<'d,%20D>]/fn[execute]`: it obtains `criterion.source_node_id()`, constructs the context with that node, and delegates to `criterion.execute(&mut ctx)`. `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d,%20D>]#1/fn[configured]` stores the supplied node and domain in `ValidationContext`.\n\nNo structural gap or ambiguity was found. The supplied `crates/trust-but-verify/tests/contracts.rs#fn[validation_and_answer_need_send_without_sync]` also exercises the Send-without-Sync contract. This success is limited to structural assessment; completed-answer semantics and observable error behavior remain subject to the independent behavioral check.\n\nBehavioral check:\nThe tests adequately check `requirements.sdk.graph.criteria.execute`: execution receives a source-node context, computes a typed completed answer (including a negative assessment), and returns validation errors rather than completed answers on failure.\n\n- `crates/trust-but-verify/src/agent/tests.rs#fn[deterministic_validation_uses_required_storage_without_an_agent]` asserts a negative completed assessment, the exact rationale derived from source contents, and its source-node dependency. Its helper `crates/trust-but-verify/src/agent/tests.rs#impl[Review/Criterion<Memory>]/fn[execute]` reads through the supplied context and constructs that answer; `source_node_id` identifies the same node.\n- `crates/trust-but-verify/src/graph/validation_tests.rs#fn[criterion_decode_errors_are_execution_errors_and_false_is_a_completed_answer]` exercises context-based input selection and computation explicitly: malformed JSON produces `ValidationError::Output` with a syntax error, whereas JSON `false` produces a successful false answer, the expected source dependency, and stored JSON false. The nested `ParseAnswer` execution helper reads `cx.node_id()` and parses its contents. This checks the subject's application of `requirements.sdk.graph.criteria.criterion_trait.answer`, including the distinction between a negative answer and an execution error.\n- `crates/trust-but-verify/src/graph/validation_tests.rs#fn[resolution_storage_and_callback_errors_are_not_judgments]` asserts a missing source read returns `ValidationError::Graph(\"missing\")`. `crates/trust-but-verify/src/graph/validation_tests.rs#fn[runner_does_not_store_a_missing_agent_error_and_supports_intermediate_calls]` asserts the missing-agent error and successful completion with an agent. `crates/trust-but-verify/src/graph/validation_tests.rs#fn[invalid_typed_submission_is_an_agent_error]` asserts invalid typed submissions propagate as agent errors. These cover error outcomes as distinct from completed judgments.\n- `crates/trust-but-verify/tests/contracts.rs#fn[validation_and_answer_need_send_without_sync]`, together with `crates/trust-but-verify/tests/contracts.rs#fn[send]` and its `Review` execution helper, checks Send-compatible asynchronous execution with a Send-only answer and asserts the returned value and execution counts.\n\nThe subject introduces no additional named boundaries or modes. No testing exemption, delegated obligation, or acknowledgment is needed; cited requirements were considered only as context for execution's answer and signature.",
+  "references": "173fa997efdbacf74add06f3b460bcfe20f6cb10e0673fd645bca4d6a463818d",
   "inputs": [
     {
       "requirements": "requirements.sdk.graph.criteria.execute",
@@ -126,6 +126,16 @@
       "hash": "d788d79becc748845a1b77564884c70b0f26de23c117265b29227e804c07ee9a"
     },
     {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "enum[ValidationError]",
+      "hash": "e074c120f16daa528a387a170e88522d31cb5771b2632d014fbbbab339d2ece8"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "trait[Criterion]/fn[execute]",
+      "hash": "aeb36550aef4a87c004dd456aa8978a0f94e979e6c0ecdbcb3a2826128718e7c"
+    },
+    {
       "file": "crates/trust-but-verify/tests/contracts.rs",
       "item": "fn[validation_and_answer_need_send_without_sync]",
       "hash": "2bf006acebdb8fc3df250c66c66a218d7e2e7d0edd1566f398067c9a9012f735"
@@ -184,6 +194,86 @@
         "requirement, a function, a test, or an issue. `Domain::NodeData` identifies the same node across runs. For example, a requirement's qualified name can identify it as its text and implementation edges change.",
         ":::"
       ]
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "trait[Criterion]",
+      "hash": "1e54a27b0978d1d2758de368f0f5649b433e22753f38113b7de8e7ab345ba563"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[Validator<'d,%20D>]/fn[execute]",
+      "hash": "807a5015afd77dd876f866ed3e422875eef8103383fe82adb04d64b7c839be51"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "struct[ValidationContext]",
+      "hash": "defb99017b963c4c84a93ef11f1d3ff8b4b060eec08f941d74c06b9189e77643"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "trait[Criterion]/type[Ok]",
+      "hash": "c005c9f0fc610830fb5e7c1d7af7491b7f8e4bdb5121675ad4c755b1e54a68c5"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#1/fn[configured]",
+      "hash": "8949a12bea88991a132561dd361e084ad980bf948bac22ff87626e6f06e47116"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "fn[criterion_decode_errors_are_execution_errors_and_false_is_a_completed_answer]/impl[ParseAnswer/Criterion<Memory>]",
+      "hash": "147453fad51ae6b052d8a364f8e03e4cc28c53470d74bf77a45fbca97e4c678d"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "fn[criterion_decode_errors_are_execution_errors_and_false_is_a_completed_answer]/impl[ParseAnswer/Criterion<Memory>]/fn[execute]",
+      "hash": "a6daa582a2da15fb5236e54ae1ea5f7d6cb9707d572c13f43227ce8de4285599"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "impl[Review/Criterion<Memory>]/fn[execute]",
+      "hash": "99946d075cab7f851d1eeaa77cca97bbcf86b354d48fc1fdad7f0e047578734b"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[Review/Criterion<Memory>]/fn[execute]",
+      "hash": "8196c0bba0464433c879e2a09a8400e9f2267940e8f1adcaa0c217af306eb4c1"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "impl[Review<O>/Criterion<Application>]/fn[execute]",
+      "hash": "9d26a67d5a4cead54b0c25e6135bcc2ce90c3014138cc5f27910df87d12d2d50"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "fn[send]",
+      "hash": "8584e807e9abc79dc59d3352ed10789b3f88c34eaf2710718740786192bf2708"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[Memory]/fn[run_review]",
+      "hash": "859d5fd94a3e4eb0419394e295c11c60dd02b8d06b3a701a32196cc3ccae25cb"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "impl[Review/Criterion<Memory>]/fn[source_node_id]",
+      "hash": "1e69c2ea0f65b351b0a1768a2b280cc335d56ae778bcd706a120cf5cc16db63b"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "fn[criterion_decode_errors_are_execution_errors_and_false_is_a_completed_answer]/impl[ParseAnswer/Criterion<Memory>]/fn[source_node_id]",
+      "hash": "bd8b43be4eac28765677c7d08903412673f8bc8c912ae6b8585c3b57568fb4aa"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[Memory/Domain]/fn[node_content]",
+      "hash": "b349c79de3f7318fb56a0371a63b05bef13c245cd377e32967bf0d7c01aa9374"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "impl[Memory/Domain]/fn[node_content]",
+      "hash": "5534d42af219c1ca7e739d318ae5ee044ff41631eee302d0b9ce1ebf94bd5467"
     }
   ],
   "format_version": 1,
@@ -196,7 +286,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "8d7a37259ec17f9c7d822f2704b0c57908eb90d1ce82d31332ea8443f56b3d05"
+          "value": "173fa997efdbacf74add06f3b460bcfe20f6cb10e0673fd645bca4d6a463818d"
         }
       ]
     },
@@ -208,7 +298,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "afe459e4904ddaae1834584571a6ee6dd780455f69b42d70a1046b11d37ebade"
+          "value": "454a4261e34583f84347bfe423b3e22716088310f895d59ae2caa922d186c1ed"
         }
       ]
     },
@@ -353,6 +443,40 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "enum[ValidationError]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e074c120f16daa528a387a170e88522d31cb5771b2632d014fbbbab339d2ece8"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "trait[Criterion]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "aeb36550aef4a87c004dd456aa8978a0f94e979e6c0ecdbcb3a2826128718e7c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "crates/trust-but-verify/tests/contracts.rs"
             },
             "selector": "fn[validation_and_answer_need_send_without_sync]"
@@ -405,6 +529,278 @@
         {
           "scheme": "habeas-input-v1",
           "value": "c5438e4c69410f90b991a8e65c5cbc3482ce549c5179c3189a0215aa5bf1ae5f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "trait[Criterion]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c20f755f84964fc5d50ea5a085b7114b6e6af15f74595a9cb5bf098620206e3c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Validator<'d,%20D>]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "807a5015afd77dd876f866ed3e422875eef8103383fe82adb04d64b7c839be51"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "struct[ValidationContext]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "defb99017b963c4c84a93ef11f1d3ff8b4b060eec08f941d74c06b9189e77643"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "trait[Criterion]/type[Ok]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c005c9f0fc610830fb5e7c1d7af7491b7f8e4bdb5121675ad4c755b1e54a68c5"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#1/fn[configured]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8949a12bea88991a132561dd361e084ad980bf948bac22ff87626e6f06e47116"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "fn[criterion_decode_errors_are_execution_errors_and_false_is_a_completed_answer]/impl[ParseAnswer/Criterion<Memory>]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ee96826f770dc888c99f5ad72a44a90ebac2eb9b602862289f778a1353199336"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "fn[criterion_decode_errors_are_execution_errors_and_false_is_a_completed_answer]/impl[ParseAnswer/Criterion<Memory>]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "a6daa582a2da15fb5236e54ae1ea5f7d6cb9707d572c13f43227ce8de4285599"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "impl[Review/Criterion<Memory>]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "99946d075cab7f851d1eeaa77cca97bbcf86b354d48fc1fdad7f0e047578734b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[Review/Criterion<Memory>]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8196c0bba0464433c879e2a09a8400e9f2267940e8f1adcaa0c217af306eb4c1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "impl[Review<O>/Criterion<Application>]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9d26a67d5a4cead54b0c25e6135bcc2ce90c3014138cc5f27910df87d12d2d50"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "fn[send]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8584e807e9abc79dc59d3352ed10789b3f88c34eaf2710718740786192bf2708"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[Memory]/fn[run_review]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "859d5fd94a3e4eb0419394e295c11c60dd02b8d06b3a701a32196cc3ccae25cb"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "impl[Review/Criterion<Memory>]/fn[source_node_id]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1e69c2ea0f65b351b0a1768a2b280cc335d56ae778bcd706a120cf5cc16db63b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "fn[criterion_decode_errors_are_execution_errors_and_false_is_a_completed_answer]/impl[ParseAnswer/Criterion<Memory>]/fn[source_node_id]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "bd8b43be4eac28765677c7d08903412673f8bc8c912ae6b8585c3b57568fb4aa"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[Memory/Domain]/fn[node_content]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b349c79de3f7318fb56a0371a63b05bef13c245cd377e32967bf0d7c01aa9374"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "impl[Memory/Domain]/fn[node_content]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5534d42af219c1ca7e739d318ae5ee044ff41631eee302d0b9ce1ebf94bd5467"
         }
       ]
     }

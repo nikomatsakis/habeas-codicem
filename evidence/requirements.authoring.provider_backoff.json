@@ -1,8 +1,8 @@
 {
   "requirement": "When a provider reports a transient failure, the harness MUST wait and retry\nthe same completion request. Transient failures are throttling, reported\nthrough HTTP 429 or a Bedrock `ThrottlingException`; temporary unavailability,\nreported through HTTP 500, 502, 503, or 504 or a Bedrock\n`ServiceUnavailableException`, `InternalServerException`, or\n`ModelNotReadyException`; and a request with no response after ten minutes,\nwhich the harness MUST abandon. The retry MUST retain its prompt, history,\ntools, and pending inputs. It MUST NOT\nrestart the assessment or repeat already completed tool calls. A permanent\ninput/context-length error, authentication failure, or invalid request MUST\nremain an error; mentioning tokens in an error message alone MUST NOT trigger\nretries.\n\nThe backoff window MUST start at one second and double after each consecutive\ntransient failure, up to sixty seconds. Each delay MUST be randomly selected\nbetween half and all of that window to spread parallel retries. An available\nprovider `Retry-After` value, in seconds or HTTP-date form, MUST be honored as a\nminimum delay even when longer than the window. A successful response MUST reset\nbackoff for the next completion request, and interruption MUST cancel both the\nwait and further retries.\n\nEach attempt MUST count toward the assessment totals under {cite}`requirements.authoring.usage_requests`.\nHidden SDK retries MUST remain disabled so the harness can account for attempts.\nTransient retries MUST NOT be reported as finished judgments or terminal\nassessment errors while recovery is still in progress. Pending inputs MUST be\nrecorded as evidence only after the request succeeds.\n{cite}`requirements.authoring.provider` {cite}`requirements.authoring.delivered_inputs`",
   "determination": true,
-  "rationale": "The reviewed tests cover each obligation of `requirements.authoring.provider_backoff`.\n\n**Transient classification**\n- `providers.rs#mod[tests]/fn[retries_throttling_unavailability_and_timeouts_but_not_permanent_errors]` covers these cases:\n  - HTTP 429, 500, 502, 503 and 504 retry.\n  - Bedrock `ThrottlingException`, `ServiceUnavailableException`, `InternalServerException` and `ModelNotReadyException` retry.\n  - A `TimedOut` error retries.\n  - Permanent errors stay errors: 400 `ValidationException`, 403 `AccessDeniedException`, 501 and unclassified errors.\n  - A message that only mentions \"Too many tokens\" does not retry.\n- `providers.rs#mod[tests]/fn[transient_bedrock_codes_retry_whatever_their_http_status]` covers transient codes under non-transient statuses, and a permanent code under a transient status.\n- `providers.rs#mod[tests]/fn[rig_failures_keep_their_provider_report_for_backoff]` shows the provider report survives Rig error wrapping. `provider_failure` passes the report through unchanged.\n\n**Ten-minute abandonment**\n- `agent/tests.rs#fn[a_timed_out_request_retries_and_each_success_resets_the_backoff_window]` runs with paused time. The retry lands about 600.5–601 s after the original request, which means the hung request was abandoned at ten minutes and then backed off.\n\n**Retry the same request without redoing completed work**\n- Requests before and after a failure are serialized and compared as equal in that test, in `agent/tests.rs#fn[retries_and_cut_off_tools_preserve_inputs_and_submission_skips_other_reads]`, and in `agent/tests.rs#fn[generic_conversations_can_use_default_telemetry_through_retry_and_continuation]`.\n- `session.dispatched == 1` shows no tool call is repeated.\n- The assessment is not restarted: the retry carries the same history, and the later request extends the earlier history.\n\n**Backoff window and jitter**\n- `providers.rs#mod[tests]/fn[jittered_backoff_grows_to_a_ceiling]` checks over 100 consecutive failures that each delay lies in [window/2, window]. The window starts at 1 s, doubles and caps at 60 s. It also checks that draws at the cap are random (more than one distinct value).\n- The timing test checks delays of 1–2 s and 2–4 s on consecutive failures.\n\n**Retry-After**\n- `providers.rs#mod[tests]/fn[retry_after_accepts_seconds_and_dates_without_shortening_provider_delay]` checks these cases:\n  - Seconds and HTTP-date forms are parsed, and an invalid value is ignored.\n  - A 90 s `Retry-After` exceeds the 1 s window and is honored exactly.\n  - With a 30–60 s window, a smaller `Retry-After` never shortens the delay.\n\n**Reset and interruption**\n- Success resets backoff: the delay after a success falls back to 0.5–1 s in the timing test.\n- `agent/tests.rs#fn[cancelling_during_backoff_leaves_prepared_inputs_undelivered]` times out during the wait, advances 90 s and sees no further attempts: attempts 1, retries 0.\n\n**Accounting and SDK retries**\n- Each attempt counts toward the totals. `agent/tests.rs#fn[generic_conversations_can_use_default_telemetry_through_retry_and_continuation]` asserts attempts 4, retries 1 and failed attempts 1. `tests/authoring_cli.rs#fn[terminal_provider_failure_retains_the_retry_and_undelivered_inputs]` asserts attempts 2 and retries 1 end to end.\n- `providers.rs#mod[tests]/fn[bedrock_sdk_retries_are_disabled]` asserts `max_attempts() == 1`.\n\n**No premature judgment or error, and evidence only after success**\n- A transient failure followed by success yields an accepted result in the converse tests.\n- A terminal 400 after a retry makes the CLI fail with outcome \"failed\", and the identical request body is retained.\n- Prepared inputs are greater than 0 while delivered inputs are 0 during backoff and after terminal failure.\n\nThe `{cite}` references to `requirements.authoring.usage_requests`, `requirements.authoring.provider` and `requirements.authoring.delivered_inputs` need no separate tests here.",
-  "references": "0a3e5b2ef7ab463219d518eac90cac33b5c232b609eadf6c757f8e27fc6d9b56",
+  "rationale": "Structural check:\nStructural assessment passes for `requirements.authoring.provider_backoff`. The text prescribes primarily behavior, not public signatures or field layouts. Its structural support is present: `crates/trust-but-verify/src/agent.rs#fn[converse]` retains one request and session across retries, passes a clone of that request to the provider, keeps pending inputs outside the attempt loop, and routes every attempt through a usage guard. `crates/trust-but-verify/src/agent.rs#impl[ProviderAttempt<'_,%20'_,%20D>/Drop]/fn[drop]` records that guard's usage through the validation context. Input recording and session delivery occur after successful completion, and tool dispatch is outside the retry branch. Cancellation encloses the assessment future in `src/authoring/mod.rs#fn[author_evidence_with_options]` and `src/authoring/mod.rs#fn[prepare_assessment]`. Hidden Bedrock retries are explicitly disabled by `crates/trust-but-verify/src/agent/providers.rs#fn[bedrock_sdk_loader]`, reached through `fn[bedrock_sdk_config]` and `impl[RigProvider]/fn[connect]` in that file; the supplied `mod[tests]/fn[bedrock_sdk_retries_are_disabled]` checks the resulting configuration. The refining declaration `requirements.authoring.provider_backoff.limit` explicitly bounds the retry period and specifies its terminal error; this is a refinement, not a structural contradiction. No additional signature, ownership, field, or interface-delegation obligation is stated. The supplied retry, cancellation, request-preservation, and usage tests provide relevant evidence, but this success is limited to structural support: exact classification, timing, randomness, cancellation outcomes, and other runtime guarantees remain subject to the independent behavioral assessment.\n\nBehavioral check:\nThe tests adequately check `requirements.authoring.provider_backoff`.\n\n- Failure classification is asserted in `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retries_throttling_unavailability_and_timeouts_but_not_permanent_errors]`: every named transient HTTP status and Bedrock code, timeout, permanent validation/authentication errors, and token-related message text are represented. `transient_bedrock_codes_retry_whatever_their_http_status` in the same module checks code-based classification independently of HTTP status. `rig_failures_keep_their_provider_report_for_backoff` checks classification through the provider-error wrapper.\n- `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[jittered_backoff_grows_to_a_ceiling]` asserts the half-window/full-window bounds across the initial one-second window, doubling, and repeated sixty-second capped windows; distinct capped draws check variation. `retry_after_accepts_seconds_and_dates_without_shortening_provider_delay` in that module asserts seconds and HTTP-date parsing, including past dates, the ninety-second override beyond the ceiling, and minimum delays within the capped window.\n- `crates/trust-but-verify/src/agent/tests.rs#fn[a_timed_out_request_retries_and_each_success_resets_the_backoff_window]` uses a never-responding first attempt, then consecutive failures, success with a tool call, another failure, and final submission. Its timing assertions check abandonment at ten minutes, actual waits, growth, and reset after success. Serialized request equality checks retention across retries, including the retry after a completed tool call; the single dispatch assertion rules out repeating that call. Its provider helper was read to confirm this sequence.\n- `crates/trust-but-verify/src/agent/tests.rs#fn[retries_and_cut_off_tools_preserve_inputs_and_submission_skips_other_reads]` checks identical retried requests with prepared graph inputs and successful evidence dependencies. `cancelling_during_backoff_leaves_prepared_inputs_undelivered` checks cancellation during the initial wait, advances time beyond it, and asserts one failed attempt, no retry, and no delivered inputs despite prepared inputs.\n- `crates/trust-but-verify/src/agent/tests.rs#fn[generic_conversations_can_use_default_telemetry_through_retry_and_continuation]` asserts successful recovery, four attempts, one failure and one retry, preserved requests/history, and single tool execution. This covers attempt accounting and recovery without prematurely returning a terminal result. The reached `Scenario::complete` helper records requests and rejects unexpected attempts.\n- `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[bedrock_sdk_retries_are_disabled]` asserts the SDK maximum is one attempt. `tests/authoring_cli.rs#fn[terminal_provider_failure_retains_the_retry_and_undelivered_inputs]` additionally exercises a real HTTP transient response followed by a permanent invalid request: exactly two identical request bodies, a final failed outcome, failure/retry totals, and undelivered prepared inputs are asserted.\n\nThe cited requirements provide context for accounting, provider use, and evidence delivery; their broader obligations are not independently reassessed. No testing exemption or acknowledged gap is needed.",
+  "references": "c35754af1acbdcea38b8e1aab8f042c3027434bbe718d9efbe79cc667b352ee1",
   "inputs": [
     {
       "requirements": "requirements.authoring.provider_backoff",
@@ -84,6 +84,11 @@
     },
     {
       "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "fn[bedrock_sdk_config]",
+      "hash": "7ab162b0d655b45cb67e7829a19541bbff5e40b7e91f6943a66eb0fc37167a8e"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
       "item": "mod[tests]/fn[retries_throttling_unavailability_and_timeouts_but_not_permanent_errors]",
       "hash": "77a69a577b252190942b6fa32e4ffadff6c71b2d140278224546ef560f2faa29"
     },
@@ -133,9 +138,24 @@
       "hash": "8ed001e20faf00ba0c965b2988852bcbd7797a27f56395b308b89f1348a3beda"
     },
     {
+      "file": "crates/trust-but-verify/src/agent.rs",
+      "item": "fn[converse]",
+      "hash": "e8e0fe20d0e50acb2f464efd2b1800b3d85375b389a0c26af2d3bc07089ba006"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[author_evidence_with_options]",
+      "hash": "d625147f9f053728ef6a9bf3b46b4d4a851cef074eeb5b93307656633a6fa685"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[prepare_assessment]",
+      "hash": "664c734d91906ebf119d598c4491d90764d27a4ae0b4aa8c9b63988d6415b594"
+    },
+    {
       "file": "tests/authoring_cli.rs",
       "item": "fn[terminal_provider_failure_retains_the_retry_and_undelivered_inputs]",
-      "hash": "09a600088fc2d40fb63fddd44475715207f54e3a50e68509452a125b52d28792"
+      "hash": "e7102402a64c627a7ea17e6a497696b2b6ae94fcc9d0d4cf18d85973ed8b6bf0"
     },
     {
       "definition": "requirements.sdk.graph.running-criteria.validator",
@@ -149,8 +169,94 @@
     },
     {
       "file": "crates/trust-but-verify/src/agent/providers.rs",
-      "item": "fn[provider_failure]",
-      "hash": "ae8deb26d03ba456a1ccf49ee2237e2cbecefc6588cc04e4c27c56edad14db96"
+      "item": "fn[bedrock_sdk_loader]",
+      "hash": "00149b3270a8dd337fa000357dd3b4d553b3cc65fc102a921444757205b85be3"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "impl[RigProvider]/fn[connect]",
+      "hash": "4aceeee346dc8ed3d743eb309f00fc0263d4d19929ee2c73cd27fdb6735205c9"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/backoff.rs",
+      "item": "impl[ProviderBackoff]",
+      "hash": "e1c81860da438fe05fdd820f404f6218875ff92e01c282db5752fc363ed88f0b"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent.rs",
+      "item": "impl[ProviderAttempt<'_,%20'_,%20D>/Drop]",
+      "hash": "24816afb08afbb1ad8d4e75ccd54014748abb44d6e197002e8fe643dcbf58ea4"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/backoff.rs",
+      "item": "impl[ProviderBackoff]/fn[retry]",
+      "hash": "51147019f43368bee0e3d0a065eb00a70f430e605be3eb021c04fdbbf0e7e48b"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent.rs",
+      "item": "impl[ProviderAttempt<'_,%20'_,%20D>/Drop]/fn[drop]",
+      "hash": "4481ecc2392ea7ac3a89da06c0c78928b7fbb1d2fdad32957785a54ff30cdf9d"
+    },
+    {
+      "requirements": "requirements.authoring.provider_backoff.limit",
+      "matches": [
+        "requirements.authoring.provider_backoff.limit"
+      ],
+      "text": [
+        ":::{req} provider_backoff.limit",
+        "The harness MUST stop retrying a completion request under",
+        "{cite}`requirements.authoring.provider_backoff` when the next attempt would",
+        "start more than one minute after the first of its consecutive transient",
+        "failures, including when a provider `Retry-After` delay would pass that point.",
+        "It MUST then fail the assessment with an error naming the number of attempts",
+        "and the last failure's HTTP status and provider error code, when available.",
+        ":::"
+      ]
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "fn[a_timed_out_request_retries_and_each_success_resets_the_backoff_window]/impl[Provider/CompletionProvider]",
+      "hash": "eeb24979eda4f9df21b4f68668736964d05e831fc8c2b7214d2ff02e9421595b"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "fn[a_timed_out_request_retries_and_each_success_resets_the_backoff_window]/impl[Provider/CompletionProvider]/fn[complete]",
+      "hash": "9410add0c18f96f8eb10f918cbeb352f87c5fa0b9a1cc89de76c0cf9ef5d9a97"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "impl[Scenario/CompletionProvider]",
+      "hash": "76d8d088fdf5772778b90abe1e5a9c02c51dc6ee4a27fd60d5e8c7f216c11f4d"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "impl[MinimalConversation/Conversation]",
+      "hash": "bd6f09a531077b07c468b9b837ec02fa8d8365f3e27aaa4bcede506becb4d97d"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "impl[Scenario/CompletionProvider]/fn[complete]",
+      "hash": "9dc7b2962ae8459221815a24e6254182b0f1c874f9cd6d15dcee3471585b371d"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "impl[MinimalConversation/Conversation]/fn[dispatch]",
+      "hash": "a86e54f358378c2faa4e3d5786ae60de779ad6c61517d2905f41d014464e31cb"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "impl[MinimalConversation/Conversation]/fn[tools]",
+      "hash": "5a6e89f14cb910a1035226de1998897d598285ac2ca7cdef164ecd0412930fd4"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "impl[MinimalConversation/Conversation]/fn[submit]",
+      "hash": "eb0f1339026b743e36912fc28750f65c3c3c9b45be5c40093e62ad265d774057"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "fn[throttled]",
+      "hash": "d49510a1c83cae1dc199f63550e423a2e178985ae50054383bc4a28fe93c4afd"
     }
   ],
   "format_version": 1,
@@ -163,7 +269,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "0a3e5b2ef7ab463219d518eac90cac33b5c232b609eadf6c757f8e27fc6d9b56"
+          "value": "c35754af1acbdcea38b8e1aab8f042c3027434bbe718d9efbe79cc667b352ee1"
         }
       ]
     },
@@ -175,7 +281,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "65540d32b9b42b3b366fed9b1aff36a92497e95fd8149b039e5b3ba500be435f"
+          "value": "297e73546afa00f836f304003468ce5c960c8626ac485bca2ed9aa758d71278a"
         }
       ]
     },
@@ -220,6 +326,23 @@
         {
           "scheme": "habeas-input-v1",
           "value": "f1afe8e9d09e59b89d8dfe2e27342b239cadc5add84290bfd104be69332587fc"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "fn[bedrock_sdk_config]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7ab162b0d655b45cb67e7829a19541bbff5e40b7e91f6943a66eb0fc37167a8e"
         }
       ]
     },
@@ -399,6 +522,57 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent.rs"
+            },
+            "selector": "fn[converse]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e8e0fe20d0e50acb2f464efd2b1800b3d85375b389a0c26af2d3bc07089ba006"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[author_evidence_with_options]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d625147f9f053728ef6a9bf3b46b4d4a851cef074eeb5b93307656633a6fa685"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[prepare_assessment]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "664c734d91906ebf119d598c4491d90764d27a4ae0b4aa8c9b63988d6415b594"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "tests/authoring_cli.rs"
             },
             "selector": "fn[terminal_provider_failure_retains_the_retry_and_undelivered_inputs]"
@@ -406,7 +580,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "09a600088fc2d40fb63fddd44475715207f54e3a50e68509452a125b52d28792"
+          "value": "e7102402a64c627a7ea17e6a497696b2b6ae94fcc9d0d4cf18d85973ed8b6bf0"
         }
       ]
     },
@@ -429,12 +603,261 @@
               "scheme": "repo",
               "location": "crates/trust-but-verify/src/agent/providers.rs"
             },
-            "selector": "fn[provider_failure]"
+            "selector": "fn[bedrock_sdk_loader]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "ae8deb26d03ba456a1ccf49ee2237e2cbecefc6588cc04e4c27c56edad14db96"
+          "value": "00149b3270a8dd337fa000357dd3b4d553b3cc65fc102a921444757205b85be3"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "impl[RigProvider]/fn[connect]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4aceeee346dc8ed3d743eb309f00fc0263d4d19929ee2c73cd27fdb6735205c9"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/backoff.rs"
+            },
+            "selector": "impl[ProviderBackoff]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d9824e66de5a78ce3669fc3e3666a5d1724b9d236fa711e8d6d8bdd69c1cd8ff"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent.rs"
+            },
+            "selector": "impl[ProviderAttempt<'_,%20'_,%20D>/Drop]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9d7dc12b59a2b1b8fd55945f7ade601a8c7d3a0324c0ad2c04ba1a8bb987bb10"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/backoff.rs"
+            },
+            "selector": "impl[ProviderBackoff]/fn[retry]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "51147019f43368bee0e3d0a065eb00a70f430e605be3eb021c04fdbbf0e7e48b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent.rs"
+            },
+            "selector": "impl[ProviderAttempt<'_,%20'_,%20D>/Drop]/fn[drop]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4481ecc2392ea7ac3a89da06c0c78928b7fbb1d2fdad32957785a54ff30cdf9d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.authoring.provider_backoff.limit"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "189c6dd4739d756dac55d21d0aeff93422529e14545368352b14531e966d613f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "fn[a_timed_out_request_retries_and_each_success_resets_the_backoff_window]/impl[Provider/CompletionProvider]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f69f5eb7d10b8e7e079352755e3b1bcb1facb1c4428613488d3c5cdd89e1ec4e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "fn[a_timed_out_request_retries_and_each_success_resets_the_backoff_window]/impl[Provider/CompletionProvider]/fn[complete]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9410add0c18f96f8eb10f918cbeb352f87c5fa0b9a1cc89de76c0cf9ef5d9a97"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "impl[Scenario/CompletionProvider]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "45396050de0fa962f097f4fa447831dccfa1c0275b12fa007db097b2db66b120"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "impl[MinimalConversation/Conversation]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1841ae1455bedb22eca49f213abdd23e06eb17ca487fc5a91a4d0d0037c7da09"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "impl[Scenario/CompletionProvider]/fn[complete]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9dc7b2962ae8459221815a24e6254182b0f1c874f9cd6d15dcee3471585b371d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "impl[MinimalConversation/Conversation]/fn[dispatch]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "a86e54f358378c2faa4e3d5786ae60de779ad6c61517d2905f41d014464e31cb"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "impl[MinimalConversation/Conversation]/fn[tools]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5a6e89f14cb910a1035226de1998897d598285ac2ca7cdef164ecd0412930fd4"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "impl[MinimalConversation/Conversation]/fn[submit]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "eb0f1339026b743e36912fc28750f65c3c3c9b45be5c40093e62ad265d774057"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "fn[throttled]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d49510a1c83cae1dc199f63550e423a2e178985ae50054383bc4a28fe93c4afd"
         }
       ]
     }

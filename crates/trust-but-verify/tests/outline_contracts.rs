@@ -273,3 +273,307 @@ fn file_loading_preserves_intact_items_with_missing_syntax() {
     assert!(content.outline().diagnostic.is_some());
     assert!(content.select("fn[intact]").is_ok());
 }
+
+// {test}`requirements.sdk.sources.typescript.items`
+#[test]
+fn anonymous_default_exports_have_hash_selectors_in_typescript_and_tsx() {
+    for extension in ["ts", "tsx"] {
+        for (source, kind) in [
+            ("export default function() {}", "function"),
+            ("export default function*() {}", "function"),
+            ("export default class {}", "class"),
+        ] {
+            let content =
+                OutlineContent::from_source(&Cache::new(), format!("a.{extension}"), source.into())
+                    .unwrap();
+            let items: Vec<_> = content
+                .outline()
+                .items
+                .iter()
+                .filter(|i| i.kind == kind)
+                .collect();
+            assert_eq!(items.len(), 1, "{extension}: {source}");
+            let selector = &items[0].selector;
+            let hash = selector.strip_prefix(&format!("{kind}@")).unwrap();
+            assert_eq!(hash.len(), 12);
+            // These fixtures have no outline descendants, so their structural
+            // and identity hashes coincide.
+            assert_eq!(hash, &items[0].structural_hash[..12]);
+            assert!(
+                hash.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            );
+            assert!(content.select(selector).is_ok());
+        }
+    }
+}
+
+// {test}`requirements.sdk.sources.markdown.fingerprints`
+#[test]
+fn markdown_paragraph_hash_uses_sha256_of_tagged_structural_encoding() {
+    use sha2::{Digest, Sha256};
+    let content = OutlineContent::from_source(&Cache::new(), "a.md", "one two\n".into()).unwrap();
+    let paragraph = content
+        .outline()
+        .items
+        .iter()
+        .find(|i| i.kind == "paragraph")
+        .unwrap();
+    let mut bytes = Vec::new();
+    for (tag, text) in [
+        (b'K', "paragraph"),
+        (b'K', "inline"),
+        (b'T', "one"),
+        (b'T', "two"),
+    ] {
+        bytes.push(tag);
+        bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(text.as_bytes());
+    }
+    bytes.extend_from_slice(b"EE");
+    assert_eq!(
+        paragraph.structural_hash,
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+}
+
+// {test}`requirements.sdk.outlines.language_provider.fingerprint_scheme.version`
+#[test]
+fn bundled_fingerprint_schemes_pin_structural_compatibility_vectors() {
+    for (file, source, scheme, digest) in [
+        (
+            "a.rs",
+            "fn f() {}",
+            "rust-structural-v1:own-v1",
+            "96a119aac24333f8e8f234cbe007cd318107a01c4e718cd0ecde19d134a53003",
+        ),
+        (
+            "a.py",
+            "def f():\n    pass\n",
+            "python-structural-v1:own-v1",
+            "649a84e7471541581bc15074d027b09843f7e62576e2caae18cd38529de4b2b0",
+        ),
+        (
+            "a.ts",
+            "export default function() {}",
+            "typescript-structural-v3:own-v1",
+            "01d6b12e0b5ae43e8c94a66ec82d34767abb39636703a61dd53e76992a645b44",
+        ),
+        (
+            "a.tsx",
+            "export default class {}",
+            "tsx-structural-v3:own-v1",
+            "cbb472d786a5c8b5a764e24563c86719759170b3cbdca3622d4a4cf6aeb1c5eb",
+        ),
+        (
+            "a.md",
+            "one two\n",
+            "markdown-structural-v1:own-v1",
+            "c799f9b95e963354e0c429a77da2efb71150543cf2da9bfba29cda249eb72d1f",
+        ),
+        (
+            "a.css",
+            "a { color: red; }",
+            "css-structural-v1:own-v1",
+            "706579235e1adf013d8e3dc8381cebf117971ee0ee18818ef4ea69dbabfa824c",
+        ),
+        (
+            "a.toml",
+            "key = 1\n",
+            "toml-structural-v1:own-v1",
+            "833edc25616def7762355c9a529c1a27918f5f7463240f7592375508afbec30b",
+        ),
+        (
+            "a.yaml",
+            "key: value\n",
+            "yaml-structural-v1:own-v1",
+            "469a78985ef9922d11c72f26263ccf8ddc648b60addac2836b8bc097b236b62f",
+        ),
+        (
+            "a.txt",
+            "one two\n",
+            "plain-text-structural-v1:own-v1",
+            "44ddb931e37ade9f2a9d3bad790808ebd6069a7b6ad1062d3bfaa48d1675a3f9",
+        ),
+    ] {
+        let content = OutlineContent::from_source(&Cache::new(), file, source.into()).unwrap();
+        assert_eq!(content.fingerprint().scheme, scheme, "{file}");
+        assert_eq!(
+            content.structural_hash(),
+            digest,
+            "{scheme}: structural encoding changed; review the scheme version"
+        );
+    }
+}
+
+// {test}`requirements.sdk.sources.typescript.items`
+#[test]
+fn typescript_construct_kinds_encoded_names_and_duplicate_order() {
+    let source = r#"
+function ordinary() {}
+function* generated() {}
+declare function signed(): void;
+class C { method() {} "a/b% @[]#"() {} }
+abstract class Abstract { abstract run(): void; }
+interface I { method(): void; }
+type T = number;
+enum E { One }
+namespace N {
+    const f = function Nested() {};
+    const g = function* Gen() {};
+    const c = class Inner { method() {} };
+}
+declare module "remote" {}
+function repeated() { first(); }
+function repeated() { second(); }
+"#;
+    let expected = [
+        ("", ""),
+        ("function[ordinary]", "function"),
+        ("function[generated]", "function"),
+        ("function[signed]", "function"),
+        ("class[C]", "class"),
+        ("class[C]/method[method]", "method"),
+        ("class[C]/method[\"a%2Fb%25%20%40%5B%5D%23\"]", "method"),
+        ("class[Abstract]", "class"),
+        ("class[Abstract]/method[run]", "method"),
+        ("interface[I]", "interface"),
+        ("interface[I]/method[method]", "method"),
+        ("type[T]", "type"),
+        ("enum[E]", "enum"),
+        ("namespace[N]", "namespace"),
+        ("namespace[N]/function[Nested]", "function"),
+        ("namespace[N]/function[Gen]", "function"),
+        ("namespace[N]/class[Inner]", "class"),
+        ("namespace[N]/class[Inner]/method[method]", "method"),
+        ("namespace[\"remote\"]", "namespace"),
+        ("function[repeated]#1", "function"),
+        ("function[repeated]#2", "function"),
+    ];
+    for path in ["source.ts", "source.tsx"] {
+        let content = OutlineContent::from_source(&Cache::new(), path, source.into()).unwrap();
+        assert_eq!(content.outline().diagnostic, None);
+        assert_eq!(
+            content
+                .outline()
+                .items
+                .iter()
+                .map(|i| (i.selector.as_str(), i.kind.as_str()))
+                .collect::<Vec<_>>(),
+            expected,
+            "{path}"
+        );
+        for (selector, _) in expected {
+            assert!(content.select(selector).is_ok(), "{path}: {selector}");
+        }
+        assert_eq!(
+            content.select("function[repeated]#1").unwrap().text(),
+            "function repeated() { first(); }"
+        );
+        assert_eq!(
+            content.select("function[repeated]#2").unwrap().text(),
+            "function repeated() { second(); }"
+        );
+    }
+}
+
+// {test}`requirements.sdk.sources.typescript.items`
+#[test]
+fn unnamed_non_arrow_expressions_have_nested_identity_selectors() {
+    for path in ["source.ts", "source.tsx"] {
+        for (expression, kind) in [
+            ("function() {}", "function"),
+            ("function*() {}", "function"),
+            ("class {}", "class"),
+        ] {
+            let source = format!("function outer() {{ const value = {expression}; }}");
+            let content = OutlineContent::from_source(&Cache::new(), path, source.into()).unwrap();
+            assert_eq!(content.outline().items.len(), 3);
+            let item = &content.outline().items[2];
+            assert_eq!(item.kind, kind);
+            assert_eq!(
+                item.selector,
+                format!("function[outer]/{kind}@{}", &item.structural_hash[..12])
+            );
+            assert_eq!(content.select(&item.selector).unwrap().text(), expression);
+        }
+    }
+}
+
+// {test}`requirements.sdk.sources.typescript.items.arrows`
+#[test]
+fn arrows_are_transparent_and_follow_enclosing_item_fingerprints() {
+    for path in ["source.ts", "source.tsx"] {
+        for (source, owner, selectors) in [
+            ("const f = () => 1;", "", vec![""]),
+            (
+                "function outer() { const f = () => { function inner() {} return 1; }; }",
+                "function[outer]",
+                vec!["", "function[outer]", "function[outer]/function[inner]"],
+            ),
+            (
+                "class C { method() { const f = () => 1; } }",
+                "class[C]/method[method]",
+                vec!["", "class[C]", "class[C]/method[method]"],
+            ),
+        ] {
+            let cache = Cache::new();
+            let original = OutlineContent::from_source(&cache, path, source.into()).unwrap();
+            assert_eq!(
+                original
+                    .outline()
+                    .items
+                    .iter()
+                    .map(|i| i.selector.as_str())
+                    .collect::<Vec<_>>(),
+                selectors
+            );
+            for comment in ["/* ordinary */", "/** documentation */", "// line comment"] {
+                let commented = OutlineContent::from_source(
+                    &cache,
+                    path,
+                    source.replace("=>", &format!("=> {comment}\n")).into(),
+                )
+                .unwrap();
+                assert_eq!(
+                    original.select(owner).unwrap().fingerprint(),
+                    commented.select(owner).unwrap().fingerprint(),
+                    "{path}: {comment}"
+                );
+            }
+            let edited =
+                OutlineContent::from_source(&cache, path, source.replace('1', "2").into()).unwrap();
+            assert_ne!(
+                original.select(owner).unwrap().fingerprint(),
+                edited.select(owner).unwrap().fingerprint()
+            );
+            if owner == "function[outer]" {
+                let child_edit = OutlineContent::from_source(
+                    &cache,
+                    path,
+                    source
+                        .replace("inner() {}", "inner() { changed(); }")
+                        .into(),
+                )
+                .unwrap();
+                assert_eq!(
+                    original.select(owner).unwrap().fingerprint(),
+                    child_edit.select(owner).unwrap().fingerprint()
+                );
+                assert_ne!(
+                    original
+                        .select("function[outer]/function[inner]")
+                        .unwrap()
+                        .fingerprint(),
+                    child_edit
+                        .select("function[outer]/function[inner]")
+                        .unwrap()
+                        .fingerprint()
+                );
+            }
+        }
+    }
+}

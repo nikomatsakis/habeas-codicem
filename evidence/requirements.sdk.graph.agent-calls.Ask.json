@@ -1,8 +1,8 @@
 {
   "requirement": "Builds a typed agent request. `context` is available in the context phase. Adding graph contents enters the node phase. Awaiting a request returns the decoded answer or a validation error.\n\n```rust,ignore\npub struct Ask<'a, 'd, D: Domain, R, P> { /* private fields */ }\n\nimpl<'a, 'd, D: Domain, R> Ask<'a, 'd, D, R, ContextPhase> {\n    pub fn context(self, value: impl Context) -> Self;\n}\n\nimpl<'a, 'd, D: Domain, R, P> Ask<'a, 'd, D, R, P> {\n    pub fn vet_answer(\n        self,\n        vet: impl FnMut(&R) -> Result<VetResult, D::Error> + Send + 'a,\n    ) -> Self;\n    pub fn message(self, text: impl Into<String>) -> Self;\n    pub fn contents_of_node(self, node: NodeId<D>) -> Ask<'a, 'd, D, R, NodePhase>;\n    pub fn contents_of_current_node(self) -> Ask<'a, 'd, D, R, NodePhase>;\n    pub fn contents_of_successors(\n        self,\n        label: D::EdgeLabel,\n    ) -> Ask<'a, 'd, D, R, NodePhase>\n    where\n        D::EdgeLabel: PartialEq;\n}\n```\n\nTrait implementations\n\n```rust,ignore\nimpl<'a, 'd, D: Domain, R> IntoFuture for Ask<'a, 'd, D, R, ContextPhase> where R: DeserializeOwned + JsonSchema + Send + 'a, D::Error: Display, D::EdgeLabel: DeserializeOwned + JsonSchema + PartialEq, 'd: 'a {\n    type Output = Result<R, ValidationError<<D as Domain>::Error>>;\n    type IntoFuture = Pin<Box<dyn Future<Output = <Ask<'a, 'd, D, R, ContextPhase> as IntoFuture>::Output> + Send + 'a>>;\n}\nimpl<'a, 'd, D: Domain, R> IntoFuture for Ask<'a, 'd, D, R, NodePhase> where R: DeserializeOwned + JsonSchema + Send + 'a, D::Error: Display, D::EdgeLabel: DeserializeOwned + JsonSchema + PartialEq, 'd: 'a {\n    type Output = Result<R, ValidationError<<D as Domain>::Error>>;\n    type IntoFuture = Pin<Box<dyn Future<Output = <Ask<'a, 'd, D, R, NodePhase> as IntoFuture>::Output> + Send + 'a>>;\n}\n```",
-  "determination": true,
-  "rationale": "The reviewed tests cover each obligation in `requirements.sdk.graph.agent-calls.Ask`.\n\n- **Context phase.** In `validation_tests.rs`, `explicit_insertions_preserve_order_repetition_and_selection_snapshots` calls `context(String)` and asserts the request prefix is \"question\". `task_messages_share_a_prefix_and_can_queue_another_node` does the same with `context(\"shared\")` and asserts the prefix and its fingerprint.\n- **Compile-time restriction.** `context` exists only on `ContextPhase`. That is a type-level property, and `public_exports_match_the_appendix` plus the type-annotated `Ask<..., NodePhase>` binding in the task-messages test check the signatures.\n- **Entering the node phase.** The same tests exercise `contents_of_current_node`, `contents_of_node` and `contents_of_successors(label)`. The asserted results are:\n  - the order and repetition of the inputs, `[1,3,2,3,1]`;\n  - the successor-edge filtering by label 7, which excludes the (8, 99) edge;\n  - the recorded dependencies;\n  - the JSON schema of the answer type, `properties.n.type == integer`.\n  \n  `queued_reads_selection_and_rendering_fail_before_agent_invocation` covers empty and non-matching successor sets. It also checks that merely queuing contents makes no agent call.\n- **`message`.** `task_messages_share_a_prefix_and_can_queue_another_node` asserts that the messages \"assess\" and \"verify\" are delivered, and that the shared prefix and the node inputs are unchanged.\n- **Awaiting returns the decoded answer.** `answer.n == 7` is asserted for the node phase. The context-phase future is awaited in `runner_does_not_store_a_missing_agent_error_and_supports_intermediate_calls`, where the intermediate ask completes, and in `invalid_typed_submission_is_an_agent_error`.\n- **Awaiting returns a validation error.** These errors are asserted:\n  - `ValidationError::Agent` for an invalid typed submission;\n  - `Graph(\"read\")`, `Graph(\"edges\")` and `Graph(\"render\")` for failures before agent invocation;\n  - `NoAgentConfigured`.\n- **`vet_answer`.** Its behavior belongs to its own requirement, `requirements.sdk.graph.agent-calls.vet_answer`. `agent/tests.rs` tests that behavior in `vetting_collects_corrections_and_rechecks_every_callback`, `vetting_preserves_domain_errors_and_skips_later_callbacks` and `typed_submission_references_resolve_and_invalid_results_are_agent_errors`. It needs no separate test here.\n\nI found no unacknowledged gaps and no marking gaps.",
-  "references": "6d84ec3ae51b566d17de2fbe5c38a1295667e1a0a8226e89f2b1bfac4a787bdb",
+  "determination": false,
+  "rationale": "Add `{impl}` to `crates/trust-but-verify/src/procedure.rs#<root>` — Structural check:\nAdd `{impl}` to `crates/trust-but-verify/src/procedure.rs#<root>` — Add an implementation reference to `requirements.sdk.graph.agent-calls.Ask` covering this file's implementation of the specified API; the subject currently has no implementation references. Structural elements match: `crates/trust-but-verify/src/procedure.rs#struct[Ask]` declares the required generic public type with private fields; its ContextPhase impl provides consuming `context`, and its generic impl provides the specified consuming message, vetting, and node-content methods with the stated argument and return types and bounds. The node-content methods delegate to `into_node_phase`, which moves the owned request fields into `Ask<..., NodePhase>`. `crates/trust-but-verify/src/procedure.rs#macro[await_phase]`, instantiated for both phases, supplies the required IntoFuture bounds, Result output, and Send boxed future through futures::future::BoxFuture. These sources carry other requirement references but none to this subject. The supplied marked tests exercise both phases, typed answers and validation errors; no testing gap is established here. This structural finding does not certify runtime behavior, which remains subject to independent behavioral assessment.\n\nBehavioral check:\nThe tests adequately check the behavior stated by `requirements.sdk.graph.agent-calls.Ask`.\n\n- Typed request construction and node-phase awaiting are checked by `crates/trust-but-verify/src/graph/validation_tests.rs#fn[explicit_insertions_preserve_order_repetition_and_selection_snapshots]`: context reaches the request, current-node and selected-successor contents reach its inputs, the answer schema describes an integer, the future is Send, and awaiting returns decoded `Answer.n == 7`.\n- `crates/trust-but-verify/src/graph/validation_tests.rs#fn[task_messages_share_a_prefix_and_can_queue_another_node]` explicitly assigns the result of `contents_of_node` to an `Ask<..., NodePhase>`, awaits it, and asserts the chosen node's contents and message. Together these tests exercise all three graph-content entry methods and context availability before entering the node phase.\n- Context-phase awaiting is checked by `crates/trust-but-verify/src/graph/validation_tests.rs#fn[runner_does_not_store_a_missing_agent_error_and_supports_intermediate_calls]` and its helper `crates/trust-but-verify/src/graph/validation_tests.rs#impl[Memory]/fn[run_review]`: a decoded first answer is used in a context-only second request, whose decoded answer is asserted equal, and the recorded second prefix contains 7 with no graph inputs.\n- Validation-error outcomes are asserted for malformed typed submissions in `crates/trust-but-verify/src/graph/validation_tests.rs#fn[invalid_typed_submission_is_an_agent_error]`, and for graph reads, successor selection, and rendering in `crates/trust-but-verify/src/graph/validation_tests.rs#fn[queued_reads_selection_and_rendering_fail_before_agent_invocation]`. The missing-agent case is also asserted by the runner test. The mock actually submits JSON through the request's finish callback (`crates/trust-but-verify/src/graph/validation_tests.rs#impl[MockAgent/Agent<Memory>]/fn[run]`), so these are checks of decoding and error outcomes, not merely successful mock invocation.\n\nThe subject lists `vet_answer` but does not specify callback acceptance/retry semantics; those are not additional obligations of this assessment. No testing exemption or acknowledgment is needed.",
+  "references": "1725bc065d10e6b0ed3550fc30f34807c760c5a0c4695ca9fa3bc778234067b7",
   "inputs": [
     {
       "requirements": "requirements.sdk.graph.agent-calls.Ask",
@@ -84,19 +84,118 @@
       "hash": "7576dea08ee618ebb4ab58c7f1b057c556811667c761079237866edf2fa38145"
     },
     {
-      "file": "crates/trust-but-verify/src/agent/tests.rs",
-      "item": "fn[typed_submission_references_resolve_and_invalid_results_are_agent_errors]",
-      "hash": "ddd3b03441ab9cd50df733d7f1ff28bdd5a224fa49a2ea82050a34f03a1d4f2e"
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "",
+      "hash": "f2729df226c0f434622be6271b8299496bd950ffc0481f0e88498515aef2ab62"
     },
     {
-      "file": "crates/trust-but-verify/src/agent/tests.rs",
-      "item": "fn[vetting_collects_corrections_and_rechecks_every_callback]",
-      "hash": "30f88cee1195dae51f3714edd10e56befa327279906ab4532bace0b71bbcf75b"
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "struct[Ask]",
+      "hash": "b38a7967586a6b57f32ac9441bea1003e46964014583c1dbc2797f9896771465"
     },
     {
-      "file": "crates/trust-but-verify/src/agent/tests.rs",
-      "item": "fn[vetting_preserves_domain_errors_and_skips_later_callbacks]",
-      "hash": "1cc1cd808a680c101b6adac1fdae4aafdbc30efc837b75d6736e27bf31ff735a"
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20ContextPhase>]",
+      "hash": "c7df54c0c0e15c7c523c3a555cb9d98fc46bb386905630f2da3e54a620f879ef"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1",
+      "hash": "b73d3ac6384cef9aea1d12626f08adef0fccf4bb797b731ed84041ccf0ea98e8"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro[await_phase]",
+      "hash": "8380f0027b0bf5c0f5908e181e1f69c8f1ea3a9dc2c77556be30d47cc152b84d"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "type[Vet]",
+      "hash": "2b6ed3dd442fe5ccbd6cfa67a25ddc28d48453712d2d11082bb8d2b02422236d"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro@0541b668e173",
+      "hash": "0541b668e17328ea03bcea26c84b8ba0d033a8e4e79a8b4983dffadf0126cffa"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro@5781c4abb394",
+      "hash": "5781c4abb394b89553efd9c5558d9526bebec071676accc0fa6d63b012625b42"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20ContextPhase>]/fn[context]",
+      "hash": "40ee4435e784f834abea244c54a5bcb4d17de21f805197b5532e500d619b7876"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[message]",
+      "hash": "d10563706c13b762836e6aa6ee765f77e6cdeffb71d93857cb45c8b3c8e2e883"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[vet_answer]",
+      "hash": "edbb68fcf0aa659ac3f79d6222ff6665aae046e9e8965d414cfec3cd8bc64428"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[into_node_phase]",
+      "hash": "ebb52a7de2d27341a7738e6d03b87e4e6af5ee75aa66e4889138e91de9f2347f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[contents_of_current_node]",
+      "hash": "50662f3870bb500baeb16d5aed70ed501dd6a08a0abe3affa048f8c6e6bfb830"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[contents_of_node]",
+      "hash": "2e72c73ad326055f2b1ce4d8a96751f6873639d40e4b59a537b73d85fa59ac93"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[contents_of_successors]",
+      "hash": "5259c05f216ee5bd0897d540a7486136bd73a6de17eda5a90f89b7484188fa1d"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "use@bcaff74deb43",
+      "hash": "bcaff74deb4316291efa5d992923d7fae74a141632ac7dd0cf086b39160c1810"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "use@b49cd2172cef",
+      "hash": "b49cd2172cef8d8edfab8713edda8c3cbd89ccb1b084621f6eae860ca2e7f648"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[MockAgent/Agent<Memory>]",
+      "hash": "98bd7ed5526c90e9ed2ab6b078e7067b56ecb57fc3c11353f1fccab4d91d8f27"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[MockAgent/Agent<Memory>]/fn[run]",
+      "hash": "d39f9bc252fab9de916dcf0ac1643f6b45b024c45b148527e2ae7a97c3c11b28"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "struct[Answer]",
+      "hash": "fc297dc44b4c461e937409e9bb7a23f717dcb38c46d8a96e531236d8604cdfff"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[Memory]/fn[run_review]",
+      "hash": "859d5fd94a3e4eb0419394e295c11c60dd02b8d06b3a701a32196cc3ccae25cb"
+    }
+  ],
+  "corrections": [
+    {
+      "kind": "add_reference",
+      "role": "impl",
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "selector": "<root>",
+      "rationale": "Structural check:\nAdd `{impl}` to `crates/trust-but-verify/src/procedure.rs#<root>` — Add an implementation reference to `requirements.sdk.graph.agent-calls.Ask` covering this file's implementation of the specified API; the subject currently has no implementation references. Structural elements match: `crates/trust-but-verify/src/procedure.rs#struct[Ask]` declares the required generic public type with private fields; its ContextPhase impl provides consuming `context`, and its generic impl provides the specified consuming message, vetting, and node-content methods with the stated argument and return types and bounds. The node-content methods delegate to `into_node_phase`, which moves the owned request fields into `Ask<..., NodePhase>`. `crates/trust-but-verify/src/procedure.rs#macro[await_phase]`, instantiated for both phases, supplies the required IntoFuture bounds, Result output, and Send boxed future through futures::future::BoxFuture. These sources carry other requirement references but none to this subject. The supplied marked tests exercise both phases, typed answers and validation errors; no testing gap is established here. This structural finding does not certify runtime behavior, which remains subject to independent behavioral assessment.\n\nBehavioral check:\nThe tests adequately check the behavior stated by `requirements.sdk.graph.agent-calls.Ask`.\n\n- Typed request construction and node-phase awaiting are checked by `crates/trust-but-verify/src/graph/validation_tests.rs#fn[explicit_insertions_preserve_order_repetition_and_selection_snapshots]`: context reaches the request, current-node and selected-successor contents reach its inputs, the answer schema describes an integer, the future is Send, and awaiting returns decoded `Answer.n == 7`.\n- `crates/trust-but-verify/src/graph/validation_tests.rs#fn[task_messages_share_a_prefix_and_can_queue_another_node]` explicitly assigns the result of `contents_of_node` to an `Ask<..., NodePhase>`, awaits it, and asserts the chosen node's contents and message. Together these tests exercise all three graph-content entry methods and context availability before entering the node phase.\n- Context-phase awaiting is checked by `crates/trust-but-verify/src/graph/validation_tests.rs#fn[runner_does_not_store_a_missing_agent_error_and_supports_intermediate_calls]` and its helper `crates/trust-but-verify/src/graph/validation_tests.rs#impl[Memory]/fn[run_review]`: a decoded first answer is used in a context-only second request, whose decoded answer is asserted equal, and the recorded second prefix contains 7 with no graph inputs.\n- Validation-error outcomes are asserted for malformed typed submissions in `crates/trust-but-verify/src/graph/validation_tests.rs#fn[invalid_typed_submission_is_an_agent_error]`, and for graph reads, successor selection, and rendering in `crates/trust-but-verify/src/graph/validation_tests.rs#fn[queued_reads_selection_and_rendering_fail_before_agent_invocation]`. The missing-agent case is also asserted by the runner test. The mock actually submits JSON through the request's finish callback (`crates/trust-but-verify/src/graph/validation_tests.rs#impl[MockAgent/Agent<Memory>]/fn[run]`), so these are checks of decoding and error outcomes, not merely successful mock invocation.\n\nThe subject lists `vet_answer` but does not specify callback acceptance/retry semantics; those are not additional obligations of this assessment. No testing exemption or acknowledgment is needed."
     }
   ],
   "format_version": 1,
@@ -109,7 +208,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "6d84ec3ae51b566d17de2fbe5c38a1295667e1a0a8226e89f2b1bfac4a787bdb"
+          "value": "1725bc065d10e6b0ed3550fc30f34807c760c5a0c4695ca9fa3bc778234067b7"
         }
       ]
     },
@@ -239,19 +338,14 @@
       ]
     },
     {
-      "Node": [
+      "OutgoingEdges": [
         {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/tests.rs"
-            },
-            "selector": "fn[typed_submission_references_resolve_and_invalid_results_are_agent_errors]"
-          }
+          "Requirement": "requirements.sdk.graph.agent-calls.Ask"
         },
+        "Implements",
         {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "ddd3b03441ab9cd50df733d7f1ff28bdd5a224fa49a2ea82050a34f03a1d4f2e"
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
         }
       ]
     },
@@ -261,14 +355,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/tests.rs"
+              "location": "crates/trust-but-verify/src/procedure.rs"
             },
-            "selector": "fn[vetting_collects_corrections_and_rechecks_every_callback]"
+            "selector": ""
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "ecc9d1dffa3ee4c89b0d255fefce86f1022e0720cc1a6cb2d2dc67d314489cf2"
+          "value": "4c5e0f39e477cf2d5d89ce94c12d9f95e7fe5c6b3d0f98d29d20b1245be6b597"
         }
       ]
     },
@@ -278,14 +372,337 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/tests.rs"
+              "location": "crates/trust-but-verify/src/procedure.rs"
             },
-            "selector": "fn[vetting_preserves_domain_errors_and_skips_later_callbacks]"
+            "selector": "struct[Ask]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "eed232332253f47c8c0b3d1c76436ef5db72ec8347c49068aa9ea3706feeadc7"
+          "value": "b38a7967586a6b57f32ac9441bea1003e46964014583c1dbc2797f9896771465"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20ContextPhase>]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d71db4bf9a3cd02b05a43b9c0ad9da6358f64cb25de6de624d90f33f79d679a2"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "180ab8720a9d4d6a628bd015b914a632495dc720a5771858bf5680d6a7116032"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro[await_phase]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8380f0027b0bf5c0f5908e181e1f69c8f1ea3a9dc2c77556be30d47cc152b84d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "type[Vet]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2b6ed3dd442fe5ccbd6cfa67a25ddc28d48453712d2d11082bb8d2b02422236d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro@0541b668e173"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "0541b668e17328ea03bcea26c84b8ba0d033a8e4e79a8b4983dffadf0126cffa"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro@5781c4abb394"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5781c4abb394b89553efd9c5558d9526bebec071676accc0fa6d63b012625b42"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20ContextPhase>]/fn[context]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "40ee4435e784f834abea244c54a5bcb4d17de21f805197b5532e500d619b7876"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[message]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d10563706c13b762836e6aa6ee765f77e6cdeffb71d93857cb45c8b3c8e2e883"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[vet_answer]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "edbb68fcf0aa659ac3f79d6222ff6665aae046e9e8965d414cfec3cd8bc64428"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[into_node_phase]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ebb52a7de2d27341a7738e6d03b87e4e6af5ee75aa66e4889138e91de9f2347f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[contents_of_current_node]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "50662f3870bb500baeb16d5aed70ed501dd6a08a0abe3affa048f8c6e6bfb830"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[contents_of_node]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2e72c73ad326055f2b1ce4d8a96751f6873639d40e4b59a537b73d85fa59ac93"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[contents_of_successors]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5259c05f216ee5bd0897d540a7486136bd73a6de17eda5a90f89b7484188fa1d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "use@bcaff74deb43"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "bcaff74deb4316291efa5d992923d7fae74a141632ac7dd0cf086b39160c1810"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "use@b49cd2172cef"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b49cd2172cef8d8edfab8713edda8c3cbd89ccb1b084621f6eae860ca2e7f648"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[MockAgent/Agent<Memory>]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c7ac5cb55541123209701ab467507b6829a1f656e8cc87d69ca72fd83a2344c2"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[MockAgent/Agent<Memory>]/fn[run]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d39f9bc252fab9de916dcf0ac1643f6b45b024c45b148527e2ae7a97c3c11b28"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "struct[Answer]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "fc297dc44b4c461e937409e9bb7a23f717dcb38c46d8a96e531236d8604cdfff"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[Memory]/fn[run_review]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "859d5fd94a3e4eb0419394e295c11c60dd02b8d06b3a701a32196cc3ccae25cb"
         }
       ]
     }

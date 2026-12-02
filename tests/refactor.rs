@@ -407,14 +407,15 @@ fn versioned_records_preserve_sdk_dependencies_across_verified_moves() {
             {"ReferenceSet": name},
             {"scheme": "habeas-reference-set-v1", "value": record["references"]},
         ]}));
-        let test_file = record["inputs"]
+        let mut targets: Vec<_> = record["inputs"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|input| input["item"] == "fn[verify]")
-            .unwrap()["file"]
-            .clone();
-        let target_paths = json!([["source", "repo", test_file, "fn[verify]"]]);
+            .filter(|input| input.get("file").is_some())
+            .map(|input| json!(["source", "repo", input["file"], input["item"]]))
+            .collect();
+        targets.sort_by_key(|target| target.to_string());
+        let target_paths = json!(targets);
         let membership: String = Sha256::digest(serde_json::to_vec(&target_paths).unwrap())
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -585,7 +586,7 @@ fn a_moved_file_rewrites_anchors_and_paths() {
         record["rationale"]
             .as_str()
             .unwrap()
-            .starts_with("`info.txt` is checked")
+            .contains("`info.txt` is checked")
     );
     assert_eq!(errors(root), Vec::<String>::new());
 }

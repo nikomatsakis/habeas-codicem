@@ -1,8 +1,8 @@
 {
   "requirement": "The harness MUST stop retrying a completion request under\n{cite}`requirements.authoring.provider_backoff` when the next attempt would\nstart more than one minute after the first of its consecutive transient\nfailures, including when a provider `Retry-After` delay would pass that point.\nIt MUST then fail the assessment with an error naming the number of attempts\nand the last failure's HTTP status and provider error code, when available.",
-  "determination": true,
-  "rationale": "The marked test `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]` covers each obligation of `requirements.authoring.provider_backoff.limit`. I read `ProviderBackoff::retry` only to confirm that the stop message is built in one place.\n\n- **Stop when the next attempt would start more than a minute after the first failure.**\n  - A loop of repeated 429 failures advances a simulated clock by each returned delay. It asserts that no wait ends after `start + 60s`, that the loop eventually returns `Stop`, and that more than 3 attempts were made.\n  - A second `ProviderBackoff` fails at `start`, then at `start + 58s`. It must still wait, with a delay of at most 2s. This shows the minute is measured from the first failure of the consecutive run.\n- **`Retry-After` boundary.** A `Retry-After` of 60 on a first failure waits exactly 60s. A `Retry-After` of 61 stops. A `Retry-After` of 90 stops at once. Together these cover a delay longer than the window and the exact one-minute boundary.\n- **Error content.** The stop message must contain \"kept failing for a minute\". It must also contain \"after {attempts+1} attempts\", which is the count of attempts made, and \"HTTP 429 ThrottlingException\". The last-failure cases check three shapes: status only (503), code only (`ThrottlingException`), and neither (the timeout message). Each is asserted to appear after \"last failure:\".\n- **Non-transient errors.** A permanent 400 error is not rewritten as a \"kept failing\" error. That is outside this requirement's scope but is checked anyway.\n\nThe implementation builds the stop error in a single path for every stop reason, so the attempt-count and status/code assertions apply to the `Retry-After` stops too. I found no plausible requirement-violating behaviour that these tests would accept.",
-  "references": "a2357d067bd72b73344b160e2641361d752de49df86e2b5dc2ad4f1d9a0c43df",
+  "determination": false,
+  "rationale": "Add a limit test with different consecutive transient failures, asserting that the terminal error names the final failure's HTTP status and provider code, not an earlier failure's. — Structural check:\nStructural assessment finds no gap. `requirements.authoring.provider_backoff.limit` specifies timing and terminal-error behavior, but mandates no particular signature, ownership model, field layout, or interface delegation. The supporting structure is present: `crates/trust-but-verify/src/agent/backoff.rs#struct[ProviderBackoff]` holds the first-failure instant and attempt count; `crates/trust-but-verify/src/agent/backoff.rs#const[RETRY_LIMIT]` defines sixty seconds; and `crates/trust-but-verify/src/agent/backoff.rs#impl[ProviderBackoff]/fn[retry]` uses the selected delay and constructs a stopping error containing attempt count and available failure identifiers via `crates/trust-but-verify/src/agent/backoff.rs#fn[failure_codes]`. `crates/trust-but-verify/src/agent/backoff.rs#enum[Retry]` carries either a delay or an error. The supplied marked test `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]` addresses the deadline and diagnostics. No structural obligation is delegated to a refining declaration. This success is limited to structure: actual deadline enforcement, Retry-After boundaries, and propagation into assessment failure remain matters for the independent behavioral assessment, not certified here.\n\nBehavioral check:\nAdd a limit test with different consecutive transient failures, asserting that the terminal error names the final failure's HTTP status and provider code, not an earlier failure's. — `requirements.authoring.provider_backoff.limit` requires the last failure's details. `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]` checks attempt counts and both/status-only/code-only/unavailable diagnostic forms, but every sequence repeats identical failure details. An error retaining the first failure's details would satisfy all those assertions while violating the last-failure obligation when, for example, HTTP 429/ThrottlingException is followed by HTTP 503/ServiceUnavailableException. Targeted searches found no test distinguishing earlier from final details.\n\nAdd a test where a Retry-After value shorter than sixty seconds nevertheless crosses the deadline because earlier consecutive failures have already consumed part of the minute; assert that retrying stops. — `requirements.authoring.provider_backoff.limit` explicitly includes a provider delay passing the point one minute after the first consecutive transient failure. `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]` covers ordinary accumulated delays, the exact 60-second boundary, and Retry-After values of 61 and 90 seconds on the first failure, but not their combination with elapsed failure time. A limiter checking provider delays against a fresh sixty seconds instead of the remaining budget could accept a 30-second Retry-After at first-failure-plus-40-seconds and still pass these tests. `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retry_after_accepts_seconds_and_dates_without_shortening_provider_delay]` checks parsing and minimum delays, not deadline enforcement, so does not rule this out.\n\nAdd a test where a Retry-After value shorter than sixty seconds nevertheless crosses the deadline because earlier consecutive failures have already consumed part of the minute; assert that retrying stops. — `requirements.authoring.provider_backoff.limit` explicitly includes a provider delay passing the point one minute after the first consecutive transient failure. `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]` covers ordinary accumulated delays, the exact 60-second boundary, and Retry-After values of 61 and 90 seconds on the first failure, but not their combination with elapsed failure time. A limiter checking provider delays against a fresh sixty seconds instead of the remaining budget could accept a 30-second Retry-After at first-failure-plus-40-seconds and still pass these tests. `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retry_after_accepts_seconds_and_dates_without_shortening_provider_delay]` checks parsing and minimum delays, not deadline enforcement, so does not rule this out.",
+  "references": "272720992f11b2d35739e79ad75c4f98e0e095c8fed51b49cc00ae973c46ef70",
   "inputs": [
     {
       "requirements": "requirements.authoring.provider_backoff.limit",
@@ -58,14 +58,76 @@
       ]
     },
     {
+      "file": "crates/trust-but-verify/src/agent/backoff.rs",
+      "item": "const[RETRY_LIMIT]",
+      "hash": "e9eb900c83d975feebdcdce8c413163f8246c3318d7ed3ab6ed2b760c9607ff1"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/backoff.rs",
+      "item": "impl[ProviderBackoff]/fn[retry]",
+      "hash": "51147019f43368bee0e3d0a065eb00a70f430e605be3eb021c04fdbbf0e7e48b"
+    },
+    {
       "file": "crates/trust-but-verify/src/agent/providers.rs",
       "item": "mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]",
       "hash": "31f5e084d12f197a98149c0c86ffe81ac942c81cda7d88368a3f66259ee05cec"
     },
     {
       "file": "crates/trust-but-verify/src/agent/backoff.rs",
-      "item": "impl[ProviderBackoff]/fn[retry]",
-      "hash": "51147019f43368bee0e3d0a065eb00a70f430e605be3eb021c04fdbbf0e7e48b"
+      "item": "",
+      "hash": "6f88e3faff6fb79623c8133052690cd217868234fdc503870577904366a6050f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/backoff.rs",
+      "item": "impl[ProviderBackoff]",
+      "hash": "e1c81860da438fe05fdd820f404f6218875ff92e01c282db5752fc363ed88f0b"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/backoff.rs",
+      "item": "fn[failure_codes]",
+      "hash": "3f2f86fed18b664162ba7bfccce1aede1d7fa1e9ae142b4534d7d66158a44d9f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/backoff.rs",
+      "item": "struct[ProviderBackoff]",
+      "hash": "2dfe8b6644f89e5ebe015a4d6b970be93b3c4707ec6e55551a69437429ce3f65"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/backoff.rs",
+      "item": "enum[Retry]",
+      "hash": "dc46493375c18ea9da2168cc75668fef9c9d03121ea8e0ee9e15ceb268f8110f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/backoff.rs",
+      "item": "impl[ProviderBackoff]/fn[next_delay]",
+      "hash": "3218c1e56636b0c1edc6b39b2fdb743fe10df5aec559979332c915a0e4ea1e72"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/backoff.rs",
+      "item": "impl[ProviderBackoff/Default]",
+      "hash": "9c91d94096792daf572e0b170532abefcf6b30e10c40b041a337bbd3fd37341f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "mod[tests]/fn[retry_after_accepts_seconds_and_dates_without_shortening_provider_delay]",
+      "hash": "1ec68bf82cef1ea61424b69904b1cd070c7e737893140dc249410391884fed40"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "mod[tests]/fn[with_retry_after]",
+      "hash": "73d4f9618ef5754c6c1b02c3f472ed1b96a5faa2cd165303208a9a7321530e89"
+    }
+  ],
+  "corrections": [
+    {
+      "kind": "manual",
+      "instruction": "Add a limit test with different consecutive transient failures, asserting that the terminal error names the final failure's HTTP status and provider code, not an earlier failure's.",
+      "rationale": "Structural check:\nStructural assessment finds no gap. `requirements.authoring.provider_backoff.limit` specifies timing and terminal-error behavior, but mandates no particular signature, ownership model, field layout, or interface delegation. The supporting structure is present: `crates/trust-but-verify/src/agent/backoff.rs#struct[ProviderBackoff]` holds the first-failure instant and attempt count; `crates/trust-but-verify/src/agent/backoff.rs#const[RETRY_LIMIT]` defines sixty seconds; and `crates/trust-but-verify/src/agent/backoff.rs#impl[ProviderBackoff]/fn[retry]` uses the selected delay and constructs a stopping error containing attempt count and available failure identifiers via `crates/trust-but-verify/src/agent/backoff.rs#fn[failure_codes]`. `crates/trust-but-verify/src/agent/backoff.rs#enum[Retry]` carries either a delay or an error. The supplied marked test `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]` addresses the deadline and diagnostics. No structural obligation is delegated to a refining declaration. This success is limited to structure: actual deadline enforcement, Retry-After boundaries, and propagation into assessment failure remain matters for the independent behavioral assessment, not certified here.\n\nBehavioral check:\nAdd a limit test with different consecutive transient failures, asserting that the terminal error names the final failure's HTTP status and provider code, not an earlier failure's. — `requirements.authoring.provider_backoff.limit` requires the last failure's details. `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]` checks attempt counts and both/status-only/code-only/unavailable diagnostic forms, but every sequence repeats identical failure details. An error retaining the first failure's details would satisfy all those assertions while violating the last-failure obligation when, for example, HTTP 429/ThrottlingException is followed by HTTP 503/ServiceUnavailableException. Targeted searches found no test distinguishing earlier from final details.\n\nAdd a test where a Retry-After value shorter than sixty seconds nevertheless crosses the deadline because earlier consecutive failures have already consumed part of the minute; assert that retrying stops. — `requirements.authoring.provider_backoff.limit` explicitly includes a provider delay passing the point one minute after the first consecutive transient failure. `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]` covers ordinary accumulated delays, the exact 60-second boundary, and Retry-After values of 61 and 90 seconds on the first failure, but not their combination with elapsed failure time. A limiter checking provider delays against a fresh sixty seconds instead of the remaining budget could accept a 30-second Retry-After at first-failure-plus-40-seconds and still pass these tests. `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retry_after_accepts_seconds_and_dates_without_shortening_provider_delay]` checks parsing and minimum delays, not deadline enforcement, so does not rule this out."
+    },
+    {
+      "kind": "manual",
+      "instruction": "Add a test where a Retry-After value shorter than sixty seconds nevertheless crosses the deadline because earlier consecutive failures have already consumed part of the minute; assert that retrying stops.",
+      "rationale": "`requirements.authoring.provider_backoff.limit` explicitly includes a provider delay passing the point one minute after the first consecutive transient failure. `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]` covers ordinary accumulated delays, the exact 60-second boundary, and Retry-After values of 61 and 90 seconds on the first failure, but not their combination with elapsed failure time. A limiter checking provider delays against a fresh sixty seconds instead of the remaining budget could accept a 30-second Retry-After at first-failure-plus-40-seconds and still pass these tests. `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retry_after_accepts_seconds_and_dates_without_shortening_provider_delay]` checks parsing and minimum delays, not deadline enforcement, so does not rule this out."
     }
   ],
   "format_version": 1,
@@ -78,7 +140,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "a2357d067bd72b73344b160e2641361d752de49df86e2b5dc2ad4f1d9a0c43df"
+          "value": "272720992f11b2d35739e79ad75c4f98e0e095c8fed51b49cc00ae973c46ef70"
         }
       ]
     },
@@ -90,7 +152,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "f03d7d7068f23acac8f0d8982ea5128ab718b6d91175e2185df93f3281aa299d"
+          "value": "2799a26064c876b113202c30179af5e16306cabb73b0191eb644c257d57ad971"
         }
       ]
     },
@@ -122,6 +184,40 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/backoff.rs"
+            },
+            "selector": "const[RETRY_LIMIT]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e9eb900c83d975feebdcdce8c413163f8246c3318d7ed3ab6ed2b760c9607ff1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/backoff.rs"
+            },
+            "selector": "impl[ProviderBackoff]/fn[retry]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "51147019f43368bee0e3d0a065eb00a70f430e605be3eb021c04fdbbf0e7e48b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "crates/trust-but-verify/src/agent/providers.rs"
             },
             "selector": "mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]"
@@ -141,12 +237,148 @@
               "scheme": "repo",
               "location": "crates/trust-but-verify/src/agent/backoff.rs"
             },
-            "selector": "impl[ProviderBackoff]/fn[retry]"
+            "selector": ""
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "51147019f43368bee0e3d0a065eb00a70f430e605be3eb021c04fdbbf0e7e48b"
+          "value": "195eafe199e7841201ffe12b8b6e83b1f2862993575799c3b2822f0498fe9613"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/backoff.rs"
+            },
+            "selector": "impl[ProviderBackoff]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d9824e66de5a78ce3669fc3e3666a5d1724b9d236fa711e8d6d8bdd69c1cd8ff"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/backoff.rs"
+            },
+            "selector": "fn[failure_codes]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "3f2f86fed18b664162ba7bfccce1aede1d7fa1e9ae142b4534d7d66158a44d9f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/backoff.rs"
+            },
+            "selector": "struct[ProviderBackoff]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2dfe8b6644f89e5ebe015a4d6b970be93b3c4707ec6e55551a69437429ce3f65"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/backoff.rs"
+            },
+            "selector": "enum[Retry]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "dc46493375c18ea9da2168cc75668fef9c9d03121ea8e0ee9e15ceb268f8110f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/backoff.rs"
+            },
+            "selector": "impl[ProviderBackoff]/fn[next_delay]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "3218c1e56636b0c1edc6b39b2fdb743fe10df5aec559979332c915a0e4ea1e72"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/backoff.rs"
+            },
+            "selector": "impl[ProviderBackoff/Default]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "45c7d21a28aae0bef7071f987e1da80925c76e8098e1a5b1a890275df023fb44"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[retry_after_accepts_seconds_and_dates_without_shortening_provider_delay]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1ec68bf82cef1ea61424b69904b1cd070c7e737893140dc249410391884fed40"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[with_retry_after]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "73d4f9618ef5754c6c1b02c3f472ed1b96a5faa2cd165303208a9a7321530e89"
         }
       ]
     }

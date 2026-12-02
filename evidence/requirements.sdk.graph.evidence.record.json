@@ -1,8 +1,8 @@
 {
   "requirement": "Saving encodes the completed result using its Serde JSON representation and\npreserves the dependencies captured in `Fingerprinted`.\n`Record`, `Dependency`, and `Fingerprint` support\nSerde when their type parameters do. The graph's node\nidentities and edge labels need not implement Serde unless its storage backend\nrequires those bounds.\n\n```rust,ignore\n#[non_exhaustive]\npub struct Record<N, L = ()> {\n    pub version: Option<CriterionVersion>,\n    pub dependencies: Vec<Dependency<N, L>>,\n    pub output: Value,\n}\n\nimpl<N, L> Record<N, L> {\n    pub fn new(\n        version: Option<CriterionVersion>,\n        dependencies: Vec<Dependency<N, L>>,\n        output: Value,\n    ) -> Self;\n}\n```\n\nTrait implementations\n\n```rust,ignore\nimpl<N: Clone, L: Clone> Clone for Record<N, L>;\nimpl<N: Debug, L: Debug> Debug for Record<N, L>;\nimpl<'de, N, L> Deserialize<'de> for Record<N, L> where N: Deserialize<'de>, L: Deserialize<'de>;\nimpl<N, L> Serialize for Record<N, L> where N: Serialize, L: Serialize;\n```",
-  "determination": true,
-  "rationale": "Obligations and the tests that cover them:\n\n1. **Saving encodes the completed result as its Serde JSON representation.**\n   - `criteria_keep_typed_answers_and_persist_only_when_requested` stores a `Review` answer and then checks the saved record's `output` against exact JSON. For the `behavior` path it expects `json!({\"satisfied\":false,\"details\":[\"missing edge case\"]})`. For the `text` path it expects `json!(null)`.\n   - The same test loads each record back and compares the typed output.\n   - `records_round_trip_and_malformed_or_incompatible_data_is_an_error` in `storage.rs` writes a `Record` through `FileEvidenceStorage` and reads it back. It asserts the version, dependencies and output are equal.\n\n2. **Saving preserves the dependencies captured in `Fingerprinted`.**\n   - `input_checking_and_execution_keep_separate_observations` persists a result that read `Node(2)`. It asserts the saved record's dependencies equal `[Dependency::Node(Node(2), Fingerprint::new(\"text-v1\", \"after\"))]`.\n   - `criteria_keep_typed_answers_and_persist_only_when_requested` asserts that the empty dependencies are preserved after loading, and that every saved record has empty dependencies.\n   - The storage test round-trips both `Dependency::Node` and `Dependency::OutgoingEdges`. It covers the unit edge label from the `record` helper, and a `String` edge label with non-ASCII content (`tests/é`). It asserts equality of the dependency lists, which include fingerprints.\n\n3. **`Record`, `Dependency` and `Fingerprint` support Serde when their type parameters do.**\n   - The storage test serializes and deserializes with `<String, ()>` and `<String, String>`. This exercises `Record`, both `Dependency` variants and `Fingerprint`.\n   - Loading with a mismatched node type (`u8`) or label type (`u8`) returns `FileStorageError::Json`. That shows deserialization is driven by the type parameters.\n\n4. **Node identities and edge labels need not implement Serde unless the backend requires it.** The text permits this and does not require it. The in-memory test domain in `contracts.rs` stores records without it. No further test is needed.\n\n5. **Shape and constructor.** Tests build records through `Record::new` and read the public fields (`version`, `dependencies`, `output`). `public_exports_match_the_appendix` checks the public inventory and that the shipping consumer compiles against the SDK. The `Clone` and `Debug` impls are plain derives with no conditional logic, so they need no dedicated test.\n\nI found no requirement-violating behavior that these tests would accept.",
-  "references": "71e550237a0c8c37368a1f1a32ef337c810410b869c0c13bd7abe12a850b1219",
+  "determination": false,
+  "rationale": "Add `{test}` to `crates/trust-but-verify/tests/contracts.rs#fn[domain_relationships_accept_opaque_types_and_send_only_errors]` — Structural check:\nStructural obligations are supported. `crates/trust-but-verify/src/graph.rs#struct[Record]` declares the public, non-exhaustive `Record<N, L = ()>` with the specified fields and derives `Clone`, `Debug`, `Serialize`, and `Deserialize`; `crates/trust-but-verify/src/graph.rs#impl[Record<N,%20L>]/fn[new]` supplies the specified constructor without extra bounds. `crates/trust-but-verify/src/graph.rs#enum[Dependency]` and `crates/trust-but-verify/src/graph.rs#struct[Fingerprint]` also derive Serde support. The version adapter's serializer and deserializer in `crates/trust-but-verify/src/graph.rs#mod[stored_version]` impose no additional bounds on `N` or `L`. Neither `crates/trust-but-verify/src/domain.rs#trait[Domain]/type[NodeData]` nor `crates/trust-but-verify/src/domain.rs#trait[Domain]/type[EdgeLabel]` requires Serde.\n\nThe saving path at `crates/trust-but-verify/src/graph.rs#impl[Validator<'d,%20D>]/fn[store_evidence]` accepts `Fingerprinted<D, O>` with `O: Serialize`, builds a JSON-valued record, and delegates persistence through `Domain::store_evidence`. Its dependency conversion follows `crates/trust-but-verify/src/graph.rs#fn[persist_dependencies]` and `crates/trust-but-verify/src/graph.rs#fn[map_dependencies]`, retaining both dependency variants, labels, and fingerprints. The supplied `finish` root likewise constructs this record using JSON serialization and the dependency conversion helper.\n\nThe refining declaration `requirements.sdk.graph.evidence.record.output` explicitly specifies serialization and storage delegation; its behavioral failure cases remain for independent behavioral assessment. `requirements.sdk.graph.evidence.record.is_current` adds a separate comparison interface rather than changing this record's fields or trait bounds. This success is limited to structural assessment and does not certify runtime outcomes or independent behavioral/test adequacy.\n\nBehavioral check:\nAdd `{test}` to `crates/trust-but-verify/tests/contracts.rs#fn[domain_relationships_accept_opaque_types_and_send_only_errors]` — Add a {test} reference to `requirements.sdk.graph.evidence.record`. This test exercises the clause that graph identities and labels need not implement Serde: its nested `Identity` and `Label` types have no Serde implementations, yet it constructs a Record and successfully calls graph load/store operations. This is a marking gap, not a missing assertion. The other obligations have concrete coverage: `crates/trust-but-verify/tests/contracts.rs#fn[criteria_keep_typed_answers_and_persist_only_when_requested]` asserts the saved structured answer's exact JSON representation and null for unit, plus loaded typed output and empty dependencies; `crates/trust-but-verify/tests/contracts.rs#fn[input_checking_and_execution_keep_separate_observations]` asserts preservation of a nonempty captured node dependency and its fingerprint. `crates/trust-but-verify/tests/storage.rs#fn[records_round_trip_and_malformed_or_incompatible_data_is_an_error]`, using `fn[record]` in that file, round-trips Record, both dependency forms, fingerprints, and a non-unit serialized edge label, asserting equality of version, dependencies, and output. The opaque-label test directly supports the remaining no-Serde-bounds obligation but currently references other requirements rather than this subject.",
+  "references": "3b5fe2586208f516911c0d06cef8bd7b2e40270619258da3431aa3ffa94477b1",
   "inputs": [
     {
       "requirements": "requirements.sdk.graph.evidence.record",
@@ -48,6 +48,16 @@
       ]
     },
     {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "struct[Record]",
+      "hash": "08724af1a8b82cd548a99c54665d6edd5e9a071a918d811ab24dc4f18c80012e"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#2/fn[finish]",
+      "hash": "bb1e89859793973260df4e241255b3339cb28c758af46e1e77060790dd699541"
+    },
+    {
       "file": "crates/trust-but-verify/tests/contracts.rs",
       "item": "fn[criteria_keep_typed_answers_and_persist_only_when_requested]",
       "hash": "f47c40151c7d8ba4e5cd3b84d1c8d19288a02beb3f6148a79bdbcf6bc857964c"
@@ -68,19 +78,148 @@
       "hash": "7576dea08ee618ebb4ab58c7f1b057c556811667c761079237866edf2fa38145"
     },
     {
-      "file": "crates/trust-but-verify/tests/storage.rs",
-      "item": "fn[record]",
-      "hash": "cc02916e1be078b0792dbaa96f257c2c9ee062fb80d51ccc01ac0daf00ce9bf8"
-    },
-    {
-      "file": "crates/trust-but-verify/tests/storage.rs",
-      "item": "fn[criterion]",
-      "hash": "cc7ba646f8791ffecfaa8c1dd78e656f6ace8421d1b90b9a87e1b34c29c64c3f"
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[Record<N,%20L>]/fn[new]",
+      "hash": "f2d753db66bf3416373611462fd7eda4d875896fc42008b0c3aa9566f0f8e741"
     },
     {
       "file": "crates/trust-but-verify/src/graph.rs",
       "item": "enum[Dependency]",
       "hash": "fe5519f4fbe4dbde50c868209706c52775c0c142e88c97d75bbebf4a296ed0c0"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "struct[Fingerprint]",
+      "hash": "8525a648cc94de4b3c90595605e8b74c889473404e79c3ae0f5fd6b81252d9bf"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "mod[stored_version]",
+      "hash": "524b23c8ccb9ccea044375c94110b407973a08485d6607c7f1fcffd859213038"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[Validator<'d,%20D>]/fn[store_evidence]",
+      "hash": "f102d22aa4e7d1e1b656e215b1de8c72c49ac2993a5b98b251539d7116e94a1c"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]",
+      "hash": "5abdac8dda64bef8d024c61374aa97fffaff702fb143a55d50224c4b96b634de"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "fn[persist_dependencies]",
+      "hash": "175ee6471bc2984b21d0f6cf8f4dcf738efadc067a7f4ea3bc98cf3de24987d2"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "mod[stored_version]/fn[serialize]",
+      "hash": "0303a6669920a3b67bfc69ade07620ed19c1a6de70a0c39349109b0a577b086f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "mod[stored_version]/fn[deserialize]",
+      "hash": "c3d32cf7ffcada15204ca6669679cb48c230eb91b05eef8b64ffaddae41c6fa9"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/type[NodeData]",
+      "hash": "9ba0b9dd205fef75690d47decc2bc1026e617bd4a2c5872d94c897dd14081895"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/type[EdgeLabel]",
+      "hash": "29665d20e0ff9e1764c6f7087d3df94ed389a0a8d50db5f528fde354655d03ad"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "fn[map_dependencies]",
+      "hash": "08726a57c4edc9d2c2d2d5306efce141e79edf24180f59c08bb4570d31923e2f"
+    },
+    {
+      "requirements": "requirements.sdk.graph.evidence.record.output",
+      "matches": [
+        "requirements.sdk.graph.evidence.record.output"
+      ],
+      "text": [
+        ":::{req} record.output",
+        "`store_evidence` serializes the answer in `Fingerprinted` before passing",
+        "the complete record to storage. A serialization failure returns",
+        "`ValidationError::Output` and leaves the existing record unchanged. A storage",
+        "failure returns `ValidationError::Graph`.",
+        "",
+        "`load_evidence` decodes a loaded record's output into the requested",
+        "`Criterion::Ok`. An output that cannot decode returns `ValidationError::Output`,",
+        "including when the saved version or inputs are stale. Missing evidence returns",
+        "`Ok(None)`; malformed stored records and storage failures return",
+        "`ValidationError::Graph`. Version and input comparison belong to the caller's",
+        "reuse workflow under {cite}`requirements.sdk.graph.evidence.procedure_identity`.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.sdk.graph.evidence.record.is_current",
+      "matches": [
+        "requirements.sdk.graph.evidence.record.is_current"
+      ],
+      "text": [
+        ":::{req} record.is_current",
+        "",
+        "`record.is_current(graph, version)` returns `Ok(false)` immediately if the criterion version is incompatible. For a compatible version, it checks each saved dependency against the graph, stopping at the first changed fingerprint or domain error. An empty dependency list passes.",
+        "",
+        "```rust,ignore",
+        "impl<N, L> Record<N, L> {",
+        "    pub fn is_current<D>(",
+        "        &self,",
+        "        graph: &D,",
+        "        version: &CriterionVersion,",
+        "    ) -> Result<bool, D::Error>",
+        "    where",
+        "        D: Domain<NodeData = N, EdgeLabel = L>;",
+        "}",
+        "```",
+        ":::"
+      ]
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "struct[Node]",
+      "hash": "db0eddd23bb504a092d575da5a945ea25af6d30c8f894ce89efdbbc485c340cf"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "fn[persist]",
+      "hash": "da8ca71d755296b628c2dd4408b4bfc90a3cfee719919c597361aeff45402da9"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/storage.rs",
+      "item": "fn[record]",
+      "hash": "cc02916e1be078b0792dbaa96f257c2c9ee062fb80d51ccc01ac0daf00ce9bf8"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]",
+      "hash": "e46366c5a0de1a3dcbb7370d737f808366b44a3118471cff53135b299943401f"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/struct[Label]",
+      "hash": "18e773390f1814001b9e357c4bd49fc5b46489f119a8e35cb9256e1b285d948e"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/struct[Identity]",
+      "hash": "8dd9dfdd789492f4e31b74f9dcb4f2c47bfe094f6cfc36eb78f7ad714a5b7ede"
+    }
+  ],
+  "corrections": [
+    {
+      "kind": "add_reference",
+      "role": "test",
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]",
+      "rationale": "Structural check:\nStructural obligations are supported. `crates/trust-but-verify/src/graph.rs#struct[Record]` declares the public, non-exhaustive `Record<N, L = ()>` with the specified fields and derives `Clone`, `Debug`, `Serialize`, and `Deserialize`; `crates/trust-but-verify/src/graph.rs#impl[Record<N,%20L>]/fn[new]` supplies the specified constructor without extra bounds. `crates/trust-but-verify/src/graph.rs#enum[Dependency]` and `crates/trust-but-verify/src/graph.rs#struct[Fingerprint]` also derive Serde support. The version adapter's serializer and deserializer in `crates/trust-but-verify/src/graph.rs#mod[stored_version]` impose no additional bounds on `N` or `L`. Neither `crates/trust-but-verify/src/domain.rs#trait[Domain]/type[NodeData]` nor `crates/trust-but-verify/src/domain.rs#trait[Domain]/type[EdgeLabel]` requires Serde.\n\nThe saving path at `crates/trust-but-verify/src/graph.rs#impl[Validator<'d,%20D>]/fn[store_evidence]` accepts `Fingerprinted<D, O>` with `O: Serialize`, builds a JSON-valued record, and delegates persistence through `Domain::store_evidence`. Its dependency conversion follows `crates/trust-but-verify/src/graph.rs#fn[persist_dependencies]` and `crates/trust-but-verify/src/graph.rs#fn[map_dependencies]`, retaining both dependency variants, labels, and fingerprints. The supplied `finish` root likewise constructs this record using JSON serialization and the dependency conversion helper.\n\nThe refining declaration `requirements.sdk.graph.evidence.record.output` explicitly specifies serialization and storage delegation; its behavioral failure cases remain for independent behavioral assessment. `requirements.sdk.graph.evidence.record.is_current` adds a separate comparison interface rather than changing this record's fields or trait bounds. This success is limited to structural assessment and does not certify runtime outcomes or independent behavioral/test adequacy.\n\nBehavioral check:\nAdd `{test}` to `crates/trust-but-verify/tests/contracts.rs#fn[domain_relationships_accept_opaque_types_and_send_only_errors]` — Add a {test} reference to `requirements.sdk.graph.evidence.record`. This test exercises the clause that graph identities and labels need not implement Serde: its nested `Identity` and `Label` types have no Serde implementations, yet it constructs a Record and successfully calls graph load/store operations. This is a marking gap, not a missing assertion. The other obligations have concrete coverage: `crates/trust-but-verify/tests/contracts.rs#fn[criteria_keep_typed_answers_and_persist_only_when_requested]` asserts the saved structured answer's exact JSON representation and null for unit, plus loaded typed output and empty dependencies; `crates/trust-but-verify/tests/contracts.rs#fn[input_checking_and_execution_keep_separate_observations]` asserts preservation of a nonempty captured node dependency and its fingerprint. `crates/trust-but-verify/tests/storage.rs#fn[records_round_trip_and_malformed_or_incompatible_data_is_an_error]`, using `fn[record]` in that file, round-trips Record, both dependency forms, fingerprints, and a non-unit serialized edge label, asserting equality of version, dependencies, and output. The opaque-label test directly supports the remaining no-Serde-bounds obligation but currently references other requirements rather than this subject."
     }
   ],
   "format_version": 1,
@@ -93,7 +232,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "71e550237a0c8c37368a1f1a32ef337c810410b869c0c13bd7abe12a850b1219"
+          "value": "3b5fe2586208f516911c0d06cef8bd7b2e40270619258da3431aa3ffa94477b1"
         }
       ]
     },
@@ -105,7 +244,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "b64d68c1b86167fc2c689aa195582658d05453e055e3f1fc876f4c2771f37daa"
+          "value": "df9b064c34572dc8c8c5b661f87d4b823a89722294e4e48945156a16fe70f85b"
         }
       ]
     },
@@ -117,6 +256,40 @@
         {
           "scheme": "habeas-input-v1",
           "value": "dd754604af0c72385a65c85ac2132002469460d48aff74c1b7bf3d55f7daeb07"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "struct[Record]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "08724af1a8b82cd548a99c54665d6edd5e9a071a918d811ab24dc4f18c80012e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[finish]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "bb1e89859793973260df4e241255b3339cb28c758af46e1e77060790dd699541"
         }
       ]
     },
@@ -194,31 +367,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/storage.rs"
+              "location": "crates/trust-but-verify/src/graph.rs"
             },
-            "selector": "fn[record]"
+            "selector": "impl[Record<N,%20L>]/fn[new]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "cc02916e1be078b0792dbaa96f257c2c9ee062fb80d51ccc01ac0daf00ce9bf8"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/tests/storage.rs"
-            },
-            "selector": "fn[criterion]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "cc7ba646f8791ffecfaa8c1dd78e656f6ace8421d1b90b9a87e1b34c29c64c3f"
+          "value": "f2d753db66bf3416373611462fd7eda4d875896fc42008b0c3aa9566f0f8e741"
         }
       ]
     },
@@ -236,6 +392,300 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "fe5519f4fbe4dbde50c868209706c52775c0c142e88c97d75bbebf4a296ed0c0"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "struct[Fingerprint]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8525a648cc94de4b3c90595605e8b74c889473404e79c3ae0f5fd6b81252d9bf"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "mod[stored_version]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7bfca195306dea35e8f558d1aace7b435c282ee38a23c475de741a9fbff81972"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Validator<'d,%20D>]/fn[store_evidence]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f102d22aa4e7d1e1b656e215b1de8c72c49ac2993a5b98b251539d7116e94a1c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "791fd1acb425a19e2d261ab268c1a080ac7f19b8e8a6906c4407d8b6723e6264"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "fn[persist_dependencies]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "175ee6471bc2984b21d0f6cf8f4dcf738efadc067a7f4ea3bc98cf3de24987d2"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "mod[stored_version]/fn[serialize]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "0303a6669920a3b67bfc69ade07620ed19c1a6de70a0c39349109b0a577b086f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "mod[stored_version]/fn[deserialize]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c3d32cf7ffcada15204ca6669679cb48c230eb91b05eef8b64ffaddae41c6fa9"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/type[NodeData]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9ba0b9dd205fef75690d47decc2bc1026e617bd4a2c5872d94c897dd14081895"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/type[EdgeLabel]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "29665d20e0ff9e1764c6f7087d3df94ed389a0a8d50db5f528fde354655d03ad"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "fn[map_dependencies]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "08726a57c4edc9d2c2d2d5306efce141e79edf24180f59c08bb4570d31923e2f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.evidence.record.output"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "7de8cc465e0e2ba988a89672cf1bc5f51ad4061d6dc35d24ab0bb84a84211766"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.evidence.record.is_current"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "f9f23465987e3683fcbef6e739d868edc812e3f20512d7423b7c9a7ca70310d6"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "struct[Node]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "db0eddd23bb504a092d575da5a945ea25af6d30c8f894ce89efdbbc485c340cf"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "fn[persist]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "da8ca71d755296b628c2dd4408b4bfc90a3cfee719919c597361aeff45402da9"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/storage.rs"
+            },
+            "selector": "fn[record]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cc02916e1be078b0792dbaa96f257c2c9ee062fb80d51ccc01ac0daf00ce9bf8"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d716dd363d853324dd9f5fd4438552af5c4b4393d20276f68743f7c9d2546b5d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/struct[Label]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "18e773390f1814001b9e357c4bd49fc5b46489f119a8e35cb9256e1b285d948e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "fn[domain_relationships_accept_opaque_types_and_send_only_errors]/struct[Identity]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8dd9dfdd789492f4e31b74f9dcb4f2c47bfe094f6cfc36eb78f7ad714a5b7ede"
         }
       ]
     }

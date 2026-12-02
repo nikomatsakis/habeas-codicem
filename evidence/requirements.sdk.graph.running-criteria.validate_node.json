@@ -1,8 +1,8 @@
 {
   "requirement": "Every call constructs a fresh `ValidationContext` identifying the source node\nand calls `Criterion::execute` with that context. Its completed answer, including\na negative assessment, and captured dependencies form the returned `Fingerprinted`\nunder {cite}`requirements.sdk.graph.evidence.inputs`.",
   "determination": true,
-  "rationale": "I judged the marked tests against each clause of `requirements.sdk.graph.running-criteria.validate_node`. I did not read implementation source or the test helpers beyond what the test bodies show.\n\n- **Fresh context per call, identifying the source node:**\n  - `crates/trust-but-verify/src/graph/validation_tests.rs#fn[concurrent_single_node_validations_keep_separate_traces]` runs three concurrent verifications of nodes 1, 2 and 3. Each stored record contains only that node's own `Dependency::Node(node, ..)` and `OutgoingEdges(node, ..)`. This shows each call gets its own context for its own source node.\n  - `fn[historical_freshness_reads_do_not_enter_the_replacement_trace]` reuses one validator for `load_evidence`, `check_inputs`, `verify` and `store_evidence`. The freshness read of node 2 does not appear in the replacement dependencies, which are only `Node(1, root)`. So `verify` does not reuse an earlier trace.\n  - `crates/trust-but-verify/src/agent/tests.rs#fn[agent_executions_isolate_conversations_and_dependency_traces]` runs two executions of the same criterion concurrently. Their dependency records differ (alpha has `Node(1)`, beta has `OutgoingEdges` plus `Node(2)`). The same test shows per-validator tool usage staying separate.\n  - `crates/trust-but-verify/tests/contracts.rs#fn[input_checking_and_execution_keep_separate_observations]` asserts that execution reads node 2 once and that the saved dependencies are exactly the execution's own observations.\n- **Calls `Criterion::execute` with that context:** `fn[criteria_keep_typed_answers_and_persist_only_when_requested]` counts executions: one `verify` gives `executions == 1` with no write, and the later `verify` calls bring the total to 4. The criteria's reads and edge lookups go through the supplied context, and the dependencies asserted in the tests above come from those lookups.\n- **Completed answer, including a negative one, becomes the output:**\n  - `fn[criteria_keep_typed_answers_and_persist_only_when_requested]` asserts that a `satisfied: false` answer is kept as `value.output()`. It also asserts `source_node_id`, `criterion_path` and `version`.\n  - `fn[caller_reuses_negative_answers_and_compares_revisions_explicitly]` asserts `!value.output().result` after `verify`.\n- **Captured dependencies form the `Fingerprinted`:**\n  - `fn[criteria_keep_typed_answers_and_persist_only_when_requested]` asserts `value.dependencies().is_empty()` when the criterion observes nothing.\n  - `fn[changing_one_criteria_input_does_not_invalidate_another]` asserts the exact `Dependency::Node(Node(3), ..)` in `value.dependencies()`.\n  - `fn[concurrent_single_node_validations_keep_separate_traces]` asserts node and edge dependencies.\n  - `agent_edge_tools_record_selections_without_validating_targets` asserts that edge selections become `OutgoingEdges` dependencies, and that a failed delivery adds none.\n\nThe tests cover each obligation with assertions, so I found no gap.",
-  "references": "7efd14ac6912ec5776950f4b6750f8003a698e0519b38e57e5cc03ae8ed8463f",
+  "rationale": "Structural check:\nThe structural obligations of `requirements.sdk.graph.running-criteria.validate_node` are supported. `crates/trust-but-verify/src/graph.rs#impl[Validator<'d,%20D>]/fn[execute]` obtains the criterion's source node, constructs a context on every invocation, and delegates through `Criterion::execute` with a mutable reference to that context. `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d,%20D>]#1/fn[configured]` constructs a new context storing that node and a freshly defaulted observation mutex/vector, rather than reusing a prior trace. The required interface is confirmed by `crates/trust-but-verify/src/graph.rs#trait[Criterion]/fn[execute]`.\n\nAfter awaiting the completed answer, the implementation directly places it and the context's captured dependencies into the returned `Fingerprinted`, with source, criterion path, and version. There is no positive-assessment filter. `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d,%20D>]#2/fn[dependencies]` copies the context's observation vector; `crates/trust-but-verify/src/graph.rs#struct[Fingerprinted]` preserves the typed output and dependencies expressed with `NodeId<D>` and `D::EdgeLabel`, consistent with the cited `requirements.sdk.graph.evidence.inputs`.\n\nThe refining declaration `requirements.sdk.graph.running-criteria.validate_node.errors` separately specifies execution-error handling, distinguishing errors from completed answers; its behavioral implementation is not assessed here. Supplied marked tests include negative-answer preservation in `crates/trust-but-verify/tests/contracts.rs#fn[criteria_keep_typed_answers_and_persist_only_when_requested]` and trace separation in `crates/trust-but-verify/src/graph/validation_tests.rs#fn[concurrent_single_node_validations_keep_separate_traces]`. No structural or reference gap was found. This success is limited to structural assessment; observable outcomes and failure cases remain subject to the independent behavioral check.\n\nBehavioral check:\nThe tests adequately cover `requirements.sdk.graph.running-criteria.validate_node`.\n\n- Fresh contexts identifying each source and execution with those contexts are checked by `crates/trust-but-verify/src/graph/validation_tests.rs#fn[concurrent_single_node_validations_keep_separate_traces]`: three overlapping executions produce three successful answers, record starts for exactly nodes 1–3, and save only each source's own node and labeled-edge observations. The helper `crates/trust-but-verify/src/graph/validation_tests.rs#impl[Review/Criterion<Memory>]/fn[execute]` calls `run_review`, which derives the reviewed node from the supplied context; `impl[Memory]/fn[run_review]` uses that context for both reads and successor queries. Thus these assertions check context identity, not just descriptor metadata.\n- Freshness across repeated executions is covered by `crates/trust-but-verify/tests/contracts.rs#fn[changing_one_criteria_input_does_not_invalidate_another]`: replacing the behavior review with a negative answer and a different read set must return only the new dependency. `crates/trust-but-verify/src/graph/validation_tests.rs#fn[historical_freshness_reads_do_not_enter_the_replacement_trace]` additionally excludes observations made while checking historical evidence. Same-source, same-criterion concurrent trace isolation is checked by `crates/trust-but-verify/src/agent/tests.rs#fn[agent_executions_isolate_conversations_and_dependency_traces]`, with distinct answers and exact disjoint saved dependency lists.\n- Returning the completed typed answer, explicitly including negative assessments, is checked by `crates/trust-but-verify/tests/contracts.rs#fn[criteria_keep_typed_answers_and_persist_only_when_requested]`: the entire negative answer is compared, execution count is asserted, and a subsequent execution returns a positive replacement despite saved negative evidence. Its returned wrapper also has the expected source, criterion, version, and empty dependencies. `crates/trust-but-verify/tests/contracts.rs#impl[Review<O>/Criterion<Application>]/fn[execute]` increments the execution counter, performs the requested context reads, and returns the supplied typed output. `fn[validation_and_answer_need_send_without_sync]` additionally exercises consuming a typed answer.\n- Applying `requirements.sdk.graph.evidence.inputs` here is covered for both empty and populated traces. The replacement test directly checks returned dependency handles and fingerprints through `crates/trust-but-verify/tests/contracts.rs#fn[durable_inputs]`; the concurrent test checks exact node and domain-labeled edge observations after explicit storage. `crates/trust-but-verify/src/agent/tests.rs#fn[agent_edge_tools_record_selections_without_validating_targets]` also compares returned and reloaded dependencies and checks the exact stored labeled selection.\n\nNo testing exemption or delegation is needed. The reviewed assertions cover the subject's completed-answer and fresh-context obligations without requiring a reassessment of the cited evidence requirement in general.",
+  "references": "f8f1621fafcbe7c01aa9b46cf4e021d3d50339c6d025119d43fce6e192daeb09",
   "inputs": [
     {
       "requirements": "requirements.sdk.graph.running-criteria.validate_node",
@@ -73,6 +73,11 @@
       "hash": "5013e59de848fef5d0de348958c93db5e4030fbf79d55559833aeaca30e2e544"
     },
     {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[Validator<'d,%20D>]/fn[execute]",
+      "hash": "807a5015afd77dd876f866ed3e422875eef8103383fe82adb04d64b7c839be51"
+    },
+    {
       "file": "crates/trust-but-verify/tests/contracts.rs",
       "item": "fn[criteria_keep_typed_answers_and_persist_only_when_requested]",
       "hash": "f47c40151c7d8ba4e5cd3b84d1c8d19288a02beb3f6148a79bdbcf6bc857964c"
@@ -93,19 +98,76 @@
       "hash": "2bf006acebdb8fc3df250c66c66a218d7e2e7d0edd1566f398067c9a9012f735"
     },
     {
-      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#1/fn[configured]",
+      "hash": "8949a12bea88991a132561dd361e084ad980bf948bac22ff87626e6f06e47116"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#2/fn[dependencies]",
+      "hash": "72fa58502abbc09e86c6141200426ecd38a65056564b8449255e86b55a6567d2"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "struct[Fingerprinted]",
+      "hash": "c6e18fa4a798779be3a50fb4fa254440d06777576dca8b7f55cfff442bcbad3e"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "trait[Criterion]",
+      "hash": "1e54a27b0978d1d2758de368f0f5649b433e22753f38113b7de8e7ab345ba563"
+    },
+    {
+      "requirements": "requirements.sdk.graph.running-criteria.validate_node.errors",
+      "matches": [
+        "requirements.sdk.graph.running-criteria.validate_node.errors"
+      ],
+      "text": [
+        ":::{req} validate_node.errors",
+        "An execution error returns `Err` rather than a `Fingerprinted` containing a",
+        "completed answer.",
+        ":::"
+      ]
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "trait[Criterion]/fn[execute]",
+      "hash": "aeb36550aef4a87c004dd456aa8978a0f94e979e6c0ecdbcb3a2826128718e7c"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "struct[ValidationContext]",
+      "hash": "defb99017b963c4c84a93ef11f1d3ff8b4b060eec08f941d74c06b9189e77643"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "impl[Review<O>/Criterion<Application>]/fn[execute]",
+      "hash": "9d26a67d5a4cead54b0c25e6135bcc2ce90c3014138cc5f27910df87d12d2d50"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "fn[persist]",
+      "hash": "da8ca71d755296b628c2dd4408b4bfc90a3cfee719919c597361aeff45402da9"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/contracts.rs",
+      "item": "fn[durable_inputs]",
+      "hash": "4f3935e04286811c5b487f4bc444393e692388d3a7942878936aaa80078853a2"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[Review/Criterion<Memory>]/fn[source_node_id]",
+      "hash": "7277c77fa5bf5625c5b8f028a6b80042193721130aa120fa411f276a9d4949d9"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
       "item": "impl[Review/Criterion<Memory>]/fn[execute]",
-      "hash": "99946d075cab7f851d1eeaa77cca97bbcf86b354d48fc1fdad7f0e047578734b"
+      "hash": "8196c0bba0464433c879e2a09a8400e9f2267940e8f1adcaa0c217af306eb4c1"
     },
     {
-      "file": "crates/trust-but-verify/src/agent/tests.rs",
-      "item": "impl[Question/Criterion<Memory>]/fn[execute]",
-      "hash": "b1906e0c4845a2120f414886d7f7afa2029fed7cfedeae7855f77c3a8aa45ea3"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/tests.rs",
-      "item": "fn[agent_edge_tools_record_selections_without_validating_targets]/impl[EdgeReview/Criterion<GraphWithChangingEdges>]/fn[execute]",
-      "hash": "80ba906b1f9e7f84205889740fa275f8dca580163b784668792647e713a868fb"
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[Memory]/fn[run_review]",
+      "hash": "859d5fd94a3e4eb0419394e295c11c60dd02b8d06b3a701a32196cc3ccae25cb"
     }
   ],
   "format_version": 1,
@@ -118,7 +180,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "7efd14ac6912ec5776950f4b6750f8003a698e0519b38e57e5cc03ae8ed8463f"
+          "value": "f8f1621fafcbe7c01aa9b46cf4e021d3d50339c6d025119d43fce6e192daeb09"
         }
       ]
     },
@@ -130,7 +192,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "0cc2adaf21957d7a9e960f0f7e6abb68d6440e94cc1169d879f89c16a8b8e0f1"
+          "value": "cc31fcdc1b8c864d68dd48f58c14bf96884c55e579feee3d76a3504246559c0a"
         }
       ]
     },
@@ -247,6 +309,23 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Validator<'d,%20D>]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "807a5015afd77dd876f866ed3e422875eef8103383fe82adb04d64b7c839be51"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "crates/trust-but-verify/tests/contracts.rs"
             },
             "selector": "fn[criteria_keep_typed_answers_and_persist_only_when_requested]"
@@ -315,14 +394,195 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/tests.rs"
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#1/fn[configured]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8949a12bea88991a132561dd361e084ad980bf948bac22ff87626e6f06e47116"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[dependencies]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "72fa58502abbc09e86c6141200426ecd38a65056564b8449255e86b55a6567d2"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "struct[Fingerprinted]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c6e18fa4a798779be3a50fb4fa254440d06777576dca8b7f55cfff442bcbad3e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "trait[Criterion]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c20f755f84964fc5d50ea5a085b7114b6e6af15f74595a9cb5bf098620206e3c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.running-criteria.validate_node.errors"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "4175b4a84e747f60bfa2f601b01f60a021c1b0aed0b9b1e2eef4b73e1732a365"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "trait[Criterion]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "aeb36550aef4a87c004dd456aa8978a0f94e979e6c0ecdbcb3a2826128718e7c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "struct[ValidationContext]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "defb99017b963c4c84a93ef11f1d3ff8b4b060eec08f941d74c06b9189e77643"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "impl[Review<O>/Criterion<Application>]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9d26a67d5a4cead54b0c25e6135bcc2ce90c3014138cc5f27910df87d12d2d50"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "fn[persist]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "da8ca71d755296b628c2dd4408b4bfc90a3cfee719919c597361aeff45402da9"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "fn[durable_inputs]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4f3935e04286811c5b487f4bc444393e692388d3a7942878936aaa80078853a2"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[Review/Criterion<Memory>]/fn[source_node_id]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7277c77fa5bf5625c5b8f028a6b80042193721130aa120fa411f276a9d4949d9"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
             },
             "selector": "impl[Review/Criterion<Memory>]/fn[execute]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "99946d075cab7f851d1eeaa77cca97bbcf86b354d48fc1fdad7f0e047578734b"
+          "value": "8196c0bba0464433c879e2a09a8400e9f2267940e8f1adcaa0c217af306eb4c1"
         }
       ]
     },
@@ -332,31 +592,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/tests.rs"
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
             },
-            "selector": "impl[Question/Criterion<Memory>]/fn[execute]"
+            "selector": "impl[Memory]/fn[run_review]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "b1906e0c4845a2120f414886d7f7afa2029fed7cfedeae7855f77c3a8aa45ea3"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/tests.rs"
-            },
-            "selector": "fn[agent_edge_tools_record_selections_without_validating_targets]/impl[EdgeReview/Criterion<GraphWithChangingEdges>]/fn[execute]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "80ba906b1f9e7f84205889740fa275f8dca580163b784668792647e713a868fb"
+          "value": "859d5fd94a3e4eb0419394e295c11c60dd02b8d06b3a701a32196cc3ccae25cb"
         }
       ]
     }

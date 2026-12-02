@@ -1,8 +1,8 @@
 {
   "requirement": "Each call to `Ask::vet_answer` appends an independent `FnMut` callback to this\nrequest in either builder phase.\n\nFor each decoded submission, the harness invokes the callbacks in registration\norder with the same `&R`, stopping at the first `Err`. Each callback retains\nits state across submissions in the same conversation.\n\nIf any callback returns `Err(error)`, the harness MUST stop running callbacks\nand end the conversation immediately, even if an earlier callback requested a\ncorrection. Awaiting the `Ask` MUST return\n`Err(ValidationError::Graph(error))` carrying the original `D::Error`.",
-  "determination": true,
-  "rationale": "The two marked tests cover every obligation in `requirements.sdk.graph.agent-calls.vet_answer`.\n\n- **Callbacks accumulate and keep state, in either phase.** `vetting_collects_corrections_and_rechecks_every_callback` registers one `vet_answer` before `contents_of_current_node()` and two after it. All three run. The first callback is an `FnMut` that pushes to `seen`, and the assertion `seen == [false, true]` shows it ran on both submissions. The third callback uses `std::mem::take` on captured state to correct once and then accept. This shows that state carries across submissions.\n- **Registration order and the same `&R`.** The feedback must contain `first correction\\nsecond correction`, which fixes the order of the second and third callbacks. The first and second callbacks each see the decoded answer and act on its value. The second callback corrects on `false` and accepts on `true`.\n- **All callbacks run even after an earlier correction.** On the first submission the second callback corrects, but the third still runs and its correction is appended to the feedback. On the second submission all callbacks re-run, and the answer is accepted only once all of them accept.\n- **Stop at the first `Err`, end the conversation at once, and keep the original error.** `vetting_preserves_domain_errors_and_skips_later_callbacks` registers a correcting callback, then an `Err(io::Error::from_raw_os_error(42))` callback, then a callback that panics. The test expects `Err(ValidationError::Graph(error))` with `raw_os_error() == Some(42)`. This shows the original `D::Error` is preserved. The panicking callback proves later callbacks are skipped, and `requests.len() == 1` proves the conversation ended without another round. The earlier callback's correction request is overridden, as the text requires.\n\nOne observation, not counted as a gap. The order of a callback registered before `contents_of_current_node()` relative to callbacks registered after it is not directly observable in these tests, because the first callback always returns `Accept`. Reversing the order among the later callbacks would be caught. The text does not make cross-phase ordering a separate obligation, so I treat it as covered by registration order in general.",
-  "references": "d1f0c598d845c175e2ba4b01807f8056899b1bdecedcc1375ca6eb8ec3213049",
+  "determination": false,
+  "rationale": "Extend the vetting tests with a shared invocation trace and assert the complete callback registration order on each submission, including the callbacks before an error. — Structural check:\nThe structural obligations of `requirements.sdk.graph.agent-calls.vet_answer` are supported. `crates/trust-but-verify/src/procedure.rs#impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[vet_answer]` accepts an independent `FnMut(&R) -> Result<VetResult, D::Error>` and appends its boxed value. Its phase-generic implementation makes it available in both builder phases. `crates/trust-but-verify/src/procedure.rs#type[Vet]` and `crates/trust-but-verify/src/procedure.rs#struct[Ask]` store these owned callbacks in an ordered vector; `crates/trust-but-verify/src/procedure.rs#impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[into_node_phase]` moves that vector intact across the phase transition.\n\n`crates/trust-but-verify/src/procedure.rs#impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]` moves the callbacks outside the submission closure, iterates them mutably against the same borrowed decoded answer, and propagates callback errors through `AgentError::Domain` to `ValidationError::Graph` without converting the domain error. `crates/trust-but-verify/src/procedure.rs#macro[await_phase]` delegates awaiting to `execute` with output `Result<R, ValidationError<D::Error>>`; its two invocations cover both phases.\n\nThe supplied tests `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_collects_corrections_and_rechecks_every_callback]` and `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_preserves_domain_errors_and_skips_later_callbacks]` explicitly exercise phased registration, retained callback state, corrections, and domain-error propagation. No structural gap was found. Actual conversation termination and other observable runtime obligations remain subject to the independent behavioral assessment; this structural determination does not certify those outcomes.\n\nBehavioral check:\nExtend the vetting tests with a shared invocation trace and assert the complete callback registration order on each submission, including the callbacks before an error. — `requirements.sdk.graph.agent-calls.vet_answer` requires registration-order invocation for every decoded submission. In `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_collects_corrections_and_rechecks_every_callback]`, the correction feedback checks the relative order of the second and third callbacks, but `seen == [false, true]` does not establish where the first callback runs relative to either. Running the second and third callbacks before the first would pass. In `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_preserves_domain_errors_and_skips_later_callbacks]`, the earlier correction callback has no observable assertion that it ran: skipping it and invoking the error callback first would also pass. The tests do cover retained mutable state, registration in both builder phases, stopping before the later panic, returning the domain error with code 42, and ending without another provider request, but do not fully enforce registration order. Targeted discovery found no additional ordering assertion.\n\nAdd a marked test asserting that all callbacks for a decoded submission receive the same referenced result instance, not merely equal values. — `requirements.sdk.graph.agent-calls.vet_answer` explicitly requires callbacks to receive the same `&R`. `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_collects_corrections_and_rechecks_every_callback]` only observes copied boolean values; its third callback ignores the argument. `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_preserves_domain_errors_and_skips_later_callbacks]` ignores all callback arguments. Independently reconstructing or cloning the decoded result for each callback would satisfy these assertions while violating the same-reference obligation. A shared reference-identity observation across callbacks would distinguish this behavior. Targeted discovery found no test asserting that identity; `crates/trust-but-verify/src/agent/tests.rs#fn[one_submission_accepts_only_its_value_and_skips_other_calls_and_prose]` registers no callbacks and cannot close this gap.\n\nAdd a marked test asserting that all callbacks for a decoded submission receive the same referenced result instance, not merely equal values. — `requirements.sdk.graph.agent-calls.vet_answer` explicitly requires callbacks to receive the same `&R`. `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_collects_corrections_and_rechecks_every_callback]` only observes copied boolean values; its third callback ignores the argument. `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_preserves_domain_errors_and_skips_later_callbacks]` ignores all callback arguments. Independently reconstructing or cloning the decoded result for each callback would satisfy these assertions while violating the same-reference obligation. A shared reference-identity observation across callbacks would distinguish this behavior. Targeted discovery found no test asserting that identity; `crates/trust-but-verify/src/agent/tests.rs#fn[one_submission_accepts_only_its_value_and_skips_other_calls_and_prose]` registers no callbacks and cannot close this gap.",
+  "references": "1df7fc826af8b3da06f7a05ac68826c91fb940edbb6d2f26fd85a8321a502b06",
   "inputs": [
     {
       "requirements": "requirements.sdk.graph.agent-calls.vet_answer",
@@ -34,6 +34,73 @@
       "file": "crates/trust-but-verify/src/agent/tests.rs",
       "item": "fn[vetting_preserves_domain_errors_and_skips_later_callbacks]",
       "hash": "1cc1cd808a680c101b6adac1fdae4aafdbc30efc837b75d6736e27bf31ff735a"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[vet_answer]",
+      "hash": "edbb68fcf0aa659ac3f79d6222ff6665aae046e9e8965d414cfec3cd8bc64428"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]",
+      "hash": "9e4b5ea6e2f69024c28d89449ff56e32dad5ef953614bef0d5f48fe6ea190398"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "type[Vet]",
+      "hash": "2b6ed3dd442fe5ccbd6cfa67a25ddc28d48453712d2d11082bb8d2b02422236d"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "struct[Ask]",
+      "hash": "b38a7967586a6b57f32ac9441bea1003e46964014583c1dbc2797f9896771465"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1",
+      "hash": "b73d3ac6384cef9aea1d12626f08adef0fccf4bb797b731ed84041ccf0ea98e8"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro[await_phase]",
+      "hash": "8380f0027b0bf5c0f5908e181e1f69c8f1ea3a9dc2c77556be30d47cc152b84d"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro@0541b668e173",
+      "hash": "0541b668e17328ea03bcea26c84b8ba0d033a8e4e79a8b4983dffadf0126cffa"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro@5781c4abb394",
+      "hash": "5781c4abb394b89553efd9c5558d9526bebec071676accc0fa6d63b012625b42"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[into_node_phase]",
+      "hash": "ebb52a7de2d27341a7738e6d03b87e4e6af5ee75aa66e4889138e91de9f2347f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "fn[one_submission_accepts_only_its_value_and_skips_other_calls_and_prose]",
+      "hash": "2c2b5c2c8cf940d96c5ae7cdec068751ae01fbcdbba6c0fef96a48c27c8051bc"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "fn[typed_submission_references_resolve_and_invalid_results_are_agent_errors]",
+      "hash": "ddd3b03441ab9cd50df733d7f1ff28bdd5a224fa49a2ea82050a34f03a1d4f2e"
+    }
+  ],
+  "corrections": [
+    {
+      "kind": "manual",
+      "instruction": "Extend the vetting tests with a shared invocation trace and assert the complete callback registration order on each submission, including the callbacks before an error.",
+      "rationale": "Structural check:\nThe structural obligations of `requirements.sdk.graph.agent-calls.vet_answer` are supported. `crates/trust-but-verify/src/procedure.rs#impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[vet_answer]` accepts an independent `FnMut(&R) -> Result<VetResult, D::Error>` and appends its boxed value. Its phase-generic implementation makes it available in both builder phases. `crates/trust-but-verify/src/procedure.rs#type[Vet]` and `crates/trust-but-verify/src/procedure.rs#struct[Ask]` store these owned callbacks in an ordered vector; `crates/trust-but-verify/src/procedure.rs#impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[into_node_phase]` moves that vector intact across the phase transition.\n\n`crates/trust-but-verify/src/procedure.rs#impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]` moves the callbacks outside the submission closure, iterates them mutably against the same borrowed decoded answer, and propagates callback errors through `AgentError::Domain` to `ValidationError::Graph` without converting the domain error. `crates/trust-but-verify/src/procedure.rs#macro[await_phase]` delegates awaiting to `execute` with output `Result<R, ValidationError<D::Error>>`; its two invocations cover both phases.\n\nThe supplied tests `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_collects_corrections_and_rechecks_every_callback]` and `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_preserves_domain_errors_and_skips_later_callbacks]` explicitly exercise phased registration, retained callback state, corrections, and domain-error propagation. No structural gap was found. Actual conversation termination and other observable runtime obligations remain subject to the independent behavioral assessment; this structural determination does not certify those outcomes.\n\nBehavioral check:\nExtend the vetting tests with a shared invocation trace and assert the complete callback registration order on each submission, including the callbacks before an error. — `requirements.sdk.graph.agent-calls.vet_answer` requires registration-order invocation for every decoded submission. In `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_collects_corrections_and_rechecks_every_callback]`, the correction feedback checks the relative order of the second and third callbacks, but `seen == [false, true]` does not establish where the first callback runs relative to either. Running the second and third callbacks before the first would pass. In `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_preserves_domain_errors_and_skips_later_callbacks]`, the earlier correction callback has no observable assertion that it ran: skipping it and invoking the error callback first would also pass. The tests do cover retained mutable state, registration in both builder phases, stopping before the later panic, returning the domain error with code 42, and ending without another provider request, but do not fully enforce registration order. Targeted discovery found no additional ordering assertion.\n\nAdd a marked test asserting that all callbacks for a decoded submission receive the same referenced result instance, not merely equal values. — `requirements.sdk.graph.agent-calls.vet_answer` explicitly requires callbacks to receive the same `&R`. `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_collects_corrections_and_rechecks_every_callback]` only observes copied boolean values; its third callback ignores the argument. `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_preserves_domain_errors_and_skips_later_callbacks]` ignores all callback arguments. Independently reconstructing or cloning the decoded result for each callback would satisfy these assertions while violating the same-reference obligation. A shared reference-identity observation across callbacks would distinguish this behavior. Targeted discovery found no test asserting that identity; `crates/trust-but-verify/src/agent/tests.rs#fn[one_submission_accepts_only_its_value_and_skips_other_calls_and_prose]` registers no callbacks and cannot close this gap."
+    },
+    {
+      "kind": "manual",
+      "instruction": "Add a marked test asserting that all callbacks for a decoded submission receive the same referenced result instance, not merely equal values.",
+      "rationale": "`requirements.sdk.graph.agent-calls.vet_answer` explicitly requires callbacks to receive the same `&R`. `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_collects_corrections_and_rechecks_every_callback]` only observes copied boolean values; its third callback ignores the argument. `crates/trust-but-verify/src/agent/tests.rs#fn[vetting_preserves_domain_errors_and_skips_later_callbacks]` ignores all callback arguments. Independently reconstructing or cloning the decoded result for each callback would satisfy these assertions while violating the same-reference obligation. A shared reference-identity observation across callbacks would distinguish this behavior. Targeted discovery found no test asserting that identity; `crates/trust-but-verify/src/agent/tests.rs#fn[one_submission_accepts_only_its_value_and_skips_other_calls_and_prose]` registers no callbacks and cannot close this gap."
     }
   ],
   "format_version": 1,
@@ -46,7 +113,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "d1f0c598d845c175e2ba4b01807f8056899b1bdecedcc1375ca6eb8ec3213049"
+          "value": "1df7fc826af8b3da06f7a05ac68826c91fb940edbb6d2f26fd85a8321a502b06"
         }
       ]
     },
@@ -58,7 +125,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "aa288ffea940eba4c4fa0ab2a9679903b443c70da7086ed8f7b427bac49f4d3a"
+          "value": "6891e88423cdd37a9bd54226f9650eca597b18e88a281f19b1f7d32321753893"
         }
       ]
     },
@@ -104,6 +171,193 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "eed232332253f47c8c0b3d1c76436ef5db72ec8347c49068aa9ea3706feeadc7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[vet_answer]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "edbb68fcf0aa659ac3f79d6222ff6665aae046e9e8965d414cfec3cd8bc64428"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9e4b5ea6e2f69024c28d89449ff56e32dad5ef953614bef0d5f48fe6ea190398"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "type[Vet]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2b6ed3dd442fe5ccbd6cfa67a25ddc28d48453712d2d11082bb8d2b02422236d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "struct[Ask]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b38a7967586a6b57f32ac9441bea1003e46964014583c1dbc2797f9896771465"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "180ab8720a9d4d6a628bd015b914a632495dc720a5771858bf5680d6a7116032"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro[await_phase]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8380f0027b0bf5c0f5908e181e1f69c8f1ea3a9dc2c77556be30d47cc152b84d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro@0541b668e173"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "0541b668e17328ea03bcea26c84b8ba0d033a8e4e79a8b4983dffadf0126cffa"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro@5781c4abb394"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5781c4abb394b89553efd9c5558d9526bebec071676accc0fa6d63b012625b42"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#1/fn[into_node_phase]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ebb52a7de2d27341a7738e6d03b87e4e6af5ee75aa66e4889138e91de9f2347f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "fn[one_submission_accepts_only_its_value_and_skips_other_calls_and_prose]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2c2b5c2c8cf940d96c5ae7cdec068751ae01fbcdbba6c0fef96a48c27c8051bc"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "fn[typed_submission_references_resolve_and_invalid_results_are_agent_errors]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ddd3b03441ab9cd50df733d7f1ff28bdd5a224fa49a2ea82050a34f03a1d4f2e"
         }
       ]
     }

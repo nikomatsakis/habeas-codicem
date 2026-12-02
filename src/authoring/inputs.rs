@@ -54,6 +54,7 @@ pub(crate) struct AssessmentSources {
     /// containing implementation into the model conversation.
     acknowledgments: Vec<Value>,
     mandatory: Vec<Value>,
+    pub(crate) behavioral_inputs: Option<Vec<Value>>,
     /// The state of each issue a `{fixme}` in each mandatory input names,
     /// supplied to the model with the input but never recorded.
     issue_states: Vec<Vec<(String, &'static str)>>,
@@ -174,20 +175,18 @@ impl AssessmentSources {
         let subject_node = crate::sdk::HabeasNode::Requirement(id);
         let reference_set = crate::evidence::digest_definition_entries(subject, entries);
         // {impl}`requirements.authoring.structural_inputs`
-        // :::{fixme} requirements.authoring.structural_inputs
-        // :github: nikomatsakis/habeas-codicem#51
-        // Implementation roots are mandatory only in the exclusive structural
-        // mode. Mixed requirements omit them from the initial bundle even though
-        // their independent structural check needs them. Input tests assert the
-        // accepted compromise and do not yet verify the full mixed-input contract.
-        // :::
-        // Structural review receives implementation roots, while test review
-        // retains on-demand implementation reads.
+        // Structural and behavioral checks have distinct initial source sets.
+        let mut behavioral_selectors = selectors.clone();
         for reference in references.iter().filter(|reference| {
             reference.name == subject_name
                 && matches!(reference.kind, ReferenceKind::Impl | ReferenceKind::Test)
         }) {
             let selector = reference_selector(&root, &definitions, &outlines, reference)?;
+            if reference.kind == ReferenceKind::Test
+                || matches!(selector, InputSelector::Requirements { .. })
+            {
+                insert_selector(&mut behavioral_selectors, selector.clone());
+            }
             if structural
                 || reference.kind == ReferenceKind::Test
                 || matches!(selector, InputSelector::Requirements { .. })
@@ -217,6 +216,9 @@ impl AssessmentSources {
                         ),
                     )
                 })?;
+            if anchor.kind == ReferenceKind::Test {
+                insert_selector(&mut behavioral_selectors, selector.clone());
+            }
             if structural || anchor.kind == ReferenceKind::Test {
                 insert_selector(&mut selectors, selector);
             }
@@ -250,6 +252,46 @@ impl AssessmentSources {
         }
         // The dependency collector receives bodies separately so Markdown and
         // non-Markdown reference-literal rules keep their source semantics.
+        let behavioral_inputs = if structural {
+            let mut inputs = behavioral_selectors
+                .iter()
+                .map(|selector| source_input(&root, &access, definitions, &outlines, selector))
+                .collect::<io::Result<Vec<_>>>()?;
+            let terms = crate::terms::dependencies(
+                &root,
+                definitions,
+                &outlines,
+                json!({"inputs": inputs, "acknowledgments": acknowledgments})
+                    .as_object()
+                    .unwrap(),
+                Some(&subject.text),
+            )
+            .map_err(io::Error::other)?;
+            for definition in terms {
+                let input = source_input(
+                    &root,
+                    &access,
+                    definitions,
+                    &outlines,
+                    &InputSelector::Definition { definition },
+                )?;
+                if !inputs.contains(&input) {
+                    inputs.push(input);
+                }
+            }
+            inputs.extend(builtins.iter().map(|name| builtin_input(name)));
+            let states = crate::github::input_issue_states(
+                &root,
+                &outlines,
+                &github,
+                references,
+                definitions,
+                &inputs,
+            );
+            Some(model_inputs_with_issues(&inputs, &states))
+        } else {
+            None
+        };
         let dependencies = crate::terms::dependencies(
             &root,
             &definitions,
@@ -324,6 +366,7 @@ impl AssessmentSources {
             reference_set,
             acknowledgments,
             mandatory,
+            behavioral_inputs,
             issue_states,
             github,
             recorded: Vec::new(),
@@ -428,6 +471,7 @@ impl AssessmentSources {
             reference_set: String::new(),
             acknowledgments: Vec::new(),
             mandatory,
+            behavioral_inputs: None,
             issue_states,
             github,
             recorded: Vec::new(),
@@ -545,6 +589,7 @@ impl AssessmentSources {
             reference_set: String::new(),
             acknowledgments: Vec::new(),
             mandatory,
+            behavioral_inputs: None,
             issue_states,
             github,
             recorded: Vec::new(),
@@ -577,27 +622,7 @@ impl AssessmentSources {
     // {impl}`requirements.authoring.github_reads`
     // {impl}`requirements.authoring.mandatory_inputs`
     pub(crate) fn model_mandatory_inputs(&self) -> Vec<Value> {
-        self.mandatory
-            .iter()
-            .zip(
-                self.issue_states
-                    .iter()
-                    .chain(std::iter::repeat(&Vec::new())),
-            )
-            .map(|(input, states)| {
-                let mut input = input.clone();
-                if let (false, Some(object)) = (states.is_empty(), input.as_object_mut()) {
-                    object.insert(
-                        "github_issues".to_owned(),
-                        states
-                            .iter()
-                            .map(|(issue, state)| json!({"issue": issue, "state": state}))
-                            .collect(),
-                    );
-                }
-                input
-            })
-            .collect()
+        model_inputs_with_issues(&self.mandatory, &self.issue_states)
     }
 
     /// Inputs recorded as evidence: outline inputs keep only their file,
@@ -774,6 +799,32 @@ fn definition_inputs(
         source_input(root, access, definitions, outlines, &selector)
     })
     .collect()
+}
+
+// {impl}`requirements.authoring.github_reads`
+fn model_inputs_with_issues(
+    inputs: &[Value],
+    issue_states: &[Vec<(String, &'static str)>],
+) -> Vec<Value> {
+    inputs
+        .iter()
+        .enumerate()
+        .map(|(i, input)| {
+            let mut input = input.clone();
+            if let Some(states) = issue_states.get(i).filter(|states| !states.is_empty())
+                && let Some(object) = input.as_object_mut()
+            {
+                object.insert(
+                    "github_issues".to_owned(),
+                    states
+                        .iter()
+                        .map(|(issue, state)| json!({"issue":issue,"state":state}))
+                        .collect(),
+                );
+            }
+            input
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -998,7 +1049,7 @@ pub(crate) mod tests {
         let inputs = sources.mandatory_inputs();
         assert!(sources.recorded_inputs().is_empty());
         assert!(
-            !inputs
+            inputs
                 .iter()
                 .any(|input| input["item"] == "impl[Thing]/fn[run]")
         );
@@ -1346,7 +1397,7 @@ pub(crate) mod tests {
         assert!(has_requirements("requirements.ready"));
         assert!(has_requirements("requirements.base"), "{inputs:#?}");
         assert!(has_requirements("requirements.tester"), "{inputs:#?}");
-        assert!(!has_item("fn[run]"), "{inputs:#?}");
+        assert!(has_item("fn[run]"), "{inputs:#?}");
         assert!(has_item("fn[check]"), "{inputs:#?}");
         assert!(!has_item("fn[helper]"), "{inputs:#?}");
         assert!(!has_requirements("requirements.citer"), "{inputs:#?}");
@@ -1800,7 +1851,7 @@ pub(crate) mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        assert_eq!(items.len(), 2);
+        assert_eq!(items.len(), 3);
         assert_eq!(items[0].0, "docs/guide.md");
         assert!(
             items[0].1.starts_with("section[Usage]/paragraph@"),
@@ -1808,6 +1859,7 @@ pub(crate) mod tests {
         );
         // A plain-text file contributes the complete file.
         assert_eq!(items[1], ("notes.txt", ""));
+        assert_eq!(items[2], ("src/lib.rs", "mod[inner]"));
         let acknowledgments = sources.model_acknowledgments();
         assert_eq!(acknowledgments.len(), 1, "{acknowledgments:#?}");
         assert_eq!(acknowledgments[0]["file"], "src/lib.rs");

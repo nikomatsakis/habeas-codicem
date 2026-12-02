@@ -1,8 +1,8 @@
 {
   "requirement": "Each validator owns its usage counters and updates them through an exclusive borrow. The borrowed domain supplies the shared node identities, outline snapshots, and agent configuration under {cite}`requirements.sdk.validation-cache.cache`.\n\n```rust,ignore\npub struct Validator<'d, D: Domain> { /* private fields */ }\n```",
-  "determination": true,
-  "rationale": "Obligations in `requirements.sdk.graph.running-criteria.Validator`: (a) each validator owns its own usage counters; (b) counters are updated through an exclusive borrow; (c) the borrowed domain supplies the shared node identities, outline snapshots and agent configuration, per the cited `requirements.sdk.validation-cache.cache`. The cited requirement is context only, and I did not reassess its tests. The struct (`crates/trust-but-verify/src/graph.rs#struct[Validator]`) just holds `&'d D` and a `UsageStats`.\n\n(a) Owned counters:\n- `agent_executions_isolate_conversations_and_dependency_traces` creates two validators on one graph and runs them concurrently. It asserts that each validator's `usage().attempts` is 3 and that per-tool call counts are 1 and 1. The shared `cache.usage()` totals are 6 attempts and 2 calls per tool, and tool `result_bytes` equal the sum of the two validators' values. A validator that shared counters would fail these assertions.\n- `validators_keep_measured_tokens_after_failed_attempts_and_evidence_reuse` asserts that a validator's usage equals the cache totals after successful, retried and failed attempts. It also asserts that a freshly created `Validator::new(&graph)` starts at zero for every counter and for `tools`.\n\n(b) Exclusive borrow: both tests pass `&mut validator` to `verify_with_agent`, which is how counters are updated. This is a compile-time property, and the public API test (`public_exports_match_the_appendix`) checks the exported `Validator<'d, D>` shape and that the consumer crate compiles against it. No runtime test is needed.\n\n(c) Domain-supplied shared state: both tests build questions and evidence from `graph.cache().intern_node`. Evidence stored by a fresh validator is loaded back through the graph's records, and the dependency lists reflect the domain's node fingerprints. The cache-level usage totals aggregate across validators on the same domain, which shows the shared cache is used. The struct has no conditional logic of its own for these points.\n\nI found no unresolved gap.",
-  "references": "6df1da0653d2f28663f0d0bf65b360bf3827238f8dbaf51dbe5b7b074b004c98",
+  "determination": false,
+  "rationale": "Add a compile-fail test, marked for `requirements.sdk.graph.running-criteria.Validator`, showing that usage-producing execution cannot run through a shared borrow of a validator (and retain a positive mutable-borrow execution test). — Structural check:\nThe structural obligations of `requirements.sdk.graph.running-criteria.Validator` are supported. `crates/trust-but-verify/src/graph.rs#struct[Validator]` declares the specified public `Validator<'d, D: Domain>` with private fields: a borrowed `&'d D` and an owned `UsageStats`. `crates/trust-but-verify/src/graph.rs#struct[UsageStats]` contains value counters and an owned map, rather than shared counter storage. `crates/trust-but-verify/src/graph.rs#impl[Validator<'d,%20D>]/fn[new]` initializes that owned state. Its `fn[execute]` requires `&mut self` and lends `&mut self.usage` to the execution context; `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d,%20D>]#2/fn[update_usage]` updates through that exclusive borrow and separately updates domain totals.\n\nThe borrowed domain is retained by `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d,%20D>]#1/fn[configured]`. Shared facilities belong to `crates/trust-but-verify/src/domain.rs#struct[ValidationCache]`, not the validator: node identities, outline snapshots, and agent configuration. Source identity access in `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'_,%20D>]/fn[read_source]` and configured-agent selection in `crates/trust-but-verify/src/procedure.rs#impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]` use the domain cache. The cited `requirements.sdk.validation-cache.cache` supplies the shared-cache contract; it is context, not an additional requirement assessed in full here.\n\nThe supplied tests `crates/trust-but-verify/src/agent/tests.rs#fn[agent_executions_isolate_conversations_and_dependency_traces]` and `crates/trust-but-verify/src/agent/tests.rs#fn[validators_keep_measured_tokens_after_failed_attempts_and_evidence_reuse]` explicitly exercise separate validator counters and domain totals. No structural gap was found. This determination does not independently certify runtime outcomes or replace the requirement's behavioral assessment.\n\nBehavioral check:\nAdd a compile-fail test, marked for `requirements.sdk.graph.running-criteria.Validator`, showing that usage-producing execution cannot run through a shared borrow of a validator (and retain a positive mutable-borrow execution test). — The subject requires validators to update their counters through an exclusive borrow. `crates/trust-but-verify/src/agent/tests.rs#fn[agent_executions_isolate_conversations_and_dependency_traces]` checks separate per-validator attempt and tool totals and their aggregate; `crates/trust-but-verify/src/agent/tests.rs#fn[validators_keep_measured_tokens_after_failed_attempts_and_evidence_reuse]` checks token/counter updates across failures and fresh-validator isolation. However, both supply mutable borrows, so neither rejects an API that also permits usage updates through shared borrows using interior mutability. The export-inventory assertions in `crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]` do not enforce receiver exclusivity either. Targeted searches for exclusive-borrow and compile-fail tests found no corresponding negative test. I inspected `crates/trust-but-verify/src/graph.rs#struct[Validator]` and `crates/trust-but-verify/src/graph.rs#impl[Validator<'d,%20D>]/fn[execute]` specifically to distinguish counter ownership from exclusive update access: owning a `UsageStats` field and executing through `&mut self` explains why the positive tests compile, but does not make those tests enforce the exclusive-borrow obligation. This is an access restriction on state-changing counter updates, not an unchanged-value forwarding exemption.",
+  "references": "f039a330ca390e095c2e8fe413e5cdacbf99ee1ba305e3af88c28f887e49e294",
   "inputs": [
     {
       "requirements": "requirements.sdk.graph.running-criteria.Validator",
@@ -52,14 +52,71 @@
       "hash": "52c15d1d0e93301c4d527c00d5c2b47d2c8be8114c9e65409e2746298fcc75e3"
     },
     {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "struct[Validator]",
+      "hash": "d90727e1b0872aad81bb82e69b079f8a1c110387ba7e0fd7b3f7e9057d44543e"
+    },
+    {
       "file": "crates/trust-but-verify/tests/public_api.rs",
       "item": "fn[public_exports_match_the_appendix]",
       "hash": "7576dea08ee618ebb4ab58c7f1b057c556811667c761079237866edf2fa38145"
     },
     {
       "file": "crates/trust-but-verify/src/graph.rs",
-      "item": "struct[Validator]",
-      "hash": "d90727e1b0872aad81bb82e69b079f8a1c110387ba7e0fd7b3f7e9057d44543e"
+      "item": "impl[Validator<'d,%20D>]",
+      "hash": "b0f656a02b20c0657301df49f956c66c6ba1bf7151c140c950a769fc202dfdf3"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[Validator<'d,%20D>]/fn[execute]",
+      "hash": "807a5015afd77dd876f866ed3e422875eef8103383fe82adb04d64b7c839be51"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[Validator<'d,%20D>]/fn[new]",
+      "hash": "7e247bfebce520f9b910d850f6d4a41b894e8e6927ea9872cb6ce26acb35efee"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "struct[UsageStats]",
+      "hash": "47585df12ee63f2905fabc2be40e0f34ccfdb0f88fa577b947a66176c34112e1"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#1/fn[configured]",
+      "hash": "8949a12bea88991a132561dd361e084ad980bf948bac22ff87626e6f06e47116"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "struct[ValidationCache]",
+      "hash": "59a1685bcb72103a9b5f6dd2487d6a9ae1fc23b25867b10188cb310a34c24128"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#2/fn[update_usage]",
+      "hash": "974d173b1030308bda89861b3531381e857bf60d7bfa45a00eca6055a6a620e4"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'_,%20D>]/fn[read_source]",
+      "hash": "629b640874f77578a312dd7f8f8b643adfda5c1595bb1d46cf3c8edcf1f39ae5"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]",
+      "hash": "9e4b5ea6e2f69024c28d89449ff56e32dad5ef953614bef0d5f48fe6ea190398"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/configured.rs",
+      "item": "mod[tests]/fn[configured_agent_uses_domain_source_tools_in_independent_executions]",
+      "hash": "1987438e1b234fc55d163ccd783690074b80a2d13eda695d192723d1dbba223d"
+    }
+  ],
+  "corrections": [
+    {
+      "kind": "manual",
+      "instruction": "Add a compile-fail test, marked for `requirements.sdk.graph.running-criteria.Validator`, showing that usage-producing execution cannot run through a shared borrow of a validator (and retain a positive mutable-borrow execution test).",
+      "rationale": "Structural check:\nThe structural obligations of `requirements.sdk.graph.running-criteria.Validator` are supported. `crates/trust-but-verify/src/graph.rs#struct[Validator]` declares the specified public `Validator<'d, D: Domain>` with private fields: a borrowed `&'d D` and an owned `UsageStats`. `crates/trust-but-verify/src/graph.rs#struct[UsageStats]` contains value counters and an owned map, rather than shared counter storage. `crates/trust-but-verify/src/graph.rs#impl[Validator<'d,%20D>]/fn[new]` initializes that owned state. Its `fn[execute]` requires `&mut self` and lends `&mut self.usage` to the execution context; `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d,%20D>]#2/fn[update_usage]` updates through that exclusive borrow and separately updates domain totals.\n\nThe borrowed domain is retained by `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d,%20D>]#1/fn[configured]`. Shared facilities belong to `crates/trust-but-verify/src/domain.rs#struct[ValidationCache]`, not the validator: node identities, outline snapshots, and agent configuration. Source identity access in `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'_,%20D>]/fn[read_source]` and configured-agent selection in `crates/trust-but-verify/src/procedure.rs#impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]` use the domain cache. The cited `requirements.sdk.validation-cache.cache` supplies the shared-cache contract; it is context, not an additional requirement assessed in full here.\n\nThe supplied tests `crates/trust-but-verify/src/agent/tests.rs#fn[agent_executions_isolate_conversations_and_dependency_traces]` and `crates/trust-but-verify/src/agent/tests.rs#fn[validators_keep_measured_tokens_after_failed_attempts_and_evidence_reuse]` explicitly exercise separate validator counters and domain totals. No structural gap was found. This determination does not independently certify runtime outcomes or replace the requirement's behavioral assessment.\n\nBehavioral check:\nAdd a compile-fail test, marked for `requirements.sdk.graph.running-criteria.Validator`, showing that usage-producing execution cannot run through a shared borrow of a validator (and retain a positive mutable-borrow execution test). — The subject requires validators to update their counters through an exclusive borrow. `crates/trust-but-verify/src/agent/tests.rs#fn[agent_executions_isolate_conversations_and_dependency_traces]` checks separate per-validator attempt and tool totals and their aggregate; `crates/trust-but-verify/src/agent/tests.rs#fn[validators_keep_measured_tokens_after_failed_attempts_and_evidence_reuse]` checks token/counter updates across failures and fresh-validator isolation. However, both supply mutable borrows, so neither rejects an API that also permits usage updates through shared borrows using interior mutability. The export-inventory assertions in `crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]` do not enforce receiver exclusivity either. Targeted searches for exclusive-borrow and compile-fail tests found no corresponding negative test. I inspected `crates/trust-but-verify/src/graph.rs#struct[Validator]` and `crates/trust-but-verify/src/graph.rs#impl[Validator<'d,%20D>]/fn[execute]` specifically to distinguish counter ownership from exclusive update access: owning a `UsageStats` field and executing through `&mut self` explains why the positive tests compile, but does not make those tests enforce the exclusive-borrow obligation. This is an access restriction on state-changing counter updates, not an unchanged-value forwarding exemption."
     }
   ],
   "format_version": 1,
@@ -72,7 +129,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "6df1da0653d2f28663f0d0bf65b360bf3827238f8dbaf51dbe5b7b074b004c98"
+          "value": "f039a330ca390e095c2e8fe413e5cdacbf99ee1ba305e3af88c28f887e49e294"
         }
       ]
     },
@@ -84,7 +141,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "580c889d78ee42ae3155211e2aefaa1029426197b36ec8b587b278e7dc1d2256"
+          "value": "153375e8fb136e17b9d8824437e85f3cd50fe6279e46f1aa25349fa8923b3346"
         }
       ]
     },
@@ -150,6 +207,23 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "struct[Validator]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d90727e1b0872aad81bb82e69b079f8a1c110387ba7e0fd7b3f7e9057d44543e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "crates/trust-but-verify/tests/public_api.rs"
             },
             "selector": "fn[public_exports_match_the_appendix]"
@@ -158,6 +232,159 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "7576dea08ee618ebb4ab58c7f1b057c556811667c761079237866edf2fa38145"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Validator<'d,%20D>]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "dfda110d94e47afdb5faab0bfe6c49244f855edd74bb2fcbe3d5d6a4cb536c23"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Validator<'d,%20D>]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "807a5015afd77dd876f866ed3e422875eef8103383fe82adb04d64b7c839be51"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Validator<'d,%20D>]/fn[new]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7e247bfebce520f9b910d850f6d4a41b894e8e6927ea9872cb6ce26acb35efee"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "struct[UsageStats]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "47585df12ee63f2905fabc2be40e0f34ccfdb0f88fa577b947a66176c34112e1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#1/fn[configured]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8949a12bea88991a132561dd361e084ad980bf948bac22ff87626e6f06e47116"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "struct[ValidationCache]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "59a1685bcb72103a9b5f6dd2487d6a9ae1fc23b25867b10188cb310a34c24128"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[update_usage]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "974d173b1030308bda89861b3531381e857bf60d7bfa45a00eca6055a6a620e4"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'_,%20D>]/fn[read_source]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "629b640874f77578a312dd7f8f8b643adfda5c1595bb1d46cf3c8edcf1f39ae5"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9e4b5ea6e2f69024c28d89449ff56e32dad5ef953614bef0d5f48fe6ea190398"
         }
       ]
     },
@@ -179,26 +406,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/src/graph.rs"
+              "location": "crates/trust-but-verify/src/agent/configured.rs"
             },
-            "selector": "struct[Validator]"
+            "selector": "mod[tests]/fn[configured_agent_uses_domain_source_tools_in_independent_executions]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "d90727e1b0872aad81bb82e69b079f8a1c110387ba7e0fd7b3f7e9057d44543e"
-        }
-      ]
-    },
-    {
-      "OutgoingEdges": [
-        {
-          "Requirement": "requirements.sdk.graph.running-criteria.Validator"
-        },
-        "Tests",
-        {
-          "scheme": "node-path-set-sha256-v1",
-          "value": "1c7707a18cf10425c3355771af9960a9139997eadc714b966b28b38b5f59b464"
+          "value": "9aecd7fe3e2f3198325a4ee3e8f765f956c64fc90fec67e561dc806f6aa183e8"
         }
       ]
     }

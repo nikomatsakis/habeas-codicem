@@ -2338,6 +2338,116 @@ mod tests {
         }
     }
 
+    // {test}`requirements.test-coverage.processes.progress`
+    #[cfg(unix)]
+    #[test]
+    fn attempt_progress_waits_for_child_profile_conversion() {
+        use std::os::unix::fs::PermissionsExt;
+        for child_fails in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let run_directory = temp.path().join("run");
+            let root = run_directory.as_path();
+            let dir = root.join("attempts/one");
+            fs::create_dir_all(&dir).unwrap();
+            for pid in [1, 2] {
+                fs::write(dir.join(format!("{pid}-profile.profraw")), "fixture").unwrap();
+            }
+            let profdata = root.join("profdata");
+            fs::write(&profdata, "#!/bin/sh\nexit 0\n").unwrap();
+            let cov = root.join("cov");
+            fs::write(
+                &cov,
+                r#"#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+case "$*" in
+  *2.profdata*)
+    touch child_waiting
+    while [ ! -f release ]; do sleep 0.01; done
+    if [ -f fail_child ]; then exit 1; fi
+    ;;
+  *) touch parent_done ;;
+esac
+case "$*" in
+  *-format=lcov*) exit 0 ;;
+  *) printf '%s' '{"data":[]}' ;;
+esac
+"#,
+            )
+            .unwrap();
+            for path in [&profdata, &cov] {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            if child_fails {
+                fs::write(root.join("fail_child"), "").unwrap();
+            }
+            let attempt = Attempt {
+                id: "one".into(),
+                binary: "fixture".into(),
+                test: "parent".into(),
+                attempt: "1".into(),
+                started: 0,
+                pid: 1,
+                command: vec![],
+                outcome: "success".into(),
+                processes: vec![],
+                diagnostics: vec![],
+            };
+            super::super::store::fixtures::save(&root.join("run.json"), &serde_json::json!({"id":"run", "configuration":"fixture", "selection":[{"binary":"fixture", "test":"parent"}]})).unwrap();
+            super::super::store::fixtures::save(&dir.join("attempt.json"), &attempt).unwrap();
+            let completed = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                let worker = scope.spawn(|| {
+                    parallel_collect(
+                        &[attempt],
+                        1,
+                        |a| {
+                            finish_attempt(
+                                a.clone(),
+                                root,
+                                &[Map {
+                                    path: "fake-map".into(),
+                                    binary_ids: vec![],
+                                }],
+                                &cov,
+                                &profdata,
+                                root,
+                                &BTreeMap::new(),
+                            )
+                            .unwrap()
+                        },
+                        |_| {
+                            completed.fetch_add(1, Ordering::SeqCst);
+                        },
+                    )
+                });
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while !root.join("child_waiting").exists() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let reached_child = root.join("child_waiting").exists();
+                let parent_done = root.join("parent_done").exists();
+                let before = completed.load(Ordering::SeqCst);
+                fs::write(root.join("release"), "").unwrap();
+                let result = worker.join().unwrap();
+                assert!(reached_child && parent_done);
+                assert_eq!(
+                    before, 0,
+                    "a parent's conversion does not complete its child's work"
+                );
+                assert_eq!(completed.load(Ordering::SeqCst), 1);
+                assert_eq!(result, vec![!child_fails]);
+            });
+            let saved: Attempt =
+                super::super::store::fixtures::load(&dir.join("attempt.json")).unwrap();
+            assert_eq!(saved.processes.len(), 2);
+            assert!(saved.processes[0].diagnostic.is_none());
+            assert_eq!(saved.processes[1].diagnostic.is_some(), child_fails);
+            for pid in [1, 2] {
+                assert!(dir.join(format!("{pid}-profile.profraw")).exists());
+            }
+        }
+    }
+
     // {test}`requirements.test-coverage.storage.outcomes`
     #[test]
     fn empty_conversion_starts_no_work_and_reports_no_completions() {

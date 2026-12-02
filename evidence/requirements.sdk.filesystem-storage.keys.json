@@ -1,8 +1,8 @@
 {
   "requirement": "For each `NodePath` segment, the helper uses `s` followed by the lowercase\nhexadecimal encoding of that segment's UTF-8 bytes as a directory component.\nAfter the encoded source components it inserts a literal `criteria` directory,\nthen encodes the `CriterionPath` segments by the same rule and stores\n`record.json` inside the resulting directory under the configured root.\nThe unencoded separator preserves the source/criterion boundary: encoded\nsegments always begin with `s`. An empty source or criterion adds no components\nfor that part; an empty segment selects an `s` directory.\nSegment contents, including slashes and `..`, are encoded as data rather than\ninterpreted as path components. Load and store use the same mapping. If the\nfilesystem cannot represent that path, the operation returns an I/O error\nwithout truncating or otherwise changing the mapping.",
   "determination": true,
-  "rationale": "The three marked tests in `crates/trust-but-verify/tests/storage.rs` cover every obligation in `requirements.sdk.filesystem-storage.keys`. I judged this from the supplied test source and did not read the implementation.\n\n- **Encoding (`s` + lowercase hex of UTF-8 bytes):** `paths_are_injective_and_loading_missing_records_has_no_side_effects` asserts exact `record_path` results. These include `a`/`b` → `s61/s62`, `é` → `sc3a9`, `e\\u{301}` → `s65cc81`, and `\\0` → `s00`. They also include control characters (`s090a0d0f`, which has lowercase `a`, `d` and `f`) and the `\\x01#` vs `\\x12\\x03` pairs. These show that the encoding is per segment and in lowercase hex.\n- **Slashes and `..` are data:** the cases `a/b` → `s612f62`, `..` → `s2e2e` and `../é` → `s2e2e2fc3a9` rule out path interpretation.\n- **Literal `criteria` directory and `record.json`:** every expected path ends in `criteria/.../record.json` under the configured root.\n- **Empty source or criterion adds nothing, and an empty segment gives an `s` directory:** the cases `[]`, `[\"\"]`, `[]/[]` and `[]/[\"\"]` cover these. A source named `criteria` → `s6372697465726961/criteria` shows the unencoded separator stays distinct from data.\n- **Source/criterion boundary:** `source_and_criterion_boundaries_preserve_independent_records` uses pairs such as `a | b,c` against `a,b | c`. It stores a distinct record for each pair and loads each back with the right value. It also asserts that each directory holds only `record.json`.\n- **Load and store use the same mapping:** that test checks `record_path`, a missing load, a store, and a reload. `send_futures_create_missing_roots_and_nested_paths_without_shortening_keys` checks that a store creates the file at `record_path` and that a load returns it.\n- **I/O error without truncating or changing the mapping:** a 4096-character segment gives an encoded component past filesystem name limits. The test asserts `FileStorageError::Io` for both `load` and `store`. It then asserts the root still holds only the single `parent` entry, so nothing was shortened, hashed or partly created.\n\nI found no unacknowledged gaps. No marking gaps exist: all three tests carry `{test}` references to the subject.",
-  "references": "f262a24707fc6dbf3e7128128d93dac6f329acb0cdfdd8094a5fda6dffb1da9f",
+  "rationale": "Structural check:\nThe structural obligations of `requirements.sdk.filesystem-storage.keys` are supported. `crates/trust-but-verify/src/storage.rs#impl[FileEvidenceStorage]/fn[record_path]` starts with the configured root, encodes each source segment's UTF-8 bytes as two-digit lowercase hexadecimal prefixed by `s`, inserts literal `criteria`, applies the same encoding to criterion segments, and appends `record.json`. Empty segment lists add nothing and empty strings produce `s`; segment contents cannot introduce path separators. Both segment accessors return ordered string slices (`crates/trust-but-verify/src/graph.rs#impl[NodePath]/fn[segments]` and `crates/trust-but-verify/src/graph.rs#impl[CriterionPath]/fn[segments]`). The root is retained by `crates/trust-but-verify/src/storage.rs#impl[FileEvidenceStorage]/fn[new]`.\n\n`crates/trust-but-verify/src/storage.rs#impl[FileEvidenceStorage]/fn[load]` and `crates/trust-but-verify/src/storage.rs#impl[FileEvidenceStorage]/fn[store]` both delegate mapping to `record_path`. Store passes that target unchanged through `crates/trust-but-verify/src/storage.rs#fn[write_and_replace]` to `crates/trust-but-verify/src/storage.rs#impl[tempfile::NamedTempFile/TemporaryRecord]/fn[replace]`; there is no alternate shortened mapping.\n\nThe supplied marked tests in `crates/trust-but-verify/tests/storage.rs#fn[paths_are_injective_and_loading_missing_records_has_no_side_effects]`, `crates/trust-but-verify/tests/storage.rs#fn[source_and_criterion_boundaries_preserve_independent_records]`, and `crates/trust-but-verify/tests/storage.rs#fn[send_futures_create_missing_roots_and_nested_paths_without_shortening_keys]` provide relevant mapping, boundary, and overlong-key checks. No structural gap was found. Observable filesystem outcomes and failure behavior remain subject to the independent behavioral assessment; this structural success does not certify those outcomes.\n\nBehavioral check:\nThe tests adequately check `requirements.sdk.filesystem-storage.keys`.\n\n- `crates/trust-but-verify/tests/storage.rs#fn[paths_are_injective_and_loading_missing_records_has_no_side_effects]` asserts exact paths under the configured root for empty sources, empty segments, multiple segments, embedded slashes, `..`, NUL/control bytes, and both composed and decomposed Unicode. Expected components check the `s` prefix, lowercase UTF-8 hexadecimal encoding, literal `criteria` separator, and `record.json` filename. The `criterion` helper supplies an empty criterion.\n- `crates/trust-but-verify/tests/storage.rs#fn[source_and_criterion_boundaries_preserve_independent_records]` asserts exact paths with nonempty criteria, empty criteria and criterion segments, and source/criterion boundary shifts. It includes a source literally named `criteria`, criterion slash/dot/Unicode data, and byte sequences whose encodings must remain distinct on both sides. It stores distinct records, verifies the expected directory contains `record.json`, then loads every record and compares its identifying output. These assertions check actual storage at the specified mapping, agreement between load and store, and independence of the represented keys, rather than only testing a path formatter.\n- `crates/trust-but-verify/tests/storage.rs#fn[send_futures_create_missing_roots_and_nested_paths_without_shortening_keys]` checks nested storage including an interior empty segment and successful retrieval. For an unrepresentably long encoded component, both load and store must return `FileStorageError::Io`; the root-entry count also checks that the failed operation does not introduce a shortened alternative key.\n\nThe requirement's named boundaries and failure case are represented. No testing exemption or delegation is needed, and no adequacy gap was found.",
+  "references": "544cf6f17b467d2b5ca495008aa5ed976920022f6b67d854c1eb0df087957e25",
   "inputs": [
     {
       "requirements": "requirements.sdk.filesystem-storage.keys",
@@ -27,6 +27,11 @@
       ]
     },
     {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "impl[FileEvidenceStorage]/fn[record_path]",
+      "hash": "bc402633bb37560a392f6962f83797e662b6a98d5bca854f69218ebf507fc817"
+    },
+    {
       "file": "crates/trust-but-verify/tests/storage.rs",
       "item": "fn[paths_are_injective_and_loading_missing_records_has_no_side_effects]",
       "hash": "7e8c5492e1c427e77ef904b23ea4ba90d7e0f1f6e413cd366137c4641b1beadd"
@@ -40,6 +45,56 @@
       "file": "crates/trust-but-verify/tests/storage.rs",
       "item": "fn[send_futures_create_missing_roots_and_nested_paths_without_shortening_keys]",
       "hash": "3ca4d3cc10d1dbc78fc46a64fd8e8937014f59393a591bf27d3b0dea36babb0f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "impl[FileEvidenceStorage]/fn[load]",
+      "hash": "1c3452ffe459d4665e01e47228694a4e471b660e8108eaf8bbe90f0f32f6db87"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "impl[FileEvidenceStorage]/fn[store]",
+      "hash": "c5df6fe773df0ffc833ad054f8fd11736fe259d63a4b79066e2f64b90c26a9af"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "struct[FileEvidenceStorage]",
+      "hash": "d096685ec94558a746d6241d96cd243551fbfba0be01a776feb0a667c76d25bd"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "impl[FileEvidenceStorage]/fn[new]",
+      "hash": "395bb192d0c77df2c7ed6b4309c086536c9bc113482d501a564656b4aec72347"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[NodePath]/fn[segments]",
+      "hash": "dfcba084740796d7894debe0e10a0f629eab026455706a353d4dc0331f204271"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[CriterionPath]/fn[segments]",
+      "hash": "dfcba084740796d7894debe0e10a0f629eab026455706a353d4dc0331f204271"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "fn[write_and_replace]",
+      "hash": "589990c2e0793cd01f42904c5fe4f80d34d680b1b22731ab810292133d4d70a0"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "impl[tempfile::NamedTempFile/TemporaryRecord]/fn[replace]",
+      "hash": "7c418435fb29e93814a0b83f6c2287bdb654ffa12ef50433175aeb931a84c149"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/storage.rs",
+      "item": "fn[criterion]",
+      "hash": "cc7ba646f8791ffecfaa8c1dd78e656f6ace8421d1b90b9a87e1b34c29c64c3f"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/storage.rs",
+      "item": "fn[record]",
+      "hash": "cc02916e1be078b0792dbaa96f257c2c9ee062fb80d51ccc01ac0daf00ce9bf8"
     }
   ],
   "format_version": 1,
@@ -52,7 +107,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "f262a24707fc6dbf3e7128128d93dac6f329acb0cdfdd8094a5fda6dffb1da9f"
+          "value": "544cf6f17b467d2b5ca495008aa5ed976920022f6b67d854c1eb0df087957e25"
         }
       ]
     },
@@ -64,7 +119,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "60295b20e003109a695e509ecb7f766d2f2e90e691f479ee3d1484717bd4c26d"
+          "value": "25c3dc22724feb48a2a952c8b8e0cb944408d605de92cddb2932c2ad2e2593f7"
         }
       ]
     },
@@ -76,6 +131,23 @@
         {
           "scheme": "habeas-input-v1",
           "value": "05c3655ab9b6f653bc47b3819260b4ca09d1f20598001558ba4f500e5fade2cd"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "impl[FileEvidenceStorage]/fn[record_path]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "bc402633bb37560a392f6962f83797e662b6a98d5bca854f69218ebf507fc817"
         }
       ]
     },
@@ -127,6 +199,176 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "1a4b3e0fdfeebda1634ec343bbd4eced09190f59507f6a9d6854a82df170a6fa"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "impl[FileEvidenceStorage]/fn[load]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1c3452ffe459d4665e01e47228694a4e471b660e8108eaf8bbe90f0f32f6db87"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "impl[FileEvidenceStorage]/fn[store]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c5df6fe773df0ffc833ad054f8fd11736fe259d63a4b79066e2f64b90c26a9af"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "struct[FileEvidenceStorage]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d096685ec94558a746d6241d96cd243551fbfba0be01a776feb0a667c76d25bd"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "impl[FileEvidenceStorage]/fn[new]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "395bb192d0c77df2c7ed6b4309c086536c9bc113482d501a564656b4aec72347"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[NodePath]/fn[segments]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "dfcba084740796d7894debe0e10a0f629eab026455706a353d4dc0331f204271"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[CriterionPath]/fn[segments]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "dfcba084740796d7894debe0e10a0f629eab026455706a353d4dc0331f204271"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "fn[write_and_replace]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "589990c2e0793cd01f42904c5fe4f80d34d680b1b22731ab810292133d4d70a0"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "impl[tempfile::NamedTempFile/TemporaryRecord]/fn[replace]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7c418435fb29e93814a0b83f6c2287bdb654ffa12ef50433175aeb931a84c149"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/storage.rs"
+            },
+            "selector": "fn[criterion]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cc7ba646f8791ffecfaa8c1dd78e656f6ace8421d1b90b9a87e1b34c29c64c3f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/storage.rs"
+            },
+            "selector": "fn[record]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cc02916e1be078b0792dbaa96f257c2c9ee062fb80d51ccc01ac0daf00ce9bf8"
         }
       ]
     }

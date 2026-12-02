@@ -1,8 +1,8 @@
 {
   "requirement": "Supplies reusable prompt text for an agent request. `contents` may borrow or own the string.\n\nThe SDK implements this trait for the following combinations:\n\n| Value | Rendering |\n| --- | --- |\n| `String` | Use its text directly. |\n| `str` | Use its text directly; `&str` works through the reference implementation. |\n| `&C`, where `C: Context + ?Sized` | Forward to the referenced value. |\n| `[C]` and `Vec<C>`, where `C: Context` | Render elements in order, separated by two newlines. An empty collection renders an empty string. |\n| Heterogeneous tuples of 2 through 12 `Context` values | Render elements in order, separated by two newlines. |\n\nCombinations can nest and preserve repeated elements. Each `.context(value)`\ncall obtains the text once and retains it for both the prefix and its hash,\nwithout retaining a borrow of `value`. The value needs no `Hash`, `Serialize`,\n`Send`, or `Sync` implementation. Repeated calls use the same two-newline\nseparator as combinations. No context calls give the empty prefix and the\nsame fingerprint as an explicitly empty rendered prefix.\n\nThe cache fingerprint hashes the exact UTF-8 prefix delivered to the agent,\nusing a versioned scheme. It preserves order and repetition and uses neither\nobject addresses nor type identities. It identifies this prefix, including the\nquestion; node inputs, the result schema, and the rest of the request are outside\nthat fingerprint.\n\n```rust,ignore\npub trait Context {\n    fn contents(&self) -> Cow<'_, String>;\n}\n```\n\nTrait implementations\n\n```rust,ignore\nimpl Context for str;\nimpl Context for String;\nimpl<A: Context, B: Context> Context for (A, B);\nimpl<A: Context, B: Context, C: Context> Context for (A, B, C);\nimpl<A: Context, B: Context, C: Context, D: Context> Context for (A, B, C, D);\nimpl<A: Context, B: Context, C: Context, D: Context, E: Context> Context for (A, B, C, D, E);\nimpl<A: Context, B: Context, C: Context, D: Context, E: Context, F: Context> Context for (A, B, C, D, E, F);\nimpl<A: Context, B: Context, C: Context, D: Context, E: Context, F: Context, G: Context> Context for (A, B, C, D, E, F, G);\nimpl<A: Context, B: Context, C: Context, D: Context, E: Context, F: Context, G: Context, H: Context> Context for (A, B, C, D, E, F, G, H);\nimpl<A: Context, B: Context, C: Context, D: Context, E: Context, F: Context, G: Context, H: Context, I: Context> Context for (A, B, C, D, E, F, G, H, I);\nimpl<A: Context, B: Context, C: Context, D: Context, E: Context, F: Context, G: Context, H: Context, I: Context, J: Context> Context for (A, B, C, D, E, F, G, H, I, J);\nimpl<A: Context, B: Context, C: Context, D: Context, E: Context, F: Context, G: Context, H: Context, I: Context, J: Context, K: Context> Context for (A, B, C, D, E, F, G, H, I, J, K);\nimpl<A: Context, B: Context, C: Context, D: Context, E: Context, F: Context, G: Context, H: Context, I: Context, J: Context, K: Context, L: Context> Context for (A, B, C, D, E, F, G, H, I, J, K, L);\nimpl<C: Context + ?Sized> Context for &C;\nimpl<C: Context> Context for [C];\nimpl<C: Context> Context for Vec<C>;\n```",
-  "determination": true,
-  "rationale": "I found no test-adequacy gap for `requirements.sdk.graph.agent-calls.agent_context`. I judged this from the supplied test source and did not request implementation source.\n\n**Trait implementations**\n- `String`, `str` and `&str` are covered by `string_and_str_contexts_deliver_identical_prefixes_and_fingerprints`. It checks that owned and borrowed text give identical prefixes and fingerprints. Its inputs include the empty string and `\"héllo\\0\\n\\npolicy\"`.\n- `&C` forwarding is covered by the `&custom` and `&context` uses in `every_heterogeneous_tuple_arity_renders_elements_in_order` and `contexts_render_once_allow_non_send_values_and_hash_exact_prefix_text`.\n- `[C]` and `Vec<C>` are covered in `string_and_str_contexts_deliver_identical_prefixes_and_fingerprints`, which renders `contexts.as_slice()` and `contexts.to_vec()` as `\"policy\\n\\nquestion\"`.\n- Empty collections are covered by an empty `&[String]` asserted to render `\"\"` in `every_heterogeneous_tuple_arity_renders_elements_in_order`. They are also covered by `Vec::<String>::new()` in `contexts_render_once_allow_non_send_values_and_hash_exact_prefix_text`, whose delivered prefix is `\"\"` with the empty-prefix fingerprint.\n- Tuples of every arity from 2 to 12 are asserted in `every_heterogeneous_tuple_arity_renders_elements_in_order`. They mix a custom context with `String` elements and use the two-newline separator. The 12-tuple of `String`s is also asserted in `contexts_render_once_allow_non_send_values_and_hash_exact_prefix_text`.\n\n**Nesting, repetition and order**\n- Nesting and repeated elements are covered by `(vec![\"a\",\"a\"], \"b\")`, which renders `\"a\\n\\na\\n\\nb\"`. Tuples inside `.context` calls and repeated `&custom` elements also appear in the tests.\n- Order is covered by the tuple assertions and by `assert_ne!(context_fingerprint(\"a\\n\\nb\"), context_fingerprint(\"b\\n\\na\"))`.\n\n**`.context(value)` semantics**\n- The text is obtained once. `CountingContext` records renders, and `assert_eq!(renders.get(), 1)` runs after the builder is created.\n- The text is retained, and no borrow of the value is kept. `context.text` is mutated after `.context(&context)`, and the delivered prefix is still `\"héllo…\"`. A `temporary` string is cleared before the request is awaited, and the delivered prefix is still `\"short-lived\"`.\n- No `Hash`, `Serialize`, `Send` or `Sync` is needed. `CountingContext` uses `Rc<Cell>`, and the test asserts the resulting future is `Send`.\n- Repeated `.context` calls use the two-newline separator. `.context(\"policy\").context(\"question\")` gives `\"policy\\n\\nquestion\"`, the same as the tuple, slice and Vec forms. `.context(&context).context((policy, question))` gives `\"héllo\\n\\npolicy\\n\\nquestion\"`.\n- No context calls give the empty prefix. `ctx.ask::<Answer>().await` is asserted to deliver `\"\"` with the fingerprint `context_fingerprint(\"\")`, the same as an explicitly empty prefix.\n\n**Fingerprint**\n- `prefix_hashes_match_known_utf8_sha256_without_normalization` asserts the versioned scheme label `context-prefix-sha256-v1` and known SHA-256 values for `\"\"` and `\"héllo\"`. It also checks that `\"é\"` and `\"e\\u{301}\"` differ, so there is no normalization. `\"a b\"` and `\"a  b\"` differ too, so whitespace is preserved.\n- The delivered prefix is hashed. Every request asserts `request.1 == context_fingerprint(request.0)`.\n- Neither object addresses nor type identities affect it. `String` and `&str` inputs give equal fingerprints, and so do different container shapes with the same text.\n- Node inputs and the result schema are outside the fingerprint. The same `\"short-lived\"` prefix is sent with no node inputs, with `contents_of_current_node` for `Answer` and for `Value`, with successor contents, and on a different node. Every one of those requests asserts the same prefix fingerprint. The requests differ in the other fields: inputs differ, and `requests[10].3 != requests[9].3`.\n\nI found no obligation that lacks a test, and no wrong or missing assertion. `public_exports_match_the_appendix` only supports the export inventory. It is not needed for the behavioral obligations.",
-  "references": "daa5e2cf00001f02a979a24d5758602bcb0a8caaaac2caa9763c2855546bd7db",
+  "determination": false,
+  "rationale": "Add `{test}` to `crates/trust-but-verify/src/graph/validation_tests.rs#fn[task_messages_share_a_prefix_and_can_queue_another_node]` — Structural check:\nThe structural obligations of `requirements.sdk.graph.agent-calls.agent_context` are supported. `crates/trust-but-verify/src/procedure.rs#trait[Context]` and `crates/trust-but-verify/src/procedure.rs#trait[Context]/fn[contents]` expose the specified public trait and `fn contents(&self) -> Cow<'_, String>` without supertrait bounds. The `String`, `str`, reference, slice, and vector implementations have the specified type relationships; in particular, `crates/trust-but-verify/src/procedure.rs#impl[&C/Context]` permits `C: Context + ?Sized` and its method delegates to the referenced value, while `crates/trust-but-verify/src/procedure.rs#impl[Vec<C>/Context]/fn[contents]` delegates to the slice implementation. `crates/trust-but-verify/src/procedure.rs#macro[tuple_context]` and its invocations in that file provide heterogeneous tuple implementations for every arity 2–12 with only Context bounds, permitting nested combinations.\n\n`crates/trust-but-verify/src/procedure.rs#impl[Ask<'a,%20'd,%20D,%20R,%20ContextPhase>]/fn[context]` accepts `impl Context` without Hash, Serialize, Send, Sync, or a retained lifetime bound, and converts the rendered value into owned storage. `crates/trust-but-verify/src/procedure.rs#struct[Ask]` stores contexts as `Vec<String>`, not references to supplied values. `crates/trust-but-verify/src/procedure.rs#impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]` constructs one prefix and supplies it and its fingerprint to the agent request; `crates/trust-but-verify/src/procedure.rs#fn[context_fingerprint]` accepts only prefix text and uses an explicitly versioned scheme.\n\nThe supplied marked tests cover heterogeneous combinations and short-lived/non-Send context values, including `crates/trust-but-verify/src/graph/validation_tests.rs#fn[every_heterogeneous_tuple_arity_renders_elements_in_order]` and `crates/trust-but-verify/src/graph/validation_tests.rs#fn[string_and_str_contexts_deliver_identical_prefixes_and_fingerprints]`. No structural gap or ambiguity was found. This success is limited to structural assessment; rendering outcomes, exact hashing behavior, and boundary scenarios remain subject to the independent behavioral check.\n\nBehavioral check:\nAdd `{test}` to `crates/trust-but-verify/src/graph/validation_tests.rs#fn[task_messages_share_a_prefix_and_can_queue_another_node]` — Add a {test} reference to `requirements.sdk.graph.agent-calls.agent_context`. Its clause excluding 'the rest of the request' from the prefix fingerprint is directly checked here: distinct task messages are asserted as delivered while both requests retain prefix `shared` and exactly `context_fingerprint(\"shared\")`. This is a marking gap, not an assertion gap. The marked `string_and_str_contexts_deliver_identical_prefixes_and_fingerprints` in the same file already checks exclusion of node inputs and result schema, but does not vary task messages. The remaining marked tests cover direct String/str rendering, borrowed custom non-Send/non-Sync contexts without Hash or Serialize, immediate single rendering and borrow release, repeated-call separators, nested combinations and repeated elements, empty collections and absent context, all heterogeneous tuple arities, and versioned exact UTF-8 hashing (known digests, order and normalization distinctions). Locations: `crates/trust-but-verify/src/graph/validation_tests.rs#fn[contexts_render_once_allow_non_send_values_and_hash_exact_prefix_text]`, `crates/trust-but-verify/src/graph/validation_tests.rs#fn[string_and_str_contexts_deliver_identical_prefixes_and_fingerprints]`, `crates/trust-but-verify/src/graph/validation_tests.rs#fn[every_heterogeneous_tuple_arity_renders_elements_in_order]`, and `crates/trust-but-verify/src/graph/validation_tests.rs#fn[prefix_hashes_match_known_utf8_sha256_without_normalization]`. No additional behavioral gap or testing exemption is established.",
+  "references": "d2732a7c961b8c521184e7bc6eb94897115ebc41d1227f915b1d5f3bd3dd0e18",
   "inputs": [
     {
       "requirements": "requirements.sdk.graph.agent-calls.agent_context",
@@ -87,9 +87,193 @@
       "hash": "6260e7b6f7fd9ef81b09190b6b481cf68f364975828569ce4fb949107002a26f"
     },
     {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "trait[Context]",
+      "hash": "cea3859acb32d735a329fb8c113bc198aeb83db763555c24b68a00f691f40664"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "trait[Context]/fn[contents]",
+      "hash": "1071ac3ff3e05c9d5d9edaca9de7883a7a9101aa9795d1de35ee4bc303f7e897"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[&C/Context]/fn[contents]",
+      "hash": "929c4e6cb5b0474155c4a6385e517e460069af7dda6887c62242ba170389a3c2"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[String/Context]/fn[contents]",
+      "hash": "1bf8ef286171027c50dbc666d65c752859b50500d3151c8971412561e7da4459"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[str/Context]/fn[contents]",
+      "hash": "3b81e3f009412794df07bcd7d237ccd33d7bd58bb3981362a8afbad5c7e8301f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[%5BC%5D/Context]/fn[contents]",
+      "hash": "29066a5642ca6309d7ef40553e9dfaae1dcbc3b8d9a633410a18e256240995dd"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Vec<C>/Context]/fn[contents]",
+      "hash": "7881e6e86810231f80c3e8d7532042b6f18001070a7c7c9722e42997d94bafa0"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro[tuple_context]",
+      "hash": "0214414ff5f38f5e94e7d590e89f65f0169bfa2133af61bafe34b385cd3a9643"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20ContextPhase>]/fn[context]",
+      "hash": "40ee4435e784f834abea244c54a5bcb4d17de21f805197b5532e500d619b7876"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "fn[context_fingerprint]",
+      "hash": "a122a8b746a68b027a6aa656a512141baf9185782c96100fb517969e141e931b"
+    },
+    {
       "file": "crates/trust-but-verify/tests/public_api.rs",
       "item": "fn[public_exports_match_the_appendix]",
       "hash": "7576dea08ee618ebb4ab58c7f1b057c556811667c761079237866edf2fa38145"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "",
+      "hash": "f2729df226c0f434622be6271b8299496bd950ffc0481f0e88498515aef2ab62"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "struct[Ask]",
+      "hash": "b38a7967586a6b57f32ac9441bea1003e46964014583c1dbc2797f9896771465"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2",
+      "hash": "11d02d8f2e9ba75c575d80827c37db72da53d65a52a40de4a299786aebe3eab0"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[&C/Context]",
+      "hash": "d9cd9d69c03efa06d97a40ab54b95b57708088e4abea382e37a60b0fbe99af7a"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[%5BC%5D/Context]",
+      "hash": "a9f9d5d3dc5eb8879e26c4665d42e6160534f286574a81b18e3281451f729440"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Vec<C>/Context]",
+      "hash": "9711b4b18a4a5f17c6ce24eb7d936fe3ab4594da775abb9d4a532db2ee26c8c0"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]",
+      "hash": "9e4b5ea6e2f69024c28d89449ff56e32dad5ef953614bef0d5f48fe6ea190398"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro@782459e7ece9",
+      "hash": "782459e7ece9f01530e4973cacecf876bc1bdf50a42ce5a29594b0c1b8478a16"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro@de8e86ae4b0b",
+      "hash": "de8e86ae4b0bfbc08693b72af20e109b532ebea03a90ab6fb37b1c96da2e2c76"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro@53e7189e56ce",
+      "hash": "53e7189e56ce335807a5418d2852b381c745ff26207ee4ed29aa986db95c006e"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro@4954063f3805",
+      "hash": "4954063f3805839c8ecffbccda0d53f3eed785344e579ea2dbd755edd3c6db22"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro@cad8fb9e77f5",
+      "hash": "cad8fb9e77f5af28f72d78a843cb96bee2653dcd42f2f7a258eea6fac8447f08"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro@e524e37ead34",
+      "hash": "e524e37ead3492ea315ecfb761651c58a0577297b5cb20b525788f3320a3087d"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro@8ee8d8772774",
+      "hash": "8ee8d8772774d2c62c3f1740722a9922584dc08dd2b6a59c507e79da3a2cad08"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro@2ab1f8052811",
+      "hash": "2ab1f8052811263087395bb37c88a41074441aec598d6720d2c02a328144871a"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro@e596cf8d4758",
+      "hash": "e596cf8d4758f3afe25de81303bafbb0d31f348ce4687a3bcf5dafbc668ecdd2"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro@4d35e12174a8",
+      "hash": "4d35e12174a8a0bbf1a48c4d324676a6c1607a6d7451aacb562d7d98f4d9b192"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "macro@c404910fe349",
+      "hash": "c404910fe349d17a23fd96bf21632674aacc60a889269c4fb34bfc7476908333"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "fn[task_messages_share_a_prefix_and_can_queue_another_node]",
+      "hash": "3b7c4d6d55d57ac81836499a8040fc5ed0db7805790a9f75f39f7b078cb37371"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "struct[CountingContext]",
+      "hash": "d3433d172d94dd0db0253df9c9515a770184292a4868ca75802548e140bb3b0f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[CountingContext/Context]",
+      "hash": "3a9d546382bba48d2608c0df925969983107ac2df2b315a7e0f094b75abdfa9f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[CountingContext/Context]/fn[contents]",
+      "hash": "6a155d3d75d4b5e11bb88b7e8628187b791beb37b0e3703d429b56b313b0605a"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "fn[contexts_render_once_allow_non_send_values_and_hash_exact_prefix_text]/fn[assert_send]",
+      "hash": "b819caeb10a2f7be090c2d78f029a7946df5f321bcdfe178f6c070767fad2694"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[MockAgent/Agent<Memory>]",
+      "hash": "98bd7ed5526c90e9ed2ab6b078e7067b56ecb57fc3c11353f1fccab4d91d8f27"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "item": "impl[MockAgent/Agent<Memory>]/fn[run]",
+      "hash": "d39f9bc252fab9de916dcf0ac1643f6b45b024c45b148527e2ae7a97c3c11b28"
+    }
+  ],
+  "corrections": [
+    {
+      "kind": "add_reference",
+      "role": "test",
+      "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
+      "selector": "fn[task_messages_share_a_prefix_and_can_queue_another_node]",
+      "rationale": "Structural check:\nThe structural obligations of `requirements.sdk.graph.agent-calls.agent_context` are supported. `crates/trust-but-verify/src/procedure.rs#trait[Context]` and `crates/trust-but-verify/src/procedure.rs#trait[Context]/fn[contents]` expose the specified public trait and `fn contents(&self) -> Cow<'_, String>` without supertrait bounds. The `String`, `str`, reference, slice, and vector implementations have the specified type relationships; in particular, `crates/trust-but-verify/src/procedure.rs#impl[&C/Context]` permits `C: Context + ?Sized` and its method delegates to the referenced value, while `crates/trust-but-verify/src/procedure.rs#impl[Vec<C>/Context]/fn[contents]` delegates to the slice implementation. `crates/trust-but-verify/src/procedure.rs#macro[tuple_context]` and its invocations in that file provide heterogeneous tuple implementations for every arity 2–12 with only Context bounds, permitting nested combinations.\n\n`crates/trust-but-verify/src/procedure.rs#impl[Ask<'a,%20'd,%20D,%20R,%20ContextPhase>]/fn[context]` accepts `impl Context` without Hash, Serialize, Send, Sync, or a retained lifetime bound, and converts the rendered value into owned storage. `crates/trust-but-verify/src/procedure.rs#struct[Ask]` stores contexts as `Vec<String>`, not references to supplied values. `crates/trust-but-verify/src/procedure.rs#impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]` constructs one prefix and supplies it and its fingerprint to the agent request; `crates/trust-but-verify/src/procedure.rs#fn[context_fingerprint]` accepts only prefix text and uses an explicitly versioned scheme.\n\nThe supplied marked tests cover heterogeneous combinations and short-lived/non-Send context values, including `crates/trust-but-verify/src/graph/validation_tests.rs#fn[every_heterogeneous_tuple_arity_renders_elements_in_order]` and `crates/trust-but-verify/src/graph/validation_tests.rs#fn[string_and_str_contexts_deliver_identical_prefixes_and_fingerprints]`. No structural gap or ambiguity was found. This success is limited to structural assessment; rendering outcomes, exact hashing behavior, and boundary scenarios remain subject to the independent behavioral check.\n\nBehavioral check:\nAdd `{test}` to `crates/trust-but-verify/src/graph/validation_tests.rs#fn[task_messages_share_a_prefix_and_can_queue_another_node]` — Add a {test} reference to `requirements.sdk.graph.agent-calls.agent_context`. Its clause excluding 'the rest of the request' from the prefix fingerprint is directly checked here: distinct task messages are asserted as delivered while both requests retain prefix `shared` and exactly `context_fingerprint(\"shared\")`. This is a marking gap, not an assertion gap. The marked `string_and_str_contexts_deliver_identical_prefixes_and_fingerprints` in the same file already checks exclusion of node inputs and result schema, but does not vary task messages. The remaining marked tests cover direct String/str rendering, borrowed custom non-Send/non-Sync contexts without Hash or Serialize, immediate single rendering and borrow release, repeated-call separators, nested combinations and repeated elements, empty collections and absent context, all heterogeneous tuple arities, and versioned exact UTF-8 hashing (known digests, order and normalization distinctions). Locations: `crates/trust-but-verify/src/graph/validation_tests.rs#fn[contexts_render_once_allow_non_send_values_and_hash_exact_prefix_text]`, `crates/trust-but-verify/src/graph/validation_tests.rs#fn[string_and_str_contexts_deliver_identical_prefixes_and_fingerprints]`, `crates/trust-but-verify/src/graph/validation_tests.rs#fn[every_heterogeneous_tuple_arity_renders_elements_in_order]`, and `crates/trust-but-verify/src/graph/validation_tests.rs#fn[prefix_hashes_match_known_utf8_sha256_without_normalization]`. No additional behavioral gap or testing exemption is established."
     }
   ],
   "format_version": 1,
@@ -102,7 +286,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "daa5e2cf00001f02a979a24d5758602bcb0a8caaaac2caa9763c2855546bd7db"
+          "value": "d2732a7c961b8c521184e7bc6eb94897115ebc41d1227f915b1d5f3bd3dd0e18"
         }
       ]
     },
@@ -114,7 +298,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "29852b36a0e2c79fb1e668de031659c700ed356134e3eb414d12c211c2abc3ea"
+          "value": "54e4ae04ab6bfa45df34fb60ec0886613aabba7c7b5a7553f916f49f9be4af35"
         }
       ]
     },
@@ -203,6 +387,176 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "trait[Context]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "bd161439de45e481ba352ddaee6d12965278ed3e7fb010434ae19bb99cd52f15"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "trait[Context]/fn[contents]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1071ac3ff3e05c9d5d9edaca9de7883a7a9101aa9795d1de35ee4bc303f7e897"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[&C/Context]/fn[contents]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "929c4e6cb5b0474155c4a6385e517e460069af7dda6887c62242ba170389a3c2"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[String/Context]/fn[contents]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1bf8ef286171027c50dbc666d65c752859b50500d3151c8971412561e7da4459"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[str/Context]/fn[contents]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "3b81e3f009412794df07bcd7d237ccd33d7bd58bb3981362a8afbad5c7e8301f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[%5BC%5D/Context]/fn[contents]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "29066a5642ca6309d7ef40553e9dfaae1dcbc3b8d9a633410a18e256240995dd"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Vec<C>/Context]/fn[contents]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7881e6e86810231f80c3e8d7532042b6f18001070a7c7c9722e42997d94bafa0"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro[tuple_context]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "0214414ff5f38f5e94e7d590e89f65f0169bfa2133af61bafe34b385cd3a9643"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20ContextPhase>]/fn[context]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "40ee4435e784f834abea244c54a5bcb4d17de21f805197b5532e500d619b7876"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "fn[context_fingerprint]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "a122a8b746a68b027a6aa656a512141baf9185782c96100fb517969e141e931b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "crates/trust-but-verify/tests/public_api.rs"
             },
             "selector": "fn[public_exports_match_the_appendix]"
@@ -211,6 +565,431 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "7576dea08ee618ebb4ab58c7f1b057c556811667c761079237866edf2fa38145"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": ""
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4c5e0f39e477cf2d5d89ce94c12d9f95e7fe5c6b3d0f98d29d20b1245be6b597"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "struct[Ask]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b38a7967586a6b57f32ac9441bea1003e46964014583c1dbc2797f9896771465"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "df2e8c5cb249144162a04519ee9898f96400ffb4fdaab260b6d52505a29eeccf"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[&C/Context]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e3fa45a4b2dc150ef0867d16ba7bc0d682bcd78f6813e2615107ffffaabbe795"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[%5BC%5D/Context]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "0b2ca3b627260035f4740ac44707932cd3fc517bf3bcb8f0cc378aade0951a61"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Vec<C>/Context]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "13441d064551f896c76a62542627a3deabfce49d4cfbbbfefce82e13b741b002"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9e4b5ea6e2f69024c28d89449ff56e32dad5ef953614bef0d5f48fe6ea190398"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro@782459e7ece9"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "782459e7ece9f01530e4973cacecf876bc1bdf50a42ce5a29594b0c1b8478a16"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro@de8e86ae4b0b"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "de8e86ae4b0bfbc08693b72af20e109b532ebea03a90ab6fb37b1c96da2e2c76"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro@53e7189e56ce"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "53e7189e56ce335807a5418d2852b381c745ff26207ee4ed29aa986db95c006e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro@4954063f3805"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4954063f3805839c8ecffbccda0d53f3eed785344e579ea2dbd755edd3c6db22"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro@cad8fb9e77f5"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cad8fb9e77f5af28f72d78a843cb96bee2653dcd42f2f7a258eea6fac8447f08"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro@e524e37ead34"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e524e37ead3492ea315ecfb761651c58a0577297b5cb20b525788f3320a3087d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro@8ee8d8772774"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8ee8d8772774d2c62c3f1740722a9922584dc08dd2b6a59c507e79da3a2cad08"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro@2ab1f8052811"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2ab1f8052811263087395bb37c88a41074441aec598d6720d2c02a328144871a"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro@e596cf8d4758"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e596cf8d4758f3afe25de81303bafbb0d31f348ce4687a3bcf5dafbc668ecdd2"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro@4d35e12174a8"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4d35e12174a8a0bbf1a48c4d324676a6c1607a6d7451aacb562d7d98f4d9b192"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "macro@c404910fe349"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c404910fe349d17a23fd96bf21632674aacc60a889269c4fb34bfc7476908333"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "fn[task_messages_share_a_prefix_and_can_queue_another_node]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "3b7c4d6d55d57ac81836499a8040fc5ed0db7805790a9f75f39f7b078cb37371"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "struct[CountingContext]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d3433d172d94dd0db0253df9c9515a770184292a4868ca75802548e140bb3b0f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[CountingContext/Context]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d764825f6296b6cfb27a80d6fb52bfa77612cdf6cc6e20a4a8e681c5aefc3f6f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[CountingContext/Context]/fn[contents]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "6a155d3d75d4b5e11bb88b7e8628187b791beb37b0e3703d429b56b313b0605a"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "fn[contexts_render_once_allow_non_send_values_and_hash_exact_prefix_text]/fn[assert_send]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b819caeb10a2f7be090c2d78f029a7946df5f321bcdfe178f6c070767fad2694"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[MockAgent/Agent<Memory>]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c7ac5cb55541123209701ab467507b6829a1f656e8cc87d69ca72fd83a2344c2"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "impl[MockAgent/Agent<Memory>]/fn[run]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d39f9bc252fab9de916dcf0ac1643f6b45b024c45b148527e2ae7a97c3c11b28"
         }
       ]
     }

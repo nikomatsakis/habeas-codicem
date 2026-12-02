@@ -17,6 +17,38 @@ const MODEL: &str = "fixture:q4_K_M";
 const AUTH: &str = "SECRET_AUTH_VALUE";
 
 // {cite}`habeas:util`
+fn dual_rationale(behavioral: &str) -> String {
+    format!(
+        "Structural check:\nThe fixture's structural obligations are satisfied.\n\nBehavioral check:\n{behavioral}"
+    )
+}
+
+// {cite}`habeas:util`
+fn dual_corrections(mut corrections: Value) -> Value {
+    let reasons = corrections
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            let instruction = if c["kind"] == "manual" {
+                c["instruction"].as_str().unwrap().to_owned()
+            } else {
+                format!(
+                    "Add `{{{}}}` to `{}#{}`",
+                    c["role"].as_str().unwrap(),
+                    c["file"].as_str().unwrap(),
+                    c["selector"].as_str().unwrap()
+                )
+            };
+            format!("{instruction} — {}", c["rationale"].as_str().unwrap())
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    corrections[0]["rationale"] = json!(dual_rationale(&reasons));
+    corrections
+}
+
+// {cite}`habeas:util`
 struct Request {
     headers: String,
     body: Value,
@@ -76,7 +108,12 @@ impl Server {
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let thread = thread::spawn(move || {
             let mut requests = Vec::new();
-            for response in responses {
+            // Scripts exercise one behavioral/citation/site conversation. Ordinary
+            // requirements also receive a fixed successful structural check; the
+            // dual-check matrix is exercised with fully scripted checks in the
+            // authoring unit tests. Keep these transport scripts' indices stable.
+            let mut responses = responses.into_iter().peekable();
+            while responses.peek().is_some() {
                 let deadline = Instant::now() + Duration::from_secs(15);
                 let mut stream = loop {
                     match listener.accept() {
@@ -117,12 +154,25 @@ impl Server {
                     .expect("request has content length");
                 let mut bytes = vec![0; length];
                 reader.read_exact(&mut bytes).unwrap();
-                requests.push(Request {
-                    headers,
-                    body: serde_json::from_slice(&bytes).unwrap(),
-                });
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                if (body.get("messages").is_some() || body.get("input").is_some())
+                    && prompt_text(&body)
+                        .contains("Judge against: the subject's text, using structural assessment.")
+                {
+                    let result = json!({"result":{"status":"success","rationale":"The fixture's structural obligations are satisfied."}});
+                    let response = if body.get("system").is_some() {
+                        json!({"output":{"message":{"role":"assistant","content":[{"toolUse":{"toolUseId":"structure","name":"submit_result","input":result}}]}},"stopReason":"tool_use","usage":{"inputTokens":0,"outputTokens":0,"totalTokens":0},"metrics":{"latencyMs":0}})
+                    } else if body.get("input").is_some() {
+                        json!({"id":"structure","object":"response","created_at":1,"model":body["model"],"status":"completed","output":[{"type":"function_call","id":"structure","call_id":"structure","name":"submit_result","arguments":result.to_string(),"status":"completed"}],"usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}})
+                    } else {
+                        json!({"model":body["model"],"created_at":"2026-01-01T00:00:00Z","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"submit_result","arguments":result}}]},"done":true,"done_reason":"stop","prompt_eval_count":0,"eval_count":0})
+                    }.to_string();
+                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+                    continue;
+                }
+                requests.push(Request { headers, body });
                 before_reply();
-                let mut response = response;
+                let mut response = responses.next().unwrap();
                 if response == json!({"__next_page":true}) {
                     let messages = requests.last().unwrap().body["messages"]
                         .as_array()
@@ -358,7 +408,7 @@ fn reply(calls: Vec<Value>) -> Value {
 // {test}`requirements.authoring.complete_initial_bundle`
 #[test]
 // {test}`requirements.authoring.no_line_numbers`
-fn implementation_discovery_has_no_text_or_evidence_until_the_model_requests_a_read() {
+fn implementation_discovery_returns_handles_and_explicit_reads_deduplicate_mandatory_inputs() {
     let server = Server::start(vec![
         reply(vec![call(
             "locate",
@@ -484,6 +534,16 @@ fn ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free() {
         )]),
     ]);
     let fixture = Fixture::new(&server.endpoint);
+    // This example has an acknowledgment but no implementation edge. Its
+    // containing body must not become mandatory merely to discover the gap.
+    let source_path = fixture.project.join("src/lib.rs");
+    fs::write(
+        &source_path,
+        fs::read_to_string(&source_path)
+            .unwrap()
+            .replace("// {impl}`requirements.ready`\n", ""),
+    )
+    .unwrap();
     let user_config = fixture.config.join("habeas/config.toml");
     let configured = fs::read(&user_config).unwrap();
     let output = fixture.run(&["author-evidence", SUBJECT]);
@@ -589,7 +649,7 @@ fn ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free() {
     );
     assert_eq!(
         evidence["rationale"],
-        "SECRET_RATIONALE: `src/lib.rs#fn[ready]` documents the gap."
+        dual_rationale("SECRET_RATIONALE: `src/lib.rs#fn[ready]` documents the gap.")
     );
     assert_eq!(evidence["requirement"], REQUIREMENT);
     let inputs = evidence["inputs"].as_array().unwrap();
@@ -680,7 +740,7 @@ fn ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free() {
     assert_eq!(usage["outcome"], "completed");
     assert_eq!(usage["determination"], "FIXME");
     assert_eq!(usage["evidence_written"], true);
-    assert_eq!(usage["provider_usage"]["attempts"], 3);
+    assert_eq!(usage["provider_usage"]["attempts"], 4);
     assert_eq!(usage["provider_usage"]["tools"]["read_node"]["calls"], 3);
 
     // The directory listing counts as a tool call but is not an input.
@@ -706,7 +766,7 @@ fn ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free() {
         .unwrap();
     assert_eq!(
         usage_stats["prepared_inputs"],
-        initial.len() + result_json(1)["matches"].as_array().unwrap().len() + 2
+        2 * initial.len() + result_json(1)["matches"].as_array().unwrap().len() + 2
     );
     let finished = requests[2].body["messages"]
         .as_array()
@@ -740,7 +800,7 @@ fn ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free() {
     }
     assert_eq!(
         tools["submit_result"],
-        json!({"calls": 1, "result_bytes": 0})
+        json!({"calls": 2, "result_bytes": 0})
     );
     assert_eq!(usage["provider_usage"]["input_tokens"]["reported"], 33);
     assert_eq!(usage["provider_usage"]["output_tokens"]["reported"], 21);
@@ -785,6 +845,7 @@ fn ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free() {
 }
 
 // {test}`requirements.authoring.acknowledged_gap`
+// {test}`requirements.ci.outcomes`
 #[test]
 fn acknowledged_empty_input_boundary_is_explained_and_accepted() {
     let rationale = "`src/lib.rs#fn[ready_test]` checks nonempty input but omits the required empty-string boundary. The acknowledgment tracks that test gap as example/app#125.";
@@ -796,7 +857,7 @@ fn acknowledged_empty_input_boundary_is_explained_and_accepted() {
     let fixture = Fixture::new(&server.endpoint);
     common::coverage_setup(&fixture.project);
     fs::write(fixture.project.join("md/requirements.md"), ":::{req} ready\nThe readiness check MUST accept every string, including the empty string.\n:::\n").unwrap();
-    fs::write(fixture.project.join("src/lib.rs"), "// {impl}`requirements.ready`\n// :::{fixme} requirements.ready\n// :github: example/app#125\n// The empty-string boundary is not tested.\n// :::\npub fn ready(input: &str) -> bool { !input.is_empty() }\n// {test}`requirements.ready`\nfn ready_test() { assert!(ready(\"nonempty\")); }\n").unwrap();
+    fs::write(fixture.project.join("src/lib.rs"), "// :::{fixme} requirements.ready\n// :github: example/app#125\n// The empty-string boundary is not tested.\n// :::\npub fn ready(input: &str) -> bool { !input.is_empty() }\n// {test}`requirements.ready`\nfn ready_test() { assert!(ready(\"nonempty\")); }\n").unwrap();
     let output = fixture.run(&["author", SUBJECT]);
     assert!(output.status.success(), "{output:?}");
     let requests = server.finish();
@@ -811,7 +872,7 @@ fn acknowledged_empty_input_boundary_is_explained_and_accepted() {
         record["determination"],
         json!({"FIXME":["example/app#125"]})
     );
-    assert_eq!(record["rationale"], rationale);
+    assert_eq!(record["rationale"], dual_rationale(rationale));
     assert!(
         record["inputs"]
             .as_array()
@@ -1094,7 +1155,7 @@ fn explicit_ignored_reads_return_an_error_and_the_assessment_continues() {
     assert!(!evidence.contains("untracked"), "{tool}: {evidence}");
     let usage = fixture.usage();
     assert_eq!(usage["outcome"], "completed", "{tool}: {usage}");
-    assert_eq!(usage["provider_usage"]["attempts"], 4, "{tool}: {usage}");
+    assert_eq!(usage["provider_usage"]["attempts"], 5, "{tool}: {usage}");
 }
 
 // {test}`requirements.authoring.source_tools`
@@ -1381,7 +1442,9 @@ fn negative_assessment_records_additional_reads_and_fails_validation() {
     assert_eq!(evidence["determination"], false);
     assert_eq!(
         evidence["corrections"],
-        json!([{"kind":"manual","instruction":"Fix the reported gap.","rationale":rationale}])
+        dual_corrections(
+            json!([{"kind":"manual","instruction":"Fix the reported gap.","rationale":rationale}])
+        )
     );
     assert!(evidence["rationale"].as_str().unwrap().ends_with(rationale));
     let inputs = evidence["inputs"].as_array().unwrap();
@@ -1405,7 +1468,8 @@ fn negative_assessment_records_additional_reads_and_fails_validation() {
     let report = habeas::validate_repository(&fixture.project).unwrap();
     assert!(
         report.errors.iter().any(|error| error.contains(&format!(
-            "evidence/{SUBJECT}.json: determination is false: Fix the reported gap. — {rationale}"
+            "evidence/{SUBJECT}.json: determination is false: Fix the reported gap. — {}",
+            dual_rationale(&format!("Fix the reported gap. — {rationale}"))
         ))),
         "{:?}",
         report.errors
@@ -1449,7 +1513,10 @@ fn completed_inadequate_expiration_review_is_current_and_reported_by_status() {
     assert_eq!(value["determination"], false);
     assert_eq!(
         value["rationale"],
-        format!("Fix the reported gap. — {rationale}")
+        format!(
+            "Fix the reported gap. — {}",
+            dual_rationale(&format!("Fix the reported gap. — {rationale}"))
+        )
     );
     assert_eq!(value["review_version"], "habeas-review-v1");
 
@@ -1457,7 +1524,8 @@ fn completed_inadequate_expiration_review_is_current_and_reported_by_status() {
     assert_eq!(
         report.errors,
         [format!(
-            "evidence/{SUBJECT}.json: determination is false: Fix the reported gap. — {rationale}"
+            "evidence/{SUBJECT}.json: determination is false: Fix the reported gap. — {}",
+            dual_rationale(&format!("Fix the reported gap. — {rationale}"))
         )],
         "the completed review is rejected solely by HC's assessment policy"
     );
@@ -1745,7 +1813,8 @@ fn usage_record_identifies_its_run_and_unusable_state_is_reported() {
     }
     let evidence: Value = serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
     assert_eq!(
-        evidence["rationale"], "covered",
+        evidence["rationale"],
+        dual_rationale("covered"),
         "failed runs preserved the evidence"
     );
 }
@@ -2029,7 +2098,7 @@ fn keeping_a_rejected_rationale_waits_for_search_and_preserves_the_original_verd
     );
     let record: Value = serde_json::from_slice(&fs::read(fixture.evidence).unwrap()).unwrap();
     assert_eq!(record["determination"], true);
-    assert_eq!(record["rationale"], original);
+    assert_eq!(record["rationale"], dual_rationale(original));
     let correction = requests[1].body["messages"]
         .as_array()
         .unwrap()
@@ -2084,9 +2153,9 @@ fn a_successful_retry_reports_partial_token_measurements() {
     assert_eq!(fs::read(path).unwrap(), before);
     let log = fixture.usage();
     let stats = &log["provider_usage"];
-    assert_eq!(stats["prepared_inputs"], count);
-    assert_eq!(stats["delivered_inputs"], count);
-    assert_eq!(stats["attempts"], 2);
+    assert_eq!(stats["prepared_inputs"], 2 * count + 1);
+    assert_eq!(stats["delivered_inputs"], 2 * count + 1);
+    assert_eq!(stats["attempts"], 3);
     assert_eq!(stats["failed_attempts"], 1);
     assert_eq!(stats["retries"], 1);
     assert_eq!(
@@ -2120,12 +2189,12 @@ fn terminal_provider_failure_retains_the_retry_and_undelivered_inputs() {
     let stats = &log["provider_usage"];
     assert_eq!(log["outcome"], "failed");
     assert!(log["elapsed_ms"].as_u64().unwrap() > 0);
-    assert_eq!(stats["attempts"], 2);
+    assert_eq!(stats["attempts"], 3);
     assert_eq!(stats["failed_attempts"], 2);
     assert_eq!(stats["retries"], 1);
     assert_eq!(stats["input_tokens"]["missing_attempts"], 2);
     assert!(stats["prepared_inputs"].as_u64().unwrap() > 0);
-    assert_eq!(stats["delivered_inputs"], 0);
+    assert_eq!(stats["delivered_inputs"], 4);
 }
 
 // {test}`requirements.sdk.graph.agent-harness.submission.acceptance`
@@ -2408,8 +2477,8 @@ fn each_edge_result_counts_once_and_a_failed_lookup_only_charges_tool_usage() {
     assert!(replies[0].contains("targets"));
     assert!(replies[2].contains("invalid definition glob"));
     let stats = &fixture.usage()["provider_usage"];
-    assert_eq!(stats["prepared_inputs"], count + 2);
-    assert_eq!(stats["delivered_inputs"], count + 2);
+    assert_eq!(stats["prepared_inputs"], 2 * count + 1 + 2);
+    assert_eq!(stats["delivered_inputs"], 2 * count + 1 + 2);
     assert_eq!(
         stats["tools"]["outgoing_edges"],
         json!({"calls":2,"result_bytes":replies[0].len()+replies[1].len()})
@@ -2641,7 +2710,7 @@ fn listing_charges_result_bytes_while_only_the_explicit_read_adds_an_input() {
         let expected = habeas::outline_input(&fixture.project, "src/lib.rs", "fn[ready]").unwrap();
         assert_eq!(
             evidence["inputs"].as_array().unwrap().contains(&expected),
-            step == 2
+            true
         );
         counts.push((
             stats["prepared_inputs"].as_u64().unwrap(),
@@ -2715,7 +2784,7 @@ fn paged_reads_and_searches_charge_only_the_delivered_pages_and_excerpts() {
         })
         .collect();
     assert!(pages.iter().all(|text| text.len() > text.chars().count()));
-    let mut inputs = mandatory + 2; // one input for each read page
+    let mut inputs = 2 * mandatory + 1 + 2; // one input for each read page
     for page in &pages[2..] {
         let search: Value = serde_json::from_str(page).unwrap();
         let matches = search["matches"].as_array().unwrap();
@@ -2806,10 +2875,10 @@ fn outstanding_search_preserves_the_rationale_correction_attempt() {
     );
     let usage = fixture.usage();
     assert_eq!(usage["determination"], "true");
-    assert_eq!(usage["provider_usage"]["attempts"], 5);
+    assert_eq!(usage["provider_usage"]["attempts"], 6);
     assert_eq!(
         usage["provider_usage"]["tools"]["submit_result"]["calls"],
-        3
+        4
     );
 }
 
@@ -2886,7 +2955,7 @@ fn missing_duplicate_and_invalid_submissions_preserve_existing_evidence() {
             // A response without a submission is reminded once.
             assert_eq!(
                 usage["provider_usage"]["attempts"],
-                if calls.len() == 1 { 1 } else { 2 }
+                if calls.len() == 1 { 2 } else { 3 }
             );
             assert!(usage["determination"].is_null());
         }
@@ -3259,11 +3328,11 @@ fn bedrock_cli_uses_selected_profile_region_and_converse_tools() {
         assert_eq!(usage["model"], "fixture-bedrock-model");
         assert_eq!(usage["provider_usage"]["input_tokens"]["reported"], 38);
         assert_eq!(usage["provider_usage"]["output_tokens"]["reported"], 10);
-        assert_eq!(usage["provider_usage"]["attempts"], 2);
+        assert_eq!(usage["provider_usage"]["attempts"], 3);
         assert_eq!(usage["provider_usage"]["tools"]["read_node"]["calls"], 1);
         assert_eq!(
             usage["provider_usage"]["tools"]["submit_result"]["calls"],
-            1
+            2
         );
         assert_eq!(usage["outcome"], "completed");
     }
@@ -3533,7 +3602,7 @@ fn a_configured_bedrock_limit_controls_requests_and_the_continuation_note() {
         note["content"][1]["text"],
         LIMIT_NOTE.replace("16384", "321")
     );
-    assert_eq!(usage["provider_usage"]["attempts"], 2);
+    assert_eq!(usage["provider_usage"]["attempts"], 3);
     assert_eq!(usage["outcome"], "completed");
 }
 
@@ -3593,11 +3662,11 @@ fn a_response_cut_off_at_the_output_limit_is_continued_once() {
     );
     assert_eq!(content[2]["text"], LIMIT_NOTE);
     // Both requests are recorded, and the cut-off call never ran.
-    assert_eq!(usage["provider_usage"]["attempts"], 2);
+    assert_eq!(usage["provider_usage"]["attempts"], 3);
 
     assert_eq!(
         usage["provider_usage"]["tools"]["submit_result"]["calls"],
-        1
+        2
     );
 
     assert_eq!(usage["outcome"], "completed");
@@ -3622,7 +3691,7 @@ fn a_second_response_at_the_output_limit_fails_the_assessment() {
         .unwrap()
         .clone();
     assert_eq!(last["content"][1]["text"], LIMIT_NOTE);
-    assert_eq!(usage["provider_usage"]["attempts"], 2);
+    assert_eq!(usage["provider_usage"]["attempts"], 3);
 
     assert_eq!(usage["outcome"], "failed");
 }
@@ -3637,7 +3706,7 @@ fn a_context_window_overflow_fails_without_a_continuation() {
     assert!(!output.status.success(), "{stderr}");
     assert!(stderr.contains("context window"), "{stderr}");
     assert_eq!(bodies.len(), 1);
-    assert_eq!(usage["provider_usage"]["attempts"], 1);
+    assert_eq!(usage["provider_usage"]["attempts"], 2);
     assert_eq!(usage["outcome"], "failed");
 }
 
@@ -3674,7 +3743,7 @@ fn a_stop_at_an_output_limit_that_is_not_known_fails_the_assessment() {
         fixture.original
     );
     let usage = fixture.usage();
-    assert_eq!(usage["provider_usage"]["attempts"], 1);
+    assert_eq!(usage["provider_usage"]["attempts"], 2);
     assert_eq!(usage["outcome"], "failed");
 }
 
@@ -3742,7 +3811,7 @@ fn failed_evidence_write_keeps_the_accepted_judgment_in_usage() {
     assert_eq!(usage["outcome"], "failed");
     assert_eq!(usage["determination"], "FIXME");
     assert_eq!(usage["evidence_written"], false);
-    assert_eq!(usage["provider_usage"]["attempts"], 1);
+    assert_eq!(usage["provider_usage"]["attempts"], 2);
 }
 
 /// Answers one request with an HTTP error status and returns its JSON body.
@@ -4002,7 +4071,10 @@ fn all_adapters_preserve_prompt_tools_and_evidence_with_default_connections() {
     assert_eq!(ollama.1.len(), 12);
     assert_eq!(ollama_evidence["requirement"], REQUIREMENT);
     assert_eq!(ollama_evidence["determination"], true);
-    assert_eq!(ollama_evidence["rationale"], submit["rationale"]);
+    assert_eq!(
+        ollama_evidence["rationale"],
+        dual_rationale(submit["rationale"].as_str().unwrap())
+    );
     assert_eq!(ollama_evidence, bedrock_evidence);
     assert_eq!(ollama_evidence, openai_evidence);
 }
@@ -6207,7 +6279,7 @@ fn bundled_skills_direct_behavior_review_against_requirements() {
         "habeas-evidence",
         &[
             "A judgment is one of three outcomes",
-            "`true`: the reviewed tests adequately check the definition, or its implementations support its structural obligations, with no gap under",
+            "`true`: every applicable check finds no gap.",
             "`false`: there is a gap that no `{fixme}` reference acknowledges",
             "FIXME: `{fixme}` references acknowledge every remaining gap",
         ],
@@ -6241,10 +6313,7 @@ fn bundled_skills_direct_behavior_review_against_requirements() {
             "delegation; tests support behavioral obligations",
             "Missing implementation or",
             "test edges must not hide an obligation needing that evidence",
-            "Examples and distributed requirements retain",
-            "their existing review tasks",
-            "Issue #51",
-            "remaining independent-check and regression-test gaps",
+            "requirements retain their own review tasks",
             "assertions whose expected results contradict the requirement",
             "too weak to rule out plausible requirement-violating behavior",
             "an applicable recommendation with inadequate tests",
@@ -6822,7 +6891,7 @@ fn openai_responses_replays_tool_calls_and_records_usage() {
     let usage = fixture.usage();
     assert_eq!(usage["backend"], "openai");
     assert_eq!(usage["outcome"], "completed");
-    assert_eq!(usage["provider_usage"]["attempts"], 2);
+    assert_eq!(usage["provider_usage"]["attempts"], 3);
     assert_eq!(usage["provider_usage"]["input_tokens"]["reported"], 22);
     assert_eq!(usage["provider_usage"]["output_tokens"]["reported"], 14);
     assert_eq!(
@@ -7018,7 +7087,10 @@ fn adaptive_routes_fresh_assessments_and_records_each_model() {
             serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
         assert_eq!(evidence["determination"], true);
         if !policy.is_empty() {
-            assert_eq!(evidence["rationale"], "FIRST_AGREEMENT_RATIONALE");
+            assert_eq!(
+                evidence["rationale"],
+                dual_rationale("FIRST_AGREEMENT_RATIONALE")
+            );
         }
         let logs: Vec<Value> = fs::read_dir(fixture.state.join("habeas/authoring/usage"))
             .unwrap()
@@ -7060,7 +7132,7 @@ fn adaptive_routes_fresh_assessments_and_records_each_model() {
         for model in expected_models {
             assert!(
                 logs.iter()
-                    .any(|log| log["model"] == model && log["provider_usage"]["attempts"] == 1)
+                    .any(|log| log["model"] == model && log["provider_usage"]["attempts"] == 2)
             );
         }
     }
@@ -7618,7 +7690,12 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
         }
         if case == "mixed" {
             let list = record["corrections"].as_array().unwrap();
-            assert_eq!(list, &vec![manual.clone(), add("page_id")]);
+            assert_eq!(
+                list,
+                dual_corrections(json!([manual.clone(), add("page_id")]))
+                    .as_array()
+                    .unwrap()
+            );
             let rationale = record["rationale"].as_str().unwrap();
             assert!(rationale.contains("Add `{test}` to `src/lib.rs#fn[page_id]`"));
             assert!(rationale.contains(instruction));
@@ -7851,7 +7928,7 @@ fn only_delivered_item_contents_or_retained_search_excerpts_qualify_reference_ed
         let record: Value = serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
         assert_eq!(record["determination"], qualifies, "{kind}");
         if !qualifies {
-            assert_eq!(record["corrections"], json!([finding]));
+            assert_eq!(record["corrections"], dual_corrections(json!([finding])));
             assert!(
                 !record["inputs"]
                     .as_array()
@@ -8047,7 +8124,7 @@ fn read_only_correction_pauses_the_subject_after_applying_writable_siblings() {
     );
     let saved: Value = serde_json::from_slice(&fs::read(fixture.evidence).unwrap()).unwrap();
     assert_eq!(saved["determination"], false);
-    assert_eq!(saved["corrections"], json!(corrections));
+    assert_eq!(saved["corrections"], dual_corrections(json!(corrections)));
     assert_eq!(server.finish().len(), 2);
 }
 
@@ -8258,7 +8335,7 @@ fn unreachable_reference_targets_are_reported_without_writing_or_retrying() {
         );
         let saved: Value = serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
         assert_eq!(saved["determination"], false);
-        assert_eq!(saved["corrections"], json!([correction]));
+        assert_eq!(saved["corrections"], dual_corrections(json!([correction])));
     }
 }
 

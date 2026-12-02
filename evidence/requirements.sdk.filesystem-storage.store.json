@@ -1,8 +1,8 @@
 {
   "requirement": "`store` creates missing root and encoded-segment directories, then serializes\nthe complete supplied record as JSON. Replacement is atomic: concurrent readers\nobserve either the old or new complete record, never a partial write.\nSerialization failure leaves any existing record unchanged.\n\nFile-operation failures return `FileStorageError::Io`; serialization failures\nreturn `FileStorageError::Json`. Concurrent stores use independent temporary\nfiles, and successful competing writes leave one of the complete records.\nAfter a failed write, the helper attempts to remove its temporary files.\nA cleanup failure returns `FileStorageError::Io`. A successful store leaves\nno temporary file belonging to that operation.",
-  "determination": true,
-  "rationale": "Each obligation in `requirements.sdk.filesystem-storage.store` maps to a test with assertions that enforce it. I did not read the implementation source. I judged only from the supplied tests and the requirement text.\n\n- **Creates missing root and encoded-segment directories.** `tests/storage.rs#fn[send_futures_create_missing_roots_and_nested_paths_without_shortening_keys]` stores under a nonexistent nested root with an empty segment in the path. It asserts the record file exists and loads back. `source_and_criterion_boundaries_preserve_independent_records` also stores to many encoded layouts, including empty and special-character segments.\n- **Serializes the complete record as JSON.** `records_round_trip_and_malformed_or_incompatible_data_is_an_error` round-trips version, dependencies and output. `storage_preserves_completed_answers_containing_credential_shaped_text` checks that the stored bytes contain the token and that the output round-trips exactly.\n- **Atomic replacement.** `concurrent_readers_only_observe_complete_records_from_competing_writes` has two writers replacing large records while a reader loads continuously. The reader asserts each load is a complete, self-consistent record (id, padding length, version and dependencies all agree).\n- **Serialization failure leaves the existing record unchanged and returns `Json`.** `failed_serialization_preserves_records_and_failed_replacement_cleans_up` uses a `BadNode` that fails to serialize. It asserts `FileStorageError::Json` and that the file bytes are identical to those before the call.\n- **File-operation failures return `Io`.** The same test stores over a directory where the record file should be and asserts `Io`. `send_futures_create_missing_roots_and_nested_paths_without_shortening_keys` stores with a 4096-character key and asserts `Io`. The unit test `writing_and_replacing_report_each_io_failure_and_cleanup_failure` injects write and replace failures and asserts the `Io` error text.\n- **Cleanup after a failed write, and cleanup failure returns `Io`.** The unit test covers write failure and replace failure, each with and without cleanup failure. It asserts the operation order (`write`, `replace`, `cleanup`) and that a cleanup failure replaces the error with the `Io` \"cleanup failure\". The real-filesystem replacement-failure case in `failed_serialization_preserves_records_and_failed_replacement_cleans_up` asserts that only `record.json` remains.\n- **Successful store leaves no temporary file.** `source_and_criterion_boundaries_preserve_independent_records` lists the directory after each store and expects only `record.json`. The concurrent test asserts the root has a single entry after all writes. The unit test's success case asserts the operations are exactly `write` and `replace`, with no cleanup.\n- **Independent temporary files and competing writes leave one complete record.** Two threads each perform 30 stores to the same key. Every store is unwrapped, so none may fail. Shared temporary files would risk collisions or partial reads, and the test would likely catch both. The directory ends with one entry. The test does not do a final load after the writers finish, but every observed read is complete and valid, so this is a minor gap and not a requirement gap.\n\nI found no unacknowledged gaps, and the tests carry {test} markers to the subject.",
-  "references": "c02ff6245ed7f34da1bf5c4fddf19ef1c4413f3832fbe693bf4582db6ed5013e",
+  "determination": false,
+  "rationale": "Extend `concurrent_readers_only_observe_complete_records_from_competing_writes` to load the final record after both writers finish and assert that its version, dependencies, and output equal one of the complete competing records. Also inspect the record's containing directory after completion and assert that only `record.json` remains. — Structural check:\nStructural assessment of `requirements.sdk.filesystem-storage.store` finds no gap. `crates/trust-but-verify/src/storage.rs#impl[FileEvidenceStorage]/fn[store]` accepts the supplied `Record` by reference, serializes the whole record with `serde_json::to_vec_pretty`, maps serialization errors to `FileStorageError::Json`, creates parent directories, and allocates a fresh `NamedTempFile` per operation. Its path comes from `crates/trust-but-verify/src/storage.rs#impl[FileEvidenceStorage]/fn[record_path]`, which incorporates the root and encoded source and criterion segments. File-operation errors are mapped to the `Io` variant defined in `crates/trust-but-verify/src/storage.rs#enum[FileStorageError]`.\n\n`crates/trust-but-verify/src/storage.rs#fn[write_and_replace]` owns its temporary value, delegates writing through `Write`, and delegates replacement and cleanup through `TemporaryRecord`. Both write and replacement error branches attempt cleanup and propagate cleanup errors as `Io`. The consuming replacement interface returns ownership on failure (`crates/trust-but-verify/src/storage.rs#trait[TemporaryRecord]/fn[replace]`); the concrete implementation delegates to `persist` and recovers the file on error (`crates/trust-but-verify/src/storage.rs#impl[tempfile::NamedTempFile/TemporaryRecord]/fn[replace]`). Cleanup consumes the file through `close` (`crates/trust-but-verify/src/storage.rs#impl[tempfile::NamedTempFile/TemporaryRecord]/fn[cleanup]`). These support the required structural relationships without an additional implementation marker on reached helpers.\n\nThe subject prescribes primarily observable behavior, not additional signatures or field layouts, and supplies no refining declaration to assess separately. The supplied marked tests cover round trips, directory creation, serialization preservation, competing writes, and cleanup/error paths. Atomic visibility, successful competing-write outcomes, and filesystem cleanup guarantees remain matters for the independent behavioral assessment; this success certifies structural support, not those runtime outcomes.\n\nBehavioral check:\nExtend `concurrent_readers_only_observe_complete_records_from_competing_writes` to load the final record after both writers finish and assert that its version, dependencies, and output equal one of the complete competing records. Also inspect the record's containing directory after completion and assert that only `record.json` remains. — `requirements.sdk.filesystem-storage.store` requires successful competing writes to leave one complete record and each successful operation to leave no temporary file. In `crates/trust-but-verify/tests/storage.rs#fn[concurrent_readers_only_observe_complete_records_from_competing_writes]`, assertions validate records only while the writers are running; there is no final load. A last competing write that returns success but leaves a truncated or mixed record after the last reader observation would pass. Its final directory assertion counts entries in the storage root, not in the nested directory containing `record.json`; leftover temporary files alongside that record would also pass. The sequential directory assertions in `crates/trust-but-verify/tests/storage.rs#fn[source_and_criterion_boundaries_preserve_independent_records]` establish cleanup for sequential successes, and `crates/trust-but-verify/tests/storage.rs#fn[failed_serialization_preserves_records_and_failed_replacement_cleans_up]` checks failed replacement cleanup, but neither rules out leftovers specific to competing successful writes. Targeted discovery of concurrency and directory assertions in the integration tests found no additional final-state check. These are concurrency-specific final-state gaps, not a request for another value in an already represented sequential class.",
+  "references": "448821703d967619b3a231f7518f27312bf7ba4f72c9741b867c860017da2523",
   "inputs": [
     {
       "requirements": "requirements.sdk.filesystem-storage.store",
@@ -24,6 +24,16 @@
         "no temporary file belonging to that operation.",
         ":::"
       ]
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "impl[FileEvidenceStorage]/fn[store]",
+      "hash": "c5df6fe773df0ffc833ad054f8fd11736fe259d63a4b79066e2f64b90c26a9af"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "fn[write_and_replace]",
+      "hash": "589990c2e0793cd01f42904c5fe4f80d34d680b1b22731ab810292133d4d70a0"
     },
     {
       "file": "crates/trust-but-verify/src/storage.rs",
@@ -59,6 +69,73 @@
       "file": "crates/trust-but-verify/tests/storage.rs",
       "item": "fn[concurrent_readers_only_observe_complete_records_from_competing_writes]",
       "hash": "104d8fdc65ee1e6a630e60fb25b6d67c3b0a92393f9add08216e39031345b700"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "trait[TemporaryRecord]",
+      "hash": "80a42c16866c6d6fd37357b9ec7b4d9e8c54c3eb46a4a72fef5178298cd75eea"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "impl[tempfile::NamedTempFile/TemporaryRecord]",
+      "hash": "a86706858d26b7668414443e407796d2fcc0eae21962aed9e81f5f49216e2813"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "impl[FileEvidenceStorage]/fn[record_path]",
+      "hash": "bc402633bb37560a392f6962f83797e662b6a98d5bca854f69218ebf507fc817"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "enum[FileStorageError]",
+      "hash": "35a1b76d1128d29c424b9df196fe22ace091e4274a8ecf2973307204c94e7345"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "impl[tempfile::NamedTempFile/TemporaryRecord]/fn[replace]",
+      "hash": "7c418435fb29e93814a0b83f6c2287bdb654ffa12ef50433175aeb931a84c149"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "impl[tempfile::NamedTempFile/TemporaryRecord]/fn[cleanup]",
+      "hash": "7fd4c42e54fd8c28d4c78e3e5c3489bb748e93ea06e3fdc782f8553bdacf1454"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "trait[TemporaryRecord]/fn[replace]",
+      "hash": "fd6c7e169a8741f9e34a1f07e748f58a3267bac244a6373968d5f1b0cf7f7355"
+    },
+    {
+      "file": "crates/trust-but-verify/src/storage.rs",
+      "item": "trait[TemporaryRecord]/fn[cleanup]",
+      "hash": "45659e69a8dbab982659f3b8703d47cb2c9d2519b12f651183a3d834f9c30844"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/storage.rs",
+      "item": "",
+      "hash": "98c10a595264087a45102b7b5fe7c850d6b990f7e221f37c149339fd423564d7"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/storage.rs",
+      "item": "fn[record]",
+      "hash": "cc02916e1be078b0792dbaa96f257c2c9ee062fb80d51ccc01ac0daf00ce9bf8"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/storage.rs",
+      "item": "fn[criterion]",
+      "hash": "cc7ba646f8791ffecfaa8c1dd78e656f6ace8421d1b90b9a87e1b34c29c64c3f"
+    },
+    {
+      "file": "crates/trust-but-verify/tests/storage.rs",
+      "item": "impl[BadNode/Serialize]",
+      "hash": "7150abe1ba67835c4efbed64bc6931c06705c0d9b69835bfdafdd6a7318fabc1"
+    }
+  ],
+  "corrections": [
+    {
+      "kind": "manual",
+      "instruction": "Extend `concurrent_readers_only_observe_complete_records_from_competing_writes` to load the final record after both writers finish and assert that its version, dependencies, and output equal one of the complete competing records. Also inspect the record's containing directory after completion and assert that only `record.json` remains.",
+      "rationale": "Structural check:\nStructural assessment of `requirements.sdk.filesystem-storage.store` finds no gap. `crates/trust-but-verify/src/storage.rs#impl[FileEvidenceStorage]/fn[store]` accepts the supplied `Record` by reference, serializes the whole record with `serde_json::to_vec_pretty`, maps serialization errors to `FileStorageError::Json`, creates parent directories, and allocates a fresh `NamedTempFile` per operation. Its path comes from `crates/trust-but-verify/src/storage.rs#impl[FileEvidenceStorage]/fn[record_path]`, which incorporates the root and encoded source and criterion segments. File-operation errors are mapped to the `Io` variant defined in `crates/trust-but-verify/src/storage.rs#enum[FileStorageError]`.\n\n`crates/trust-but-verify/src/storage.rs#fn[write_and_replace]` owns its temporary value, delegates writing through `Write`, and delegates replacement and cleanup through `TemporaryRecord`. Both write and replacement error branches attempt cleanup and propagate cleanup errors as `Io`. The consuming replacement interface returns ownership on failure (`crates/trust-but-verify/src/storage.rs#trait[TemporaryRecord]/fn[replace]`); the concrete implementation delegates to `persist` and recovers the file on error (`crates/trust-but-verify/src/storage.rs#impl[tempfile::NamedTempFile/TemporaryRecord]/fn[replace]`). Cleanup consumes the file through `close` (`crates/trust-but-verify/src/storage.rs#impl[tempfile::NamedTempFile/TemporaryRecord]/fn[cleanup]`). These support the required structural relationships without an additional implementation marker on reached helpers.\n\nThe subject prescribes primarily observable behavior, not additional signatures or field layouts, and supplies no refining declaration to assess separately. The supplied marked tests cover round trips, directory creation, serialization preservation, competing writes, and cleanup/error paths. Atomic visibility, successful competing-write outcomes, and filesystem cleanup guarantees remain matters for the independent behavioral assessment; this success certifies structural support, not those runtime outcomes.\n\nBehavioral check:\nExtend `concurrent_readers_only_observe_complete_records_from_competing_writes` to load the final record after both writers finish and assert that its version, dependencies, and output equal one of the complete competing records. Also inspect the record's containing directory after completion and assert that only `record.json` remains. — `requirements.sdk.filesystem-storage.store` requires successful competing writes to leave one complete record and each successful operation to leave no temporary file. In `crates/trust-but-verify/tests/storage.rs#fn[concurrent_readers_only_observe_complete_records_from_competing_writes]`, assertions validate records only while the writers are running; there is no final load. A last competing write that returns success but leaves a truncated or mixed record after the last reader observation would pass. Its final directory assertion counts entries in the storage root, not in the nested directory containing `record.json`; leftover temporary files alongside that record would also pass. The sequential directory assertions in `crates/trust-but-verify/tests/storage.rs#fn[source_and_criterion_boundaries_preserve_independent_records]` establish cleanup for sequential successes, and `crates/trust-but-verify/tests/storage.rs#fn[failed_serialization_preserves_records_and_failed_replacement_cleans_up]` checks failed replacement cleanup, but neither rules out leftovers specific to competing successful writes. Targeted discovery of concurrency and directory assertions in the integration tests found no additional final-state check. These are concurrency-specific final-state gaps, not a request for another value in an already represented sequential class."
     }
   ],
   "format_version": 1,
@@ -71,7 +148,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "c02ff6245ed7f34da1bf5c4fddf19ef1c4413f3832fbe693bf4582db6ed5013e"
+          "value": "448821703d967619b3a231f7518f27312bf7ba4f72c9741b867c860017da2523"
         }
       ]
     },
@@ -83,7 +160,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "02df0b08b38428f9e68fd5a0156f95fc519025d9451dc001bb618bd9cfa557e1"
+          "value": "4f8f80bcd2b33a939d5eeb11bb6bb67bfdacb769633611a50a97ee9109d8ae4a"
         }
       ]
     },
@@ -95,6 +172,40 @@
         {
           "scheme": "habeas-input-v1",
           "value": "0047af3001aa1e2c3eab32f03d218d6ef77737fdff0ad0aab42af4c7ff98f4d7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "impl[FileEvidenceStorage]/fn[store]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c5df6fe773df0ffc833ad054f8fd11736fe259d63a4b79066e2f64b90c26a9af"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "fn[write_and_replace]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "589990c2e0793cd01f42904c5fe4f80d34d680b1b22731ab810292133d4d70a0"
         }
       ]
     },
@@ -214,6 +325,210 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "104d8fdc65ee1e6a630e60fb25b6d67c3b0a92393f9add08216e39031345b700"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "trait[TemporaryRecord]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f3bb24657c5753bd882097b77331edd929cf1d5bbf2c526d4e92cb038b68e591"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "impl[tempfile::NamedTempFile/TemporaryRecord]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b07f1df93c0a206c38c5c71e1ab7ffaa053486b97fed416ed8b60723107ee73f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "impl[FileEvidenceStorage]/fn[record_path]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "bc402633bb37560a392f6962f83797e662b6a98d5bca854f69218ebf507fc817"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "enum[FileStorageError]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "35a1b76d1128d29c424b9df196fe22ace091e4274a8ecf2973307204c94e7345"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "impl[tempfile::NamedTempFile/TemporaryRecord]/fn[replace]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7c418435fb29e93814a0b83f6c2287bdb654ffa12ef50433175aeb931a84c149"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "impl[tempfile::NamedTempFile/TemporaryRecord]/fn[cleanup]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7fd4c42e54fd8c28d4c78e3e5c3489bb748e93ea06e3fdc782f8553bdacf1454"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "trait[TemporaryRecord]/fn[replace]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "fd6c7e169a8741f9e34a1f07e748f58a3267bac244a6373968d5f1b0cf7f7355"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/storage.rs"
+            },
+            "selector": "trait[TemporaryRecord]/fn[cleanup]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "45659e69a8dbab982659f3b8703d47cb2c9d2519b12f651183a3d834f9c30844"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/storage.rs"
+            },
+            "selector": ""
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "195eafe199e7841201ffe12b8b6e83b1f2862993575799c3b2822f0498fe9613"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/storage.rs"
+            },
+            "selector": "fn[record]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cc02916e1be078b0792dbaa96f257c2c9ee062fb80d51ccc01ac0daf00ce9bf8"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/storage.rs"
+            },
+            "selector": "fn[criterion]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cc7ba646f8791ffecfaa8c1dd78e656f6ace8421d1b90b9a87e1b34c29c64c3f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/storage.rs"
+            },
+            "selector": "impl[BadNode/Serialize]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d74ffc101dc93e3c4bb6a2f5aa175d8678aa9a29524ede212534c4099c0dd80f"
         }
       ]
     }

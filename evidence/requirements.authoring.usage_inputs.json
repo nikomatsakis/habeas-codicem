@@ -1,8 +1,8 @@
 {
   "requirement": "Each assessment’s usage record MUST report its validator’s `prepared_inputs` and `delivered_inputs` under {cite}`requirements.sdk.graph.running-criteria.UsageStats`. It MUST also report the invocation count and total result bytes for each invoked tool under {cite}`requirements.sdk.graph.running-criteria.ToolUsage.calls` and {cite}`requirements.sdk.graph.running-criteria.ToolUsage.result_bytes`.",
-  "determination": true,
-  "rationale": "The requirement has two obligations. The usage record must report `prepared_inputs` and `delivered_inputs`. It must also report each invoked tool's invocation count and total result bytes. I found no adequacy gap in the reviewed tests. I did not read implementation source.\n\n**`prepared_inputs` and `delivered_inputs`**\n- `tests/authoring_cli.rs#fn[a_successful_retry_reports_partial_token_measurements]` has a 503 followed by a success. It asserts that both counts equal the opening-message node count. This shows an input is counted once across a retry.\n- `tests/authoring_cli.rs#fn[terminal_provider_failure_retains_the_retry_and_undelivered_inputs]` has a permanent provider failure. It asserts `prepared_inputs` > 0 and `delivered_inputs` == 0, which matches the example in `UsageStats`.\n- `tests/authoring_cli.rs#fn[each_edge_result_counts_once_and_a_failed_lookup_only_charges_tool_usage]` covers repeated `outgoing_edges` results. Each counts once, giving count+2. A failing `lookup_requirements` adds no input.\n- `tests/authoring_cli.rs#fn[listing_charges_result_bytes_while_only_the_explicit_read_adds_an_input]` covers `list_sources` and `read_node`. A listing adds no inputs, and an explicit read adds exactly one.\n- `tests/authoring_cli.rs#fn[paged_reads_and_searches_charge_only_the_delivered_pages_and_excerpts]` covers paging. It counts one input per read page and one per search excerpt on each page, and it asserts that `delivered_inputs` equals `prepared_inputs` across turns.\n- `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]` covers a repeated read, a failed read, and search finalization (`finish_search`). It asserts prepared = opening nodes + search matches + 2. The 2 are the successful reads, and the failed read and `finish_search` add nothing. It also asserts delivered == prepared.\n\n**Per-tool `calls` and `result_bytes`**\n- The tests assert exact `{calls, result_bytes}` against the byte length of the tool-message content. The tools covered are `list_sources`, `search_text`, `read_node`, `outgoing_edges`, `lookup_requirements`, `get_next_page`, `search_structure`, and `finish_search`.\n- An invocation that returns an error counts a call and its error bytes. The failing `lookup_requirements` and the missing-file `read_node` cover this.\n- `submit_result`, which produces no result text, is asserted as `{calls:1, result_bytes:0}`.\n- A skipped call leaves usage unchanged. The paged test asserts there is no `list_sources` entry when its call was skipped.\n- Multi-byte UTF-8 is covered. The paged test asserts that page text has more bytes than characters, and it compares `result_bytes` to the byte length.",
-  "references": "2ff53412de345c6729b46ccf60cee78679af726767a4351e0bbbc50224bafe09",
+  "determination": false,
+  "rationale": "Strengthen `tests/authoring_cli.rs#fn[terminal_provider_failure_retains_the_retry_and_undelivered_inputs]` to assert the exact prepared-input total, including the opening nodes carried by the permanently failing request and counting those nodes only once across its retry. Derive the expected total from the mandatory bundles of the two checks (including the structural check supplied by the server helper). — Structural check:\nThe structural obligations of `requirements.authoring.usage_inputs` are supported. `src/authoring/sdk.rs#fn[run]` associates the assessment's validator with its mutable usage log through `AssessmentUsage`; `src/authoring/sdk.rs#impl[AssessmentUsage<'_,%20'_>/Drop]/fn[drop]` passes that validator's usage to the log. `crates/trust-but-verify/src/graph.rs#impl[Validator<'d,%20D>]/fn[usage]` returns its stored `UsageStats`, and `src/authoring/usage.rs#impl[UsageLog]/fn[observe_usage]` copies that complete value into the record. `src/authoring/usage.rs#struct[UsageRecord]` contains a serialized `provider_usage: UsageStats`, and `src/authoring/usage.rs#impl[UsageLog]/fn[save]` serializes the record. `crates/trust-but-verify/src/graph.rs#struct[UsageStats]` supplies `prepared_inputs`, `delivered_inputs`, and a tool-name-keyed map whose `ToolUsage` values contain `calls` and `result_bytes` (`crates/trust-but-verify/src/graph.rs#struct[ToolUsage]`). Thus the required fields and ownership/delegation relationship are present. The cited SDK declarations define the counting semantics; they are context, not additional subjects for full assessment. The supplied marked tests in `tests/authoring_cli.rs`, including `fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]` and `fn[paged_reads_and_searches_charge_only_the_delivered_pages_and_excerpts]`, provide relevant reporting assertions. This success is limited to structural conformance: correct counts across invocations, retries, delivery, and errors remain subject to the independent behavioral check.\n\nBehavioral check:\nStrengthen `tests/authoring_cli.rs#fn[terminal_provider_failure_retains_the_retry_and_undelivered_inputs]` to assert the exact prepared-input total, including the opening nodes carried by the permanently failing request and counting those nodes only once across its retry. Derive the expected total from the mandatory bundles of the two checks (including the structural check supplied by the server helper). — `requirements.authoring.usage_inputs` requires reporting prepared inputs under `requirements.sdk.graph.running-criteria.UsageStats`: each opening node counts once even when delivery fails permanently. The terminal-failure test asserts only `prepared_inputs > 0`, while `tests/authoring_cli.rs#impl[Server]/fn[start_with]` automatically completes a separate structural check. Thus a recorder that reports only successfully delivered inputs as prepared inputs on terminal failure would retain the structural check's positive count and pass this assertion, incorrectly omitting all undelivered opening inputs. Its delivered-input assertion of 4 does not rule that out. The successful-retry test checks exact totals only when delivery eventually succeeds, so it cannot distinguish that behavior. Targeted searches for prepared/delivered-input assertions in tests and source found no additional assertion closing this failure-state gap. Other reviewed tests cover exact successful opening totals, repeated reads and edge results, search excerpts and requested pages, zero-input listings and finalization, replay/retry deduplication on success, and tool call/result-byte accounting including errors, UTF-8, skipped calls, and text-free submission results: `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]`, `tests/authoring_cli.rs#fn[a_successful_retry_reports_partial_token_measurements]`, `tests/authoring_cli.rs#fn[each_edge_result_counts_once_and_a_failed_lookup_only_charges_tool_usage]`, `tests/authoring_cli.rs#fn[listing_charges_result_bytes_while_only_the_explicit_read_adds_an_input]`, and `tests/authoring_cli.rs#fn[paged_reads_and_searches_charge_only_the_delivered_pages_and_excerpts]`. No acknowledgment covers the missing exact failure-state assertion.",
+  "references": "81791b7ecf90fa074aff61593f760142aa3e0449b3c45cf98a486913863e956c",
   "inputs": [
     {
       "requirements": "requirements.authoring.usage_inputs",
@@ -80,34 +80,111 @@
       ]
     },
     {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[configured_record]",
+      "hash": "957347e05fb24e26ebfb92559c0386e2e009762e8308070d080e627f824c1bb1"
+    },
+    {
+      "file": "src/authoring/sdk.rs",
+      "item": "fn[run]",
+      "hash": "523f01215aa31a4ebe31bdde6a15f5bcf6f6b6be002187caac24fe1151e1658e"
+    },
+    {
       "file": "tests/authoring_cli.rs",
       "item": "fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]",
-      "hash": "30a4bbe0281bcaab3304902e1cdc689db00f712739bd6c79978e075bb3611c36"
+      "hash": "a1a29569613b87b0764558fc1ad9ac04b85bfabe033f6f2b0fc307654d0f9bc5"
     },
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[a_successful_retry_reports_partial_token_measurements]",
-      "hash": "21ca86dbf94040e11b0897fe9c241b38efc19bdd0c74a0620bc791f645eee479"
+      "hash": "fd8624211f8ec38b5474b73f2d56875b90f65743d349bd97ca97700e5cdb7be3"
     },
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[terminal_provider_failure_retains_the_retry_and_undelivered_inputs]",
-      "hash": "09a600088fc2d40fb63fddd44475715207f54e3a50e68509452a125b52d28792"
+      "hash": "e7102402a64c627a7ea17e6a497696b2b6ae94fcc9d0d4cf18d85973ed8b6bf0"
     },
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[each_edge_result_counts_once_and_a_failed_lookup_only_charges_tool_usage]",
-      "hash": "34278c6bfa699604a9d6dd0fdb45c17690db81e1221390ca20d3c3470612fa63"
+      "hash": "2648c16b39988d7cb14badaa3ec86a29afd14bc442ac286a8147880b6d2a5d95"
     },
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[listing_charges_result_bytes_while_only_the_explicit_read_adds_an_input]",
-      "hash": "0b62d7cdcadeb9f0605a1d620963aedcf7e0d844192fde557a50214629159c64"
+      "hash": "6ba776d3077bede8664563f3f891271c745a9868b4bfd5b6f1d50aeb8d4a65dd"
     },
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[paged_reads_and_searches_charge_only_the_delivered_pages_and_excerpts]",
-      "hash": "37a6cc4a92549797d896609ca7b83c662809c221971d40c42d41bdacf91d253d"
+      "hash": "0a8eeb53d8bbce76a6b2e40513bdb5461e9277985350439d35ec4f52b169b650"
+    },
+    {
+      "file": "src/authoring/sdk.rs",
+      "item": "impl[AssessmentUsage<'_,%20'_>/Drop]",
+      "hash": "a7f623e986436b0ece4d02b7805df5db327e2ab12664525b692e6614db2012aa"
+    },
+    {
+      "file": "src/authoring/usage.rs",
+      "item": "struct[UsageRecord]",
+      "hash": "ab7dab5860fcd887f867c46a7234793f7fff4d520d5f6a22453be3f4546df341"
+    },
+    {
+      "file": "src/authoring/usage.rs",
+      "item": "impl[UsageLog]/fn[observe_usage]",
+      "hash": "7fd945ec0877edf48dfc9225c3fa2e1ce22be4d644c710c9ec8c521ac5eacddd"
+    },
+    {
+      "file": "src/authoring/sdk.rs",
+      "item": "impl[AssessmentUsage<'_,%20'_>/Drop]/fn[drop]",
+      "hash": "d3767f3479ee1c1f7457031c3bfb7ec9095bcc097794e4b1a63d44958c31cf46"
+    },
+    {
+      "file": "src/authoring/usage.rs",
+      "item": "impl[UsageLog]/fn[save]",
+      "hash": "f00786722bf0d63b6d266cb3f4ce87e53bd9699565315e5733d9de8d21fccbff"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "struct[UsageStats]",
+      "hash": "47585df12ee63f2905fabc2be40e0f34ccfdb0f88fa577b947a66176c34112e1"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "struct[ToolUsage]",
+      "hash": "9e21c7beedcd42b9f5088e297155eddff308431ed309f8b067113268146a7e53"
+    },
+    {
+      "file": "src/authoring/sdk.rs",
+      "item": "struct[AssessmentUsage]",
+      "hash": "3998e8e008872a235ecc35726fae13c93b5e6250d96d7bdaf547bc73e4023344"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[Validator<'d,%20D>]/fn[usage]",
+      "hash": "7a17b4f210316b9881a095d948aa987882257b06cc1b3cfd6e121a789d6f8d45"
+    },
+    {
+      "file": "tests/authoring_cli.rs",
+      "item": "impl[Server]/fn[start_with]",
+      "hash": "a2db9d4122c55be496c2b49cf79f0c7be5c3fac491bac372d7a00257e9601664"
+    },
+    {
+      "file": "tests/authoring_cli.rs",
+      "item": "impl[Fixture]/fn[new]",
+      "hash": "d04a4f21e7e85c0a2983a8174051481751cb4b851c39bd67ed69064de859dcc1"
+    },
+    {
+      "file": "tests/authoring_cli.rs",
+      "item": "impl[Fixture]/fn[usage]",
+      "hash": "bf3b9c32e5454e1eb22194ab99892d6ecadad6a3b133d18cfe8b8439ce7209b2"
+    }
+  ],
+  "corrections": [
+    {
+      "kind": "manual",
+      "instruction": "Strengthen `tests/authoring_cli.rs#fn[terminal_provider_failure_retains_the_retry_and_undelivered_inputs]` to assert the exact prepared-input total, including the opening nodes carried by the permanently failing request and counting those nodes only once across its retry. Derive the expected total from the mandatory bundles of the two checks (including the structural check supplied by the server helper).",
+      "rationale": "Structural check:\nThe structural obligations of `requirements.authoring.usage_inputs` are supported. `src/authoring/sdk.rs#fn[run]` associates the assessment's validator with its mutable usage log through `AssessmentUsage`; `src/authoring/sdk.rs#impl[AssessmentUsage<'_,%20'_>/Drop]/fn[drop]` passes that validator's usage to the log. `crates/trust-but-verify/src/graph.rs#impl[Validator<'d,%20D>]/fn[usage]` returns its stored `UsageStats`, and `src/authoring/usage.rs#impl[UsageLog]/fn[observe_usage]` copies that complete value into the record. `src/authoring/usage.rs#struct[UsageRecord]` contains a serialized `provider_usage: UsageStats`, and `src/authoring/usage.rs#impl[UsageLog]/fn[save]` serializes the record. `crates/trust-but-verify/src/graph.rs#struct[UsageStats]` supplies `prepared_inputs`, `delivered_inputs`, and a tool-name-keyed map whose `ToolUsage` values contain `calls` and `result_bytes` (`crates/trust-but-verify/src/graph.rs#struct[ToolUsage]`). Thus the required fields and ownership/delegation relationship are present. The cited SDK declarations define the counting semantics; they are context, not additional subjects for full assessment. The supplied marked tests in `tests/authoring_cli.rs`, including `fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]` and `fn[paged_reads_and_searches_charge_only_the_delivered_pages_and_excerpts]`, provide relevant reporting assertions. This success is limited to structural conformance: correct counts across invocations, retries, delivery, and errors remain subject to the independent behavioral check.\n\nBehavioral check:\nStrengthen `tests/authoring_cli.rs#fn[terminal_provider_failure_retains_the_retry_and_undelivered_inputs]` to assert the exact prepared-input total, including the opening nodes carried by the permanently failing request and counting those nodes only once across its retry. Derive the expected total from the mandatory bundles of the two checks (including the structural check supplied by the server helper). — `requirements.authoring.usage_inputs` requires reporting prepared inputs under `requirements.sdk.graph.running-criteria.UsageStats`: each opening node counts once even when delivery fails permanently. The terminal-failure test asserts only `prepared_inputs > 0`, while `tests/authoring_cli.rs#impl[Server]/fn[start_with]` automatically completes a separate structural check. Thus a recorder that reports only successfully delivered inputs as prepared inputs on terminal failure would retain the structural check's positive count and pass this assertion, incorrectly omitting all undelivered opening inputs. Its delivered-input assertion of 4 does not rule that out. The successful-retry test checks exact totals only when delivery eventually succeeds, so it cannot distinguish that behavior. Targeted searches for prepared/delivered-input assertions in tests and source found no additional assertion closing this failure-state gap. Other reviewed tests cover exact successful opening totals, repeated reads and edge results, search excerpts and requested pages, zero-input listings and finalization, replay/retry deduplication on success, and tool call/result-byte accounting including errors, UTF-8, skipped calls, and text-free submission results: `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]`, `tests/authoring_cli.rs#fn[a_successful_retry_reports_partial_token_measurements]`, `tests/authoring_cli.rs#fn[each_edge_result_counts_once_and_a_failed_lookup_only_charges_tool_usage]`, `tests/authoring_cli.rs#fn[listing_charges_result_bytes_while_only_the_explicit_read_adds_an_input]`, and `tests/authoring_cli.rs#fn[paged_reads_and_searches_charge_only_the_delivered_pages_and_excerpts]`. No acknowledgment covers the missing exact failure-state assertion."
     }
   ],
   "format_version": 1,
@@ -120,7 +197,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "2ff53412de345c6729b46ccf60cee78679af726767a4351e0bbbc50224bafe09"
+          "value": "81791b7ecf90fa074aff61593f760142aa3e0449b3c45cf98a486913863e956c"
         }
       ]
     },
@@ -132,7 +209,7 @@
         "Mandatory",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "20a9ab66aa40d36c255f27c3a7090336f3a3b86cbcbb42f28ad163aa536818cb"
+          "value": "d36a3f89a89f498838f34829260f7329e479e0be728ff3550fa5379ae94a67a3"
         }
       ]
     },
@@ -186,6 +263,40 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[configured_record]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "957347e05fb24e26ebfb92559c0386e2e009762e8308070d080e627f824c1bb1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "fn[run]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b5b4249ee9120fc85f069c1a4a845aebc4ef7ec5a3674dbfc4026f4b0d00d3b7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "tests/authoring_cli.rs"
             },
             "selector": "fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]"
@@ -193,7 +304,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "30a4bbe0281bcaab3304902e1cdc689db00f712739bd6c79978e075bb3611c36"
+          "value": "a1a29569613b87b0764558fc1ad9ac04b85bfabe033f6f2b0fc307654d0f9bc5"
         }
       ]
     },
@@ -210,7 +321,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "21ca86dbf94040e11b0897fe9c241b38efc19bdd0c74a0620bc791f645eee479"
+          "value": "fd8624211f8ec38b5474b73f2d56875b90f65743d349bd97ca97700e5cdb7be3"
         }
       ]
     },
@@ -227,7 +338,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "09a600088fc2d40fb63fddd44475715207f54e3a50e68509452a125b52d28792"
+          "value": "e7102402a64c627a7ea17e6a497696b2b6ae94fcc9d0d4cf18d85973ed8b6bf0"
         }
       ]
     },
@@ -244,7 +355,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "34278c6bfa699604a9d6dd0fdb45c17690db81e1221390ca20d3c3470612fa63"
+          "value": "2648c16b39988d7cb14badaa3ec86a29afd14bc442ac286a8147880b6d2a5d95"
         }
       ]
     },
@@ -261,7 +372,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "0b62d7cdcadeb9f0605a1d620963aedcf7e0d844192fde557a50214629159c64"
+          "value": "6ba776d3077bede8664563f3f891271c745a9868b4bfd5b6f1d50aeb8d4a65dd"
         }
       ]
     },
@@ -278,7 +389,211 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "37a6cc4a92549797d896609ca7b83c662809c221971d40c42d41bdacf91d253d"
+          "value": "0a8eeb53d8bbce76a6b2e40513bdb5461e9277985350439d35ec4f52b169b650"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "impl[AssessmentUsage<'_,%20'_>/Drop]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cb77bb569c213f55ab044fd156d7ca79d913f9430c51eccd1bcf21063bfd5db2"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/usage.rs"
+            },
+            "selector": "struct[UsageRecord]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ab7dab5860fcd887f867c46a7234793f7fff4d520d5f6a22453be3f4546df341"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/usage.rs"
+            },
+            "selector": "impl[UsageLog]/fn[observe_usage]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7fd945ec0877edf48dfc9225c3fa2e1ce22be4d644c710c9ec8c521ac5eacddd"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "impl[AssessmentUsage<'_,%20'_>/Drop]/fn[drop]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d3767f3479ee1c1f7457031c3bfb7ec9095bcc097794e4b1a63d44958c31cf46"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/usage.rs"
+            },
+            "selector": "impl[UsageLog]/fn[save]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f00786722bf0d63b6d266cb3f4ce87e53bd9699565315e5733d9de8d21fccbff"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "struct[UsageStats]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "47585df12ee63f2905fabc2be40e0f34ccfdb0f88fa577b947a66176c34112e1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "struct[ToolUsage]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9e21c7beedcd42b9f5088e297155eddff308431ed309f8b067113268146a7e53"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "struct[AssessmentUsage]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "3998e8e008872a235ecc35726fae13c93b5e6250d96d7bdaf547bc73e4023344"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Validator<'d,%20D>]/fn[usage]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7a17b4f210316b9881a095d948aa987882257b06cc1b3cfd6e121a789d6f8d45"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "impl[Server]/fn[start_with]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "a2db9d4122c55be496c2b49cf79f0c7be5c3fac491bac372d7a00257e9601664"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "impl[Fixture]/fn[new]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d04a4f21e7e85c0a2983a8174051481751cb4b851c39bd67ed69064de859dcc1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "impl[Fixture]/fn[usage]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "bf3b9c32e5454e1eb22194ab99892d6ecadad6a3b133d18cfe8b8439ce7209b2"
         }
       ]
     }

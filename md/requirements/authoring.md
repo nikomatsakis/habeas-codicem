@@ -856,13 +856,6 @@ this check. Considered references and anchors follow
 {cite}`requirements.references.discovery` and {cite}`requirements.references.anchors`.
 :::
 
-The current harness selects structural assessment only for requirements with
-supported non-Markdown implementation roots and no test edges. Requirements with test edges receive
-test-adequacy assessment, including mixed requirements. Issue #51 tracks the
-independent checks specified above, including explicit checks when either kind
-of edge is absent. The implementation carries issue-linked `{fixme}`
-acknowledgments of this temporary gap.
-
 :::{req} structural_inputs
 For every non-distributed requirement's structural check under
 {cite}`requirements.authoring.structural_review`, every direct implementation
