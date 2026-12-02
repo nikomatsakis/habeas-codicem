@@ -142,9 +142,9 @@ pub(crate) fn expand(path: &Path, value: Value) -> io::Result<Value> {
     })
 }
 
-/// Prepare immutable records before the atomic publication of their subject file.
+/// Prepare the subject file without publishing any of its criterion records.
 // {impl}`requirements.authoring.submission`
-pub(crate) fn split(path: &Path, mut value: Value) -> io::Result<Value> {
+pub(crate) fn subject_file(mut value: Value) -> io::Result<Value> {
     let Some(criteria) = value.as_object_mut().and_then(|o| o.remove("criteria")) else {
         return Ok(value);
     };
@@ -155,10 +155,20 @@ pub(crate) fn split(path: &Path, mut value: Value) -> io::Result<Value> {
         ));
     }
     for name in NAMES {
-        value["criterion_files"][name] = save(path, name, &criteria[name])?;
+        value["criterion_files"][name] = json!(digest(&criteria[name])?);
     }
     value["format_version"] = json!(3);
     Ok(value)
+}
+
+/// Publish the prepared criterion records while holding the subject's writer lock.
+pub(crate) fn save_members(path: &Path, value: &Value) -> io::Result<()> {
+    if let Some(criteria) = value.get("criteria") {
+        for name in NAMES {
+            save(path, name, &criteria[name])?;
+        }
+    }
+    Ok(())
 }
 
 fn save(path: &Path, name: &str, record: &Value) -> io::Result<Value> {
@@ -361,7 +371,7 @@ pub(crate) fn store(
     if let AssessmentResult::Failed { corrections } = combined {
         aggregate.output["corrections"] = json!(corrections);
     }
-    write_atomic(path, &split(path, encode(&aggregate)?)?)
+    super::publish_locked(path, encode(&aggregate)?)
 }
 
 #[cfg(test)]

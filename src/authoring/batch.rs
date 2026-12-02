@@ -360,12 +360,12 @@ async fn assess_round(
         observe_interrupt(interrupt.as_mut(), &mut listening, &cancel).await;
         let result = match result {
             Ok(pending) => match stage_record(root, &pending) {
-                Ok((file, path, _guard)) => {
+                Ok((file, path)) => {
                     // Preparation may involve slow filesystem writes. Observe
                     // cancellation again before committing the atomic replacement.
                     tokio::task::yield_now().await;
                     observe_interrupt(interrupt.as_mut(), &mut listening, &cancel).await;
-                    match persist_record(file, path, &cancellation) {
+                    match persist_record(file, path, &pending.record, &cancellation) {
                         Ok(path) => pending.persisted(path),
                         Err(error) => Err(pending.failed(error)),
                     }
@@ -724,34 +724,32 @@ fn stop(cancel: &watch::Sender<Option<&'static str>>) {
 fn stage_record(
     root: &Path,
     pending: &PendingAssessment,
-) -> io::Result<(
-    tempfile::NamedTempFile,
-    PathBuf,
-    Option<crate::evidence_format::criteria::PublicationLock>,
-)> {
+) -> io::Result<(tempfile::NamedTempFile, PathBuf)> {
     let path = pending.subject.evidence_path(root);
-    let guard = crate::evidence_format::criteria::publication_lock(&path, &pending.record)?;
-    let record = crate::evidence_format::criteria::split(&path, pending.record.clone())?;
+    let record = crate::evidence_format::criteria::subject_file(pending.record.clone())?;
     let parent = path.parent().expect("evidence parent");
     fs::create_dir_all(parent)?;
     // Other assessments may read the existing selectors while this one finishes.
     // Replace the complete file so those reads see either complete version.
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     writeln!(file, "{}", serde_json::to_string_pretty(&record)?)?;
-    Ok((file, path, guard))
+    Ok((file, path))
 }
 
 fn persist_record(
     file: tempfile::NamedTempFile,
     path: PathBuf,
+    record: &serde_json::Value,
     cancellation: &watch::Receiver<Option<&'static str>>,
 ) -> io::Result<PathBuf> {
     // The commit is atomic relative to cancellation notification: a commit
     // already holding this guard may finish, but none starts after cancellation.
+    let _guard = crate::evidence_format::criteria::publication_lock(&path, record)?;
     let reason = cancellation.borrow();
     if let Some(reason) = *reason {
         return Err(io::Error::new(io::ErrorKind::Interrupted, reason));
     }
+    crate::evidence_format::criteria::save_members(&path, record)?;
     file.persist(&path).map_err(|error| error.error)?;
     Ok(path)
 }
@@ -776,14 +774,14 @@ mod tests {
         let file = staged();
         cancel.send(Some("cancelled")).unwrap();
         assert_eq!(
-            persist_record(file, path.clone(), &receiver)
+            persist_record(file, path.clone(), &serde_json::Value::Null, &receiver)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::Interrupted
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "old");
         cancel.send(None).unwrap();
-        persist_record(staged(), path.clone(), &receiver).unwrap();
+        persist_record(staged(), path.clone(), &serde_json::Value::Null, &receiver).unwrap();
         cancel.send(Some("cancelled")).unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), "new");
     }

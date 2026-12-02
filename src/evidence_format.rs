@@ -344,7 +344,13 @@ pub(crate) fn encode(record: &Record<HabeasNode, HabeasEdgeLabel>) -> io::Result
 /// Publish the accepted subject only after its criterion records are available.
 pub(crate) fn publish(path: &Path, value: Value) -> io::Result<()> {
     let _guard = criteria::publication_lock(path, &value)?;
-    write_atomic(path, &criteria::split(path, value)?)
+    publish_locked(path, value)
+}
+
+fn publish_locked(path: &Path, value: Value) -> io::Result<()> {
+    let subject = criteria::subject_file(value.clone())?;
+    criteria::save_members(path, &value)?;
+    write_atomic(path, &subject)
 }
 
 pub(crate) fn write_atomic(path: &Path, value: &Value) -> io::Result<()> {
