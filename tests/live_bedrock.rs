@@ -186,6 +186,7 @@ fn evidence_snapshot(root: &Path) -> std::collections::BTreeMap<std::path::PathB
     files
 }
 
+// {impl}`requirements.integration.live_bedrock_test`
 // {test}`requirements.integration.live_bedrock_test`
 // {test}`requirements.authoring.delivered_inputs`
 // {test}`requirements.authoring.provider`

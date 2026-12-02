@@ -578,10 +578,7 @@ raise SystemExit(process.returncode if process.returncode >= 0 else 128 - proces
 
     // {cite}`habeas:util`
     fn evidence(&self, name: &str) -> Value {
-        serde_json::from_slice(
-            &fs::read(self.project.join(format!("evidence/{name}.json"))).unwrap(),
-        )
-        .unwrap()
+        common::subject_record(&self.project.join(format!("evidence/{name}.json")))
     }
 
     // {cite}`habeas:util`
@@ -1307,6 +1304,7 @@ fn assert_interruption_stops_the_batch(overlap: bool, concurrency: usize) {
     assert!(!screen.contains("100%"), "{screen}");
     let written = fs::read_dir(fixture.project.join("evidence"))
         .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().file_type().unwrap().is_file())
         .count();
     assert_eq!(written, 1, "only the finished assessment wrote evidence");
 }

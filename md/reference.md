@@ -39,7 +39,9 @@ example. Each requirement or example evidence file records five fields:
 | `references` | A SHA-256 digest of the definition's reference set: each incoming `{impl}` or `{test}` reference's role, file, and the outline node it belongs to, with the words of a fenced reference's commentary in a source outside the book, plus its `:impl:` and `:test:` anchors. `{cite}` references do not contribute. Adding, removing, or re-roling a reference or anchor, editing its commentary, or moving a reference to another node makes the evidence stale even when no input changed; moving one within its node does not. {cite}`requirements.ci.reference_set` |
 | `inputs` | Sources supporting it. Inputs select an outline node of a file, a definition selection, or a terminology definition. |
 
-For each non-distributed requirement, `criteria.structural` and `criteria.behavioral` record the results of separate model conversations. The first checks whether implementation roots
+For each non-distributed requirement, `evidence/<subject>.json` reports the overall judgment. Its `criterion_files` object selects a JSON record for each accepted conversation at `evidence/criteria/<subject>/<criterion>/<digest>.json`. Each record contains its revision, output, and observed dependencies. `habeas author --stdout` includes both records inline under `criteria`.
+
+The criteria are `structural` and `behavioral`. The first checks whether implementation roots
 support its stated structural properties. The second checks whether tests adequately check its
 behavioral obligations. With either kind of edge absent, it explains why no
 evidence of that kind is needed or reports the gap. It derives expected behavior from the requirement and maps

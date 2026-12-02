@@ -501,7 +501,7 @@ async fn configured_assessment(
     let evidence_path = match output {
         EvidenceOutput::File => {
             let path = parsed.evidence_path(root);
-            crate::evidence_format::write_atomic(&path, &evidence)?;
+            crate::evidence_format::publish(&path, evidence.clone())?;
             Some(path)
         }
         EvidenceOutput::Stdout => {

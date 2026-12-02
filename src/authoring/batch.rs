@@ -365,7 +365,7 @@ async fn assess_round(
                     // cancellation again before committing the atomic replacement.
                     tokio::task::yield_now().await;
                     observe_interrupt(interrupt.as_mut(), &mut listening, &cancel).await;
-                    match persist_record(file, path, &cancellation) {
+                    match persist_record(file, path, &pending.record, &cancellation) {
                         Ok(path) => pending.persisted(path),
                         Err(error) => Err(pending.failed(error)),
                     }
@@ -726,7 +726,7 @@ fn stage_record(
     pending: &PendingAssessment,
 ) -> io::Result<(tempfile::NamedTempFile, PathBuf)> {
     let path = pending.subject.evidence_path(root);
-    let record = pending.record.clone();
+    let record = crate::evidence_format::criteria::subject_file(pending.record.clone())?;
     let parent = path.parent().expect("evidence parent");
     fs::create_dir_all(parent)?;
     // Other assessments may read the existing selectors while this one finishes.
@@ -739,14 +739,17 @@ fn stage_record(
 fn persist_record(
     file: tempfile::NamedTempFile,
     path: PathBuf,
+    record: &serde_json::Value,
     cancellation: &watch::Receiver<Option<&'static str>>,
 ) -> io::Result<PathBuf> {
     // The commit is atomic relative to cancellation notification: a commit
     // already holding this guard may finish, but none starts after cancellation.
+    let _guard = crate::evidence_format::criteria::publication_lock(&path, record)?;
     let reason = cancellation.borrow();
     if let Some(reason) = *reason {
         return Err(io::Error::new(io::ErrorKind::Interrupted, reason));
     }
+    crate::evidence_format::criteria::save_members(&path, record)?;
     file.persist(&path).map_err(|error| error.error)?;
     Ok(path)
 }
@@ -771,14 +774,14 @@ mod tests {
         let file = staged();
         cancel.send(Some("cancelled")).unwrap();
         assert_eq!(
-            persist_record(file, path.clone(), &receiver)
+            persist_record(file, path.clone(), &serde_json::Value::Null, &receiver)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::Interrupted
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "old");
         cancel.send(None).unwrap();
-        persist_record(staged(), path.clone(), &receiver).unwrap();
+        persist_record(staged(), path.clone(), &serde_json::Value::Null, &receiver).unwrap();
         cancel.send(Some("cancelled")).unwrap();
         assert_eq!(fs::read_to_string(path).unwrap(), "new");
     }

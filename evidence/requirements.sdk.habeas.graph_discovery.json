@@ -1,7 +1,7 @@
 {
   "requirement": "HC creates one `HabeasDomain` with an empty graph and a validation cache. It scans source snapshots through that cache, discovers declarations and references, and populates the domain's graph. Reviews query the populated domain using the same cache. A reference and its declaration resolve to the same node in either discovery order.",
   "determination": true,
-  "rationale": "structural: The text for `requirements.sdk.habeas.graph_discovery` has a few structural obligations. The first is that HC creates one `HabeasDomain` that has an empty graph and a validation cache. The second is that discovery scans through that cache and populates the domain's graph. The third is that reviews query the populated domain with the same cache. The two roots cover these.\n\n- `src/sdk.rs#impl[HabeasDomain]/fn[discover]` builds one `HabeasDomain`. It starts with empty `fixmes` and `relationships` and a fresh `OutlineCache::default()`, which holds the validation cache. It loads the definition snapshots through `domain.outlines`, then calls `populate_graph`, and returns that same domain, so reviews query it with the cache it already holds.\n- `src/sdk.rs#impl[HabeasDomain]/fn[new]` builds the domain with an empty graph and no relationships. It takes an `OutlineCache` and clones the handle, so the domain keeps the caller's validation cache.\n- `src/sdk.rs#impl[HabeasDomain]/fn[populate_graph]` is reached from `discover`, so it needs no marker. The batch caller `src/authoring/batch.rs#fn[assess_round]` calls `new` and then `populate_graph`. That caller only uses the marked roots, so it needs no marker either. `populate_graph` scans through `self.outlines.reference_catalog` and interns every requirement and term node through `self.cache()`, which is `self.outlines.validation` (`impl[HabeasDomain/Domain]/fn[cache]`). Citations, `Implements`, `Tests` and `Acknowledges` edges are installed on those interned nodes, so the cache is the single place where node identity is decided.\n\nOne clause is about observable behavior only: \"A reference and its declaration resolve to the same node in either discovery order.\" A node's identity comes from interning its `HabeasNode` value in the cache. Nothing in the code prescribes how that is achieved, so it has no structural obligation here. The test `a_reference_discovered_before_its_declaration_keeps_its_node` in `src/sdk.rs` covers it.\n\nI found no structural obligation without an implementation root, so I report no gap.\n\nbehavioral: The reviewed tests adequately cover each observable obligation of `requirements.sdk.habeas.graph_discovery`.\n\n- **Empty graph at creation.** `src/sdk.rs#mod[tests]/fn[a_reference_discovered_before_its_declaration_keeps_its_node]` builds the domain with `HabeasDomain::new`. It asserts that `definitions` and `relationships` are empty before population.\n- **Scanning through the domain's validation cache.** `src/authoring/sdk.rs#mod[tests]/fn[domain_shares_discovery_snapshots_with_tracked_reads]` discovers the domain, then edits `src/lib.rs` on disk. A fresh read through `graph.cache()` returns the original snapshot text, and a later read through `outlines.validation` returns the same text. Reads through `ValidationContext` deliver the original `call();` content. Together these show that scanning and review reads share one snapshot cache.\n- **Sharing across clones.** `src/inputs.rs#mod[tests]/fn[clones_share_sources_loaded_after_cloning_but_new_runs_read_changes]` and `fn[clones_share_overrides_and_failed_reads]` check that clones of the cache share loaded sources, overrides and failed reads. They also check that a new cache re-reads changed files.\n- **Discovery populates the graph.** `src/authoring/domain_tools.rs#mod[tests]/fn[domain_discovery_returns_readable_nodes_without_recording_their_contents]` runs `HabeasDomain::discover` on a project. It checks the `Implements`, `Tests`, `Acknowledges` and `Cites` edges, the requirement and example lookups, and the named-query sites. The `Implements` and `Tests` edges point at the expected source selectors, and the `Acknowledges` edge at the `fn[unfinished]` source.\n- **Reviews query the populated domain with the same cache.** The same test builds a `ValidationContext` over the domain. It reads nodes and snapshots through that context, and the dependencies are recorded as expected.\n- **Same node in either discovery order.** `fn[a_reference_discovered_before_its_declaration_keeps_its_node]` interns the node from the reference name before declarations load, then populates the graph. It asserts the node equals the one interned from the declaration, and that the `Implements` edge from it reaches `fn[helper]`. The other order is covered because `domain_shares_discovery_snapshots_with_tracked_reads` and `domain_discovery_returns_readable_nodes_without_recording_their_contents` intern the requirement node after discovery and still find the discovered edges from it.\n\nThe assertions enforce the expected outcomes, and I found no ambiguity or marking gap.",
+  "rationale": "structural: Structural obligations and where they are met:\n\n- \"HC creates one `HabeasDomain` with an empty graph and a validation cache.\" An alternative that built the domain with a pre-filled graph, or without the cache, would violate this clause. Two roots satisfy it.\n  - `src/sdk.rs#impl[HabeasDomain]/fn[discover]` builds the domain with `relationships: Default::default()`, `fixmes: Default::default()`, and `outlines: OutlineCache::default()`. `HabeasDomain::cache()` returns `outlines.validation`, so the cache is the domain's own.\n  - `src/sdk.rs#impl[HabeasDomain]/fn[new]` also starts with empty `relationships`. It clones the caller's `OutlineCache` handle, so the domain keeps that validation cache. `src/authoring/batch.rs#fn[assess_round]` calls `new` and then `populate_graph`.\n- \"scans source snapshots through that cache, discovers declarations and references, and populates the domain's graph.\" `discover` loads the definition snapshots through `domain.outlines`, then calls `populate_graph`. That function takes `self.outlines.reference_catalog`, builds the references, and installs the `Implements`, `Tests`, `Acknowledges` and `Cites` edges through `install_edges` into the domain's `relationships`. It is reached from the marked root `discover`, so it needs no marker of its own. `install_edges` and `citation_targets` are reached through it.\n- \"Reviews query the populated domain using the same cache.\" `discover` returns the same domain value it populated. Its `cache()` is the `outlines.validation` used while populating. `new` keeps the caller's cache handle.\n- \"A reference and its declaration resolve to the same node in either discovery order.\" Every node is interned through `self.cache().intern_node(...)`. That covers requirement and definition subjects in `populate_graph`, and the source and target nodes in `install_edges`. A reference-first node therefore gets the same id as the later declaration. A separate node table that did not intern would violate this, and the code does not do that.\n\nNo further root needs a marker. The remaining clauses describe observable behavior.\n\nbehavioral: Obligations from `requirements.sdk.habeas.graph_discovery`, with the tests that cover each:\n\n1. **Empty graph and cache at creation.** `src/sdk.rs` `mod[tests]/fn[a_reference_discovered_before_its_declaration_keeps_its_node]` builds `HabeasDomain::new`. It asserts that `definitions` and `relationships` are empty before population.\n\n2. **Scanning through the domain's cache, and populating the graph.**\n   - `src/authoring/sdk.rs` `mod[tests]/fn[domain_shares_discovery_snapshots_with_tracked_reads]` runs `HabeasDomain::discover` and checks `Implements` edges to the `fn[helper]` source node. It edits the file after discovery. A snapshot taken through `graph.cache()` and a re-read through `outlines.validation` both still return the original text, so both go through the one cache. It also checks the node paths.\n   - `src/inputs.rs` `mod[tests]/fn[clones_share_sources_loaded_after_cloning_but_new_runs_read_changes]` checks that clones of the cache share sources, that the cached parse is reused (`Arc::ptr_eq`), and that a fresh cache sees the change.\n   - `src/inputs.rs` `mod[tests]/fn[clones_share_overrides_and_failed_reads]` checks that overrides and failed reads are shared across clones.\n\n3. **Declarations and references discovered into the graph.** `src/authoring/domain_tools.rs` `mod[tests]/fn[domain_discovery_returns_readable_nodes_without_recording_their_contents]` discovers a project and asserts the following:\n   - The declarations are looked up (the full list and a glob selection).\n   - The `Cites`, `Implements`, `Tests` and `Acknowledges` edges each resolve to the right source selector.\n   - The site queries return the expected nodes.\n\n4. **Reviews query the populated domain with the same cache.** In the same test, `cx.read` and `cx.read_snapshot` on the discovered nodes work, and the dependencies they record match. In the `src/authoring/sdk.rs` test, `inspection.read(&source)` equals the snapshot's selection, and its dependency is recorded.\n\n5. **A reference and its declaration resolve to the same node in either order.**\n   - Reference first: `a_reference_discovered_before_its_declaration_keeps_its_node` interns the node from the reference first, then loads the definitions and populates the graph. It asserts the node from the reference equals the node from the declaration, and that the `Implements` edges from that node still resolve.\n   - Declaration first: the discovery tests intern the requirement node after discovery. Edges from it to the cited, implemented, tested and acknowledged sources only resolve if the declaration's node is the one the references attached to.\n\nI found no gap in the observable obligations.",
   "references": "8dae3d41d9468cb6b65c70f1f79bb8696777c1276298d8ddf5a16a3b85b75884",
   "inputs": [
     {
@@ -37,13 +37,33 @@
     },
     {
       "file": "src/sdk.rs",
+      "item": "impl[HabeasDomain/Domain]/fn[source_node]",
+      "hash": "8731963f71d3f62b0687bd453ee827791ad53cb6443837cd7dddff479b1047c1"
+    },
+    {
+      "file": "src/sdk.rs",
       "item": "impl[HabeasDomain/Domain]/fn[cache]",
       "hash": "a9d3e37fa7036ff9aa6efa26f7e78f8a403929dfa55178049a85968db78180c6"
     },
     {
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasDomain]/fn[citation_targets]",
+      "hash": "4548bc0a4375c0da8d64a7469bf91e2aae7c799a8a82cd04ebcc91ec19342460"
+    },
+    {
+      "file": "src/sdk.rs",
+      "item": "impl[HabeasDomain]/fn[install_edges]",
+      "hash": "a32634d715999ca498b0f0634d28ff0fb40f27db7455d6d25df782bb0ee173e4"
+    },
+    {
+      "file": "src/sdk.rs",
+      "item": "mod[tests]/fn[a_reference_discovered_before_its_declaration_keeps_its_node]",
+      "hash": "be1f7ac8adbde1e68fe463ba0e1399067a304c1aa911e82d401f6314a0f60995"
+    },
+    {
       "file": "src/authoring/batch.rs",
       "item": "fn[assess_round]",
-      "hash": "a11b1eebba2cc8b7f2b7b31842c211ee5e41c27752df7675629dc7d340324564"
+      "hash": "96389ae4c8756d6a74b557fdc8c0329d2d06ddbe4a2bc0d35101677f66b3c6b7"
     },
     {
       "file": "src/authoring/domain_tools.rs",
@@ -66,281 +86,11 @@
       "hash": "5f4b99f2706751afa761751b70dad2c129dedf420012dfde179133c34834db9e"
     },
     {
-      "file": "src/sdk.rs",
-      "item": "mod[tests]/fn[a_reference_discovered_before_its_declaration_keeps_its_node]",
-      "hash": "be1f7ac8adbde1e68fe463ba0e1399067a304c1aa911e82d401f6314a0f60995"
-    },
-    {
-      "file": "src/sdk.rs",
-      "item": "impl[HabeasDomain/Domain]/fn[source_node]",
-      "hash": "8731963f71d3f62b0687bd453ee827791ad53cb6443837cd7dddff479b1047c1"
+      "file": "src/inputs.rs",
+      "item": "struct[OutlineCache]",
+      "hash": "8a06c38c9ccc07e5aa93a5018c7a7105bd77f96e1bd3cf4cb7fc2ef5a69993f5"
     }
   ],
-  "criteria": {
-    "structural": {
-      "revision": "habeas-review-v1",
-      "dependencies": [
-        {
-          "Node": [
-            {
-              "ReferenceSet": "requirements.sdk.habeas.graph_discovery"
-            },
-            {
-              "scheme": "habeas-reference-set-v1",
-              "value": "8dae3d41d9468cb6b65c70f1f79bb8696777c1276298d8ddf5a16a3b85b75884"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Requirement": "requirements.sdk.habeas.graph_discovery"
-            },
-            {
-              "scheme": "habeas-input-v1",
-              "value": "b798647710bf83d60efba57b3fce86ed57bbe4b7b4abb799b16c3d66ef2a0fe5"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Source": {
-                "resource": {
-                  "scheme": "repo",
-                  "location": "src/sdk.rs"
-                },
-                "selector": "impl[HabeasDomain]/fn[discover]"
-              }
-            },
-            {
-              "scheme": "rust-structural-v1:own-v1",
-              "value": "7be1c3e92080be5e2447ad59cc761f8d24028cc3babe8bece526d53b65696825"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Source": {
-                "resource": {
-                  "scheme": "repo",
-                  "location": "src/sdk.rs"
-                },
-                "selector": "impl[HabeasDomain]/fn[new]"
-              }
-            },
-            {
-              "scheme": "rust-structural-v1:own-v1",
-              "value": "64af94f2ff7ea9760632617494689400542ed09a2ce67d784c10d393883c4a41"
-            }
-          ]
-        },
-        {
-          "OutgoingEdges": [
-            {
-              "Requirement": "requirements.sdk.habeas.graph_discovery"
-            },
-            "Implements",
-            {
-              "scheme": "node-path-set-sha256-v1",
-              "value": "2e810da26a94175cdf9a6c0a0485eebd0c3114b1d699bab3ae5ecf5f3f82ccb3"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Source": {
-                "resource": {
-                  "scheme": "repo",
-                  "location": "src/sdk.rs"
-                },
-                "selector": "impl[HabeasDomain]/fn[populate_graph]"
-              }
-            },
-            {
-              "scheme": "rust-structural-v1:own-v1",
-              "value": "1319254ddc07147e7b6265ea8bf40ad927ec9439785005bd4e5bf833b23b919f"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Source": {
-                "resource": {
-                  "scheme": "repo",
-                  "location": "src/sdk.rs"
-                },
-                "selector": "struct[HabeasDomain]"
-              }
-            },
-            {
-              "scheme": "rust-structural-v1:own-v1",
-              "value": "615f5f4dd3f88556e61e1fe80a2f6b0b4ebd418d46a35c9bd125872d739ccecb"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Source": {
-                "resource": {
-                  "scheme": "repo",
-                  "location": "src/sdk.rs"
-                },
-                "selector": "impl[HabeasDomain/Domain]/fn[cache]"
-              }
-            },
-            {
-              "scheme": "rust-structural-v1:own-v1",
-              "value": "a9d3e37fa7036ff9aa6efa26f7e78f8a403929dfa55178049a85968db78180c6"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Source": {
-                "resource": {
-                  "scheme": "repo",
-                  "location": "src/authoring/batch.rs"
-                },
-                "selector": "fn[assess_round]"
-              }
-            },
-            {
-              "scheme": "rust-structural-v1:own-v1",
-              "value": "a11b1eebba2cc8b7f2b7b31842c211ee5e41c27752df7675629dc7d340324564"
-            }
-          ]
-        }
-      ],
-      "output": {
-        "status": "success",
-        "rationale": "The text for `requirements.sdk.habeas.graph_discovery` has a few structural obligations. The first is that HC creates one `HabeasDomain` that has an empty graph and a validation cache. The second is that discovery scans through that cache and populates the domain's graph. The third is that reviews query the populated domain with the same cache. The two roots cover these.\n\n- `src/sdk.rs#impl[HabeasDomain]/fn[discover]` builds one `HabeasDomain`. It starts with empty `fixmes` and `relationships` and a fresh `OutlineCache::default()`, which holds the validation cache. It loads the definition snapshots through `domain.outlines`, then calls `populate_graph`, and returns that same domain, so reviews query it with the cache it already holds.\n- `src/sdk.rs#impl[HabeasDomain]/fn[new]` builds the domain with an empty graph and no relationships. It takes an `OutlineCache` and clones the handle, so the domain keeps the caller's validation cache.\n- `src/sdk.rs#impl[HabeasDomain]/fn[populate_graph]` is reached from `discover`, so it needs no marker. The batch caller `src/authoring/batch.rs#fn[assess_round]` calls `new` and then `populate_graph`. That caller only uses the marked roots, so it needs no marker either. `populate_graph` scans through `self.outlines.reference_catalog` and interns every requirement and term node through `self.cache()`, which is `self.outlines.validation` (`impl[HabeasDomain/Domain]/fn[cache]`). Citations, `Implements`, `Tests` and `Acknowledges` edges are installed on those interned nodes, so the cache is the single place where node identity is decided.\n\nOne clause is about observable behavior only: \"A reference and its declaration resolve to the same node in either discovery order.\" A node's identity comes from interning its `HabeasNode` value in the cache. Nothing in the code prescribes how that is achieved, so it has no structural obligation here. The test `a_reference_discovered_before_its_declaration_keeps_its_node` in `src/sdk.rs` covers it.\n\nI found no structural obligation without an implementation root, so I report no gap."
-      }
-    },
-    "behavioral": {
-      "revision": "habeas-review-v1",
-      "dependencies": [
-        {
-          "Node": [
-            {
-              "ReferenceSet": "requirements.sdk.habeas.graph_discovery"
-            },
-            {
-              "scheme": "habeas-reference-set-v1",
-              "value": "8dae3d41d9468cb6b65c70f1f79bb8696777c1276298d8ddf5a16a3b85b75884"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Requirement": "requirements.sdk.habeas.graph_discovery"
-            },
-            {
-              "scheme": "habeas-input-v1",
-              "value": "b798647710bf83d60efba57b3fce86ed57bbe4b7b4abb799b16c3d66ef2a0fe5"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Source": {
-                "resource": {
-                  "scheme": "repo",
-                  "location": "src/authoring/domain_tools.rs"
-                },
-                "selector": "mod[tests]/fn[domain_discovery_returns_readable_nodes_without_recording_their_contents]"
-              }
-            },
-            {
-              "scheme": "rust-structural-v1:own-v1",
-              "value": "8193cfb9570b5ca44edbb0a979cc5d08dd432fd489c8dfa6fafa6b21eb4ef7a8"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Source": {
-                "resource": {
-                  "scheme": "repo",
-                  "location": "src/authoring/sdk.rs"
-                },
-                "selector": "mod[tests]/fn[domain_shares_discovery_snapshots_with_tracked_reads]"
-              }
-            },
-            {
-              "scheme": "rust-structural-v1:own-v1",
-              "value": "eec4d8ce907d5bceed2c8c306c1cc96ee7d8722b17ec9f5f68bf8ffda1c3df60"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Source": {
-                "resource": {
-                  "scheme": "repo",
-                  "location": "src/inputs.rs"
-                },
-                "selector": "mod[tests]/fn[clones_share_sources_loaded_after_cloning_but_new_runs_read_changes]"
-              }
-            },
-            {
-              "scheme": "rust-structural-v1:own-v1",
-              "value": "fc9c7f0c96ad74433b0429b527ee2bdad18c21917944bd187c9cc7f94b9a74fb"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Source": {
-                "resource": {
-                  "scheme": "repo",
-                  "location": "src/inputs.rs"
-                },
-                "selector": "mod[tests]/fn[clones_share_overrides_and_failed_reads]"
-              }
-            },
-            {
-              "scheme": "rust-structural-v1:own-v1",
-              "value": "5f4b99f2706751afa761751b70dad2c129dedf420012dfde179133c34834db9e"
-            }
-          ]
-        },
-        {
-          "Node": [
-            {
-              "Source": {
-                "resource": {
-                  "scheme": "repo",
-                  "location": "src/sdk.rs"
-                },
-                "selector": "mod[tests]/fn[a_reference_discovered_before_its_declaration_keeps_its_node]"
-              }
-            },
-            {
-              "scheme": "rust-structural-v1:own-v1",
-              "value": "be1f7ac8adbde1e68fe463ba0e1399067a304c1aa911e82d401f6314a0f60995"
-            }
-          ]
-        }
-      ],
-      "output": {
-        "status": "success",
-        "rationale": "The reviewed tests adequately cover each observable obligation of `requirements.sdk.habeas.graph_discovery`.\n\n- **Empty graph at creation.** `src/sdk.rs#mod[tests]/fn[a_reference_discovered_before_its_declaration_keeps_its_node]` builds the domain with `HabeasDomain::new`. It asserts that `definitions` and `relationships` are empty before population.\n- **Scanning through the domain's validation cache.** `src/authoring/sdk.rs#mod[tests]/fn[domain_shares_discovery_snapshots_with_tracked_reads]` discovers the domain, then edits `src/lib.rs` on disk. A fresh read through `graph.cache()` returns the original snapshot text, and a later read through `outlines.validation` returns the same text. Reads through `ValidationContext` deliver the original `call();` content. Together these show that scanning and review reads share one snapshot cache.\n- **Sharing across clones.** `src/inputs.rs#mod[tests]/fn[clones_share_sources_loaded_after_cloning_but_new_runs_read_changes]` and `fn[clones_share_overrides_and_failed_reads]` check that clones of the cache share loaded sources, overrides and failed reads. They also check that a new cache re-reads changed files.\n- **Discovery populates the graph.** `src/authoring/domain_tools.rs#mod[tests]/fn[domain_discovery_returns_readable_nodes_without_recording_their_contents]` runs `HabeasDomain::discover` on a project. It checks the `Implements`, `Tests`, `Acknowledges` and `Cites` edges, the requirement and example lookups, and the named-query sites. The `Implements` and `Tests` edges point at the expected source selectors, and the `Acknowledges` edge at the `fn[unfinished]` source.\n- **Reviews query the populated domain with the same cache.** The same test builds a `ValidationContext` over the domain. It reads nodes and snapshots through that context, and the dependencies are recorded as expected.\n- **Same node in either discovery order.** `fn[a_reference_discovered_before_its_declaration_keeps_its_node]` interns the node from the reference name before declarations load, then populates the graph. It asserts the node equals the one interned from the declaration, and that the `Implements` edge from it reaches `fn[helper]`. The other order is covered because `domain_shares_discovery_snapshots_with_tracked_reads` and `domain_discovery_returns_readable_nodes_without_recording_their_contents` intern the requirement node after discovery and still find the discovered edges from it.\n\nThe assertions enforce the expected outcomes, and I found no ambiguity or marking gap."
-      }
-    }
-  },
-  "format_version": 2,
-  "review_version": "habeas-review-v1",
   "dependencies": [
     {
       "Node": [
@@ -452,12 +202,80 @@
               "scheme": "repo",
               "location": "src/sdk.rs"
             },
+            "selector": "impl[HabeasDomain/Domain]/fn[source_node]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8731963f71d3f62b0687bd453ee827791ad53cb6443837cd7dddff479b1047c1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sdk.rs"
+            },
             "selector": "impl[HabeasDomain/Domain]/fn[cache]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "a9d3e37fa7036ff9aa6efa26f7e78f8a403929dfa55178049a85968db78180c6"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sdk.rs"
+            },
+            "selector": "impl[HabeasDomain]/fn[citation_targets]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4548bc0a4375c0da8d64a7469bf91e2aae7c799a8a82cd04ebcc91ec19342460"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sdk.rs"
+            },
+            "selector": "impl[HabeasDomain]/fn[install_edges]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "a32634d715999ca498b0f0634d28ff0fb40f27db7455d6d25df782bb0ee173e4"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sdk.rs"
+            },
+            "selector": "mod[tests]/fn[a_reference_discovered_before_its_declaration_keeps_its_node]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "be1f7ac8adbde1e68fe463ba0e1399067a304c1aa911e82d401f6314a0f60995"
         }
       ]
     },
@@ -474,7 +292,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "a11b1eebba2cc8b7f2b7b31842c211ee5e41c27752df7675629dc7d340324564"
+          "value": "96389ae4c8756d6a74b557fdc8c0329d2d06ddbe4a2bc0d35101677f66b3c6b7"
         }
       ]
     },
@@ -552,33 +370,22 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "src/sdk.rs"
+              "location": "src/inputs.rs"
             },
-            "selector": "mod[tests]/fn[a_reference_discovered_before_its_declaration_keeps_its_node]"
+            "selector": "struct[OutlineCache]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "be1f7ac8adbde1e68fe463ba0e1399067a304c1aa911e82d401f6314a0f60995"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/sdk.rs"
-            },
-            "selector": "impl[HabeasDomain/Domain]/fn[source_node]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "8731963f71d3f62b0687bd453ee827791ad53cb6443837cd7dddff479b1047c1"
+          "value": "8a06c38c9ccc07e5aa93a5018c7a7105bd77f96e1bd3cf4cb7fc2ef5a69993f5"
         }
       ]
     }
-  ]
+  ],
+  "format_version": 3,
+  "review_version": "habeas-review-v1",
+  "criterion_files": {
+    "structural": "890865a3984302823bf9a422f63779e0c8f6f7c81b8e67ae2d15adf709bb33dc",
+    "behavioral": "67ed09056fed94ae0d552cf4be09ae3a8050a9cc18033294bf76eb59d3fdb9b2"
+  }
 }

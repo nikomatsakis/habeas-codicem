@@ -1,5 +1,7 @@
 //! Versioned SDK fields alongside Habeas's existing application fields.
 
+pub(crate) mod criteria;
+
 use crate::{
     judgment::Judgment,
     sdk::{HabeasDomain, HabeasEdgeLabel, HabeasNode, input_fingerprint},
@@ -28,12 +30,15 @@ pub(crate) fn versioned_fields(
     Option<CriterionVersion>,
     Vec<Dependency<HabeasNode, HabeasEdgeLabel>>,
 )> {
+    if value["format_version"] == 3 && value.get("criterion_files").is_none() {
+        return Err(io::Error::other("missing criterion files"));
+    }
     if value["format_version"] == 2 && value.get("criteria").is_none() {
         return Err(io::Error::other(
             "requirement evidence format 2 requires both criteria",
         ));
     }
-    if !matches!(value["format_version"].as_u64(), Some(1 | 2)) {
+    if !matches!(value["format_version"].as_u64(), Some(1 | 2 | 3)) {
         return Err(io::Error::other(format!(
             "unsupported evidence format version {:?}",
             value["format_version"]
@@ -133,6 +138,7 @@ pub(crate) fn application_fields(value: &Value) -> io::Result<Value> {
     Ok(Value::Object(object))
 }
 
+// {impl}`requirements.sdk.habeas.evidence_format`
 pub(crate) fn decode(
     value: &Value,
     subject: &HabeasNode,
@@ -300,6 +306,7 @@ fn hex_digest(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+// {impl}`requirements.sdk.habeas.evidence_format`
 pub(crate) fn encode(record: &Record<HabeasNode, HabeasEdgeLabel>) -> io::Result<Value> {
     let mut value = record.output.clone();
     let object = value
@@ -336,6 +343,19 @@ pub(crate) fn encode(record: &Record<HabeasNode, HabeasEdgeLabel>) -> io::Result
     Ok(value)
 }
 
+/// Publish the accepted subject only after its criterion records are available.
+pub(crate) fn publish(path: &Path, value: Value) -> io::Result<()> {
+    let _guard = criteria::publication_lock(path, &value)?;
+    publish_locked(path, value)
+}
+
+fn publish_locked(path: &Path, value: Value) -> io::Result<()> {
+    let subject = criteria::subject_file(value.clone())?;
+    criteria::save_members(path, &value)?;
+    write_atomic(path, &subject)
+}
+
+// {impl}`requirements.sdk.habeas.evidence_conversion.atomic`
 pub(crate) fn write_atomic(path: &Path, value: &Value) -> io::Result<()> {
     let mut bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     bytes.push(b'\n');
@@ -363,7 +383,7 @@ pub(crate) fn convert_file(path: &Path, subject: &HabeasNode) -> io::Result<()> 
     let value: Value = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
     if is_versioned(&value) {
         // Validate an existing version before declaring conversion unnecessary.
-        decode(&value, subject)?;
+        decode(&criteria::expand(path, value)?, subject)?;
         return Ok(());
     }
     write_atomic(path, &encode(&decode(&value, subject)?)?)
