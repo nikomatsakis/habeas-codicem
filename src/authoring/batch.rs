@@ -360,7 +360,7 @@ async fn assess_round(
         observe_interrupt(interrupt.as_mut(), &mut listening, &cancel).await;
         let result = match result {
             Ok(pending) => match stage_record(root, &pending) {
-                Ok((file, path)) => {
+                Ok((file, path, _guard)) => {
                     // Preparation may involve slow filesystem writes. Observe
                     // cancellation again before committing the atomic replacement.
                     tokio::task::yield_now().await;
@@ -724,16 +724,21 @@ fn stop(cancel: &watch::Sender<Option<&'static str>>) {
 fn stage_record(
     root: &Path,
     pending: &PendingAssessment,
-) -> io::Result<(tempfile::NamedTempFile, PathBuf)> {
+) -> io::Result<(
+    tempfile::NamedTempFile,
+    PathBuf,
+    Option<crate::evidence_format::criteria::PublicationLock>,
+)> {
     let path = pending.subject.evidence_path(root);
-    let record = pending.record.clone();
+    let guard = crate::evidence_format::criteria::publication_lock(&path, &pending.record)?;
+    let record = crate::evidence_format::criteria::split(&path, pending.record.clone())?;
     let parent = path.parent().expect("evidence parent");
     fs::create_dir_all(parent)?;
     // Other assessments may read the existing selectors while this one finishes.
     // Replace the complete file so those reads see either complete version.
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     writeln!(file, "{}", serde_json::to_string_pretty(&record)?)?;
-    Ok((file, path))
+    Ok((file, path, guard))
 }
 
 fn persist_record(

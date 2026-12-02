@@ -615,7 +615,9 @@ pub(crate) fn files_with_extension(
             let is_file = kind.is_file()
                 || (kind.is_symlink() && fs::metadata(&path).is_ok_and(|target| target.is_file()));
             if kind.is_dir() {
-                stack.push(path);
+                if path != root.join("evidence/criteria") {
+                    stack.push(path);
+                }
             } else if is_file && path.extension().is_some_and(|value| value == extension) {
                 files.push(path);
             }
@@ -649,6 +651,13 @@ fn validate_evidence_file(
         Ok(value) => value,
         Err(error) => {
             errors.push(format!("{label}: invalid JSON: {error}"));
+            return;
+        }
+    };
+    let value = match crate::evidence_format::criteria::expand(path, value) {
+        Ok(value) => value,
+        Err(error) => {
+            errors.push(format!("{label}: invalid evidence format: {error}"));
             return;
         }
     };

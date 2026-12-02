@@ -628,7 +628,7 @@ fn ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free() {
             .contains("no such file")
     }));
 
-    let evidence: Value = serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
+    let evidence = common::subject_record(&fixture.evidence);
     assert_eq!(
         evidence["determination"],
         json!({"FIXME":["example/app#125"]})
@@ -851,7 +851,7 @@ fn acknowledged_empty_input_boundary_is_explained_and_accepted() {
     assert!(prompt.contains("fn ready_test()"));
     assert!(prompt.contains("example/app#125"));
     assert!(!prompt.contains("!input.is_empty()"));
-    let record: Value = serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
+    let record = common::subject_record(&fixture.evidence);
     assert_eq!(
         record["determination"],
         json!({"FIXME":["example/app#125"]})
@@ -1797,7 +1797,7 @@ fn usage_record_identifies_its_run_and_unusable_state_is_reported() {
         assert!(!output.stderr.is_empty(), "{value:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{value:?}: {output:?}");
     }
-    let evidence: Value = serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
+    let evidence = common::subject_record(&fixture.evidence);
     assert_eq!(
         evidence["criteria"]["behavioral"]["output"]["rationale"], "covered",
         "failed runs preserved the evidence"
@@ -2082,7 +2082,7 @@ fn keeping_a_rejected_rationale_waits_for_search_and_preserves_the_original_verd
             .unwrap()
             .contains("finish_search")
     );
-    let record: Value = serde_json::from_slice(&fs::read(fixture.evidence).unwrap()).unwrap();
+    let record = common::subject_record(&fixture.evidence);
     assert_eq!(record["determination"], true);
     assert_eq!(
         record["criteria"]["behavioral"]["output"]["rationale"],
@@ -3963,8 +3963,7 @@ fn all_adapters_preserve_prompt_tools_and_evidence_with_default_connections() {
     );
     assert_eq!(requests[0].body["model"], MODEL);
     let ollama = prompt_and_tools(&requests[0].body);
-    let ollama_evidence: Value =
-        serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
+    let ollama_evidence = common::subject_record(&fixture.evidence);
 
     // Bedrock without a profile or region uses the SDK default chain.
     let server = Server::start(vec![json!({
@@ -4020,8 +4019,7 @@ fn all_adapters_preserve_prompt_tools_and_evidence_with_default_connections() {
     assert!(headers.contains("/ap-south-1/bedrock/aws4_request"));
     let bedrock = prompt_and_tools(&requests[0].body);
 
-    let bedrock_evidence: Value =
-        serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
+    let bedrock_evidence = common::subject_record(&fixture.evidence);
 
     // OpenAI uses its default credential environment variable.
     let server = Server::start(vec![json!({
@@ -4058,8 +4056,7 @@ fn all_adapters_preserve_prompt_tools_and_evidence_with_default_connections() {
     assert!(requests[0].headers.contains(&format!("Bearer {AUTH}")));
     assert_eq!(requests[0].body["model"], "fixture-openai");
     let openai = prompt_and_tools(&requests[0].body);
-    let openai_evidence: Value =
-        serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
+    let openai_evidence = common::subject_record(&fixture.evidence);
 
     // Identical projects and submissions must preserve both request semantics
     // and the entire evidence document, including inputs and reference hashes.
@@ -7103,8 +7100,7 @@ fn adaptive_routes_fresh_assessments_and_records_each_model() {
             assert_eq!(request.body["reasoning"]["effort"], "medium");
             assert_eq!(request.body["max_output_tokens"], 8192);
         }
-        let evidence: Value =
-            serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
+        let evidence = common::subject_record(&fixture.evidence);
         assert_eq!(evidence["determination"], true);
         if !policy.is_empty() {
             assert_eq!(

@@ -541,10 +541,7 @@ fn versioned_records_preserve_sdk_dependencies_across_verified_moves() {
             assert!(!errors(root).is_empty());
             continue;
         }
-        let migrated: Value = serde_json::from_slice(
-            &fs::read(root.join(format!("evidence/{subject}.json"))).unwrap(),
-        )
-        .unwrap();
+        let migrated = common::subject_record(&root.join(format!("evidence/{subject}.json")));
         assert_eq!(migrated["determination"], true);
         assert_eq!(migrated["review_version"], "*");
         let mut expected = versioned(migrated.clone(), subject);

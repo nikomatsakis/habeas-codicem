@@ -927,7 +927,7 @@ mod tests {
                 );
                 assert_eq!(fs::read(&path).unwrap(), before);
             }
-            for version in [json!(3), json!("unsupported")] {
+            for version in [json!(4), json!("unsupported")] {
                 let mut invalid = crate::evidence_format::encode(&decoded).unwrap();
                 invalid["format_version"] = version;
                 crate::evidence_format::write_atomic(&path, &invalid).unwrap();

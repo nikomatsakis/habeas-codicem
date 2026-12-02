@@ -5,7 +5,7 @@ Repository validation MUST check that every requirement defined by a fenced `{re
 :::
 
 :::{req} orphans
-Every JSON file directly under `evidence/` MUST correspond to a declared requirement or named example. Habeas MUST report evidence JSON files that do not, and evidence JSON files in any other location under `evidence/` except the review directories defined by {cite}`requirements.references.citation_review` and {cite}`requirements.references.site_review`.
+Every JSON file directly under `evidence/` MUST correspond to a declared requirement or named example. Habeas MUST report evidence JSON files that do not, and evidence JSON files in any other location under `evidence/` except the per-criterion storage directory `evidence/criteria/` and the review directories defined by {cite}`requirements.references.citation_review` and {cite}`requirements.references.site_review`.
 :::
 
 :::{req} schema

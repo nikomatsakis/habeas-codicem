@@ -1132,6 +1132,9 @@ fn rewrite_record(states: &States, path: &str, record: &Value) -> io::Result<Out
     if !changed {
         return Ok(Outcome::Unaffected);
     }
+    if record.get("criterion_files").is_some() {
+        failures.push("cannot rewrite incomplete criterion evidence".into());
+    }
     if !failures.is_empty() {
         return Ok(Outcome::Unchanged(failures.join("; ")));
     }
@@ -1342,14 +1345,26 @@ fn load_records(root: &Path) -> io::Result<Vec<(String, Value)>> {
         for entry in entries {
             let path = entry?.path();
             if path.is_dir() {
-                pending.push(path);
+                if path != root.join("evidence/criteria") {
+                    pending.push(path);
+                }
             } else if path
                 .extension()
                 .is_some_and(|extension| extension == "json")
             {
                 let content = fs::read_to_string(&path)?;
                 // A malformed record is a validation error; it is left alone.
-                if let Ok(value) = serde_json::from_str(&content) {
+                if let Ok(mut value) = serde_json::from_str::<Value>(&content) {
+                    if value["criterion_files"]
+                        .as_object()
+                        .is_some_and(|files| files.len() == 2)
+                    {
+                        let Ok(expanded) = crate::evidence_format::criteria::expand(&path, value)
+                        else {
+                            continue;
+                        };
+                        value = expanded;
+                    }
                     records.push((display_path(root, &path), value));
                 }
             }
@@ -1424,26 +1439,18 @@ pub fn refactor(root: &Path, values: &[String], dry_run: bool) -> Result<String,
         for (file, (content, _)) in &states.rewritten {
             fs::write(root.join(file), content)?;
         }
+        for (_, target, value, _) in &changed {
+            crate::evidence_format::publish(&root.join(target), value.clone())?;
+        }
         for (path, ..) in &changed {
             if !changed.iter().any(|(_, target, ..)| target == path) {
                 let old = root.join(path);
+                let _guard =
+                    crate::evidence_format::criteria::publication_lock(&old, &Value::Null)?;
                 if fs::remove_file(&old).is_ok() {
                     prune(&root, &old);
                 }
             }
-        }
-        for (_, target, value, _) in &changed {
-            let target = root.join(target);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(
-                &target,
-                format!(
-                    "{}\n",
-                    serde_json::to_string_pretty(value).map_err(io::Error::from)?
-                ),
-            )?;
         }
     }
 

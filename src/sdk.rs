@@ -389,21 +389,26 @@ impl Domain for HabeasDomain {
         let Some(path) = node.evidence_path(&self.root) else {
             return Ok(None);
         };
-        let bytes = match std::fs::read(path) {
+        let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
         let value: serde_json::Value = serde_json::from_slice(&bytes)?;
         if let Some(name) = dimension {
-            return value["criteria"]
-                .get(name)
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(std::io::Error::other);
+            return crate::evidence_format::criteria::criterion(&path, value, name);
         }
-        crate::evidence_format::decode(&value, node).map(Some)
+        if value["format_version"] == 3
+            && value.get("determination").is_none()
+            && crate::evidence_format::criteria::files(&value)?.is_some()
+        {
+            return Ok(None);
+        }
+        crate::evidence_format::decode(
+            &crate::evidence_format::criteria::expand(&path, value)?,
+            node,
+        )
+        .map(Some)
     }
 
     // {cite}`habeas:util`
@@ -418,13 +423,18 @@ impl Domain for HabeasDomain {
             .node_data(*node)
             .ok_or_else(|| std::io::Error::other("unassigned node handle"))?;
         let node = data.as_ref();
-        if criterion != &node.review_criterion() {
-            return Err(std::io::Error::other("unsupported Habeas review criterion"));
-        }
         let path = node
             .evidence_path(&self.root)
             .ok_or_else(|| std::io::Error::other("this source node has no Habeas review record"))?;
-        crate::evidence_format::write_atomic(&path, &crate::evidence_format::encode(record)?)
+        if let (HabeasNode::Requirement(id), [name]) = (node, criterion.segments())
+            && crate::evidence_format::criteria::NAMES.contains(&name.as_str())
+        {
+            return crate::evidence_format::criteria::store(self, id, &path, name, record);
+        }
+        if criterion != &node.review_criterion() {
+            return Err(std::io::Error::other("unsupported Habeas review criterion"));
+        }
+        crate::evidence_format::publish(&path, crate::evidence_format::encode(record)?)
     }
 
     type NodeContent = HabeasNodeContent;
