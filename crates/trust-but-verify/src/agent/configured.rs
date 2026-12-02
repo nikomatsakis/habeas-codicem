@@ -1099,6 +1099,8 @@ mod tests {
                         Err(error) => panic!("cannot accept local request: {error}"),
                     }
                 };
+                // Accepted sockets can inherit the listener's nonblocking mode.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(10)))
                     .unwrap();
@@ -1289,6 +1291,8 @@ mod tests {
                         Err(error) => panic!("cannot accept Ollama request: {error}"),
                     }
                 };
+                // Accepted sockets can inherit the listener's nonblocking mode.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(10)))
                     .unwrap();
@@ -1491,6 +1495,8 @@ mod tests {
                         Err(error) => panic!("cannot accept attached-tools request: {error}"),
                     }
                 };
+                // Accepted sockets can inherit the listener's nonblocking mode.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(10)))
                     .unwrap();

@@ -271,6 +271,7 @@ pub fn parse_selector(selector: &str) -> Result<Vec<Segment>, SelectorError> {
 mod tests {
     use super::{Label, Segment, SelectorError, decode_name, encode_name, parse_selector};
 
+    // {test}`requirements.sdk.outlines.selector_syntax.encoding`
     // {test}`requirements.sdk.outlines.selector_syntax`
     #[test]
     fn names_round_trip_through_percent_encoding() {

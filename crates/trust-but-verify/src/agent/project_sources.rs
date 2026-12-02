@@ -259,6 +259,62 @@ mod tests {
         )
     }
 
+    // {test}`requirements.authoring.source_tools`
+    // {test}`requirements.sdk.graph.search.agent_search.scope`
+    // {test}`requirements.sdk.sources.plain-text.structural_search.files`
+    #[tokio::test]
+    async fn agent_search_scopes_select_visible_files_and_directory_descendants() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("src/nested")).unwrap();
+        std::fs::create_dir_all(root.path().join("src-old")).unwrap();
+        for file in [
+            "root.txt",
+            "src/one.txt",
+            "src/nested/two.txt",
+            "src-old/three.txt",
+            "src/hidden.txt",
+        ] {
+            std::fs::write(root.path().join(file), "hit\n").unwrap();
+        }
+        std::fs::write(root.path().join(".gitignore"), "hidden.txt\n").unwrap();
+        let tools = ProjectSources::new(project(""), Sources::new(root.path()));
+        let mut session = SessionTools::new(tools.session());
+        for tool in ["search_text", "search_structure"] {
+            for (scope, expected) in [
+                (
+                    None,
+                    vec![
+                        "root.txt",
+                        "src-old/three.txt",
+                        "src/nested/two.txt",
+                        "src/one.txt",
+                    ],
+                ),
+                (Some("src"), vec!["src/nested/two.txt", "src/one.txt"]),
+                (Some("src/one.txt"), vec!["src/one.txt"]),
+            ] {
+                let mut args = if tool == "search_text" {
+                    json!({"pattern":"hit"})
+                } else {
+                    json!({"language":"plain-text","rule":{"rule":{"kind":"word","regex":"^hit$"}}})
+                };
+                if let Some(path) = scope {
+                    args["path"] = json!(path);
+                }
+                let result = session.dispatch(tool, &args).await.unwrap();
+                let page: Value = serde_json::from_str(&result.text).unwrap();
+                let mut files = page["matches"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|entry| entry["file"].as_str().unwrap())
+                    .collect::<Vec<_>>();
+                files.sort();
+                assert_eq!(files, expected, "{tool} {scope:?}");
+            }
+        }
+    }
+
     // {test}`requirements.sdk.validation-cache.with_sources`
     #[tokio::test]
     // {test}`requirements.sdk.sources.provider.attachment`
@@ -1117,11 +1173,15 @@ mod tests {
             .iter()
             .find(|m| m["node"] == json!(hits.matches[1].node))
             .unwrap()["tag"];
-        let expected = crate::outline::OutlineContent::from_path(domain.cache(), &code)
-            .unwrap()
-            .select("fn[two]")
-            .unwrap()
-            .fingerprint();
+        let expected = crate::outline::OutlineContent::from_source(
+            domain.cache(),
+            &code,
+            "fn one(){call();} fn two(){call();}".into(),
+        )
+        .unwrap()
+        .select("fn[two]")
+        .unwrap()
+        .fingerprint();
         std::fs::write(&code, "fn two(){changed();}").unwrap();
         let finish = |used: Value| json!({"search_id":page["search_id"],"used":used});
         assert!(

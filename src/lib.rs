@@ -20,6 +20,20 @@ mod index;
 mod inputs;
 pub mod judgment;
 mod outline {
+    // {cite}`requirements.sdk.outlines.language_provider.parsing`
+    pub(crate) fn parse(
+        language: &impl trust_but_verify::outline::OutlineLang,
+        source: &str,
+    ) -> Result<trust_but_verify::outline::Outline, trust_but_verify::outline::OutlineError> {
+        let content = trust_but_verify::outline::OutlineContent::from_source_with(
+            &crate::inputs::SourceCache::new(),
+            language,
+            "supplied",
+            source.into(),
+        )?;
+        Ok(content.outline().clone())
+    }
+
     pub(crate) fn uses_language(
         path: &std::path::Path,
         language: impl trust_but_verify::outline::OutlineLang,
@@ -459,14 +473,14 @@ fn omit_fenced_citation_paragraphs(
     namespace: &str,
     definitions: &BTreeMap<String, Definition>,
 ) -> String {
-    use trust_but_verify::outline::{OutlineLang, languages::Markdown};
+    use trust_but_verify::outline::languages::Markdown;
 
     if !content.contains("{cite}`") || !content.contains(":::") {
         return content.to_owned();
     }
     // Reuse the SDK's Markdown grammar for nesting, literal contexts, and
     // unclosed containers instead of recognizing another set of fence rules.
-    let Ok(outline) = Markdown.outline(content) else {
+    let Ok(outline) = crate::outline::parse(&Markdown, content) else {
         return content.to_owned();
     };
     let blocks = definition_blocks(content);

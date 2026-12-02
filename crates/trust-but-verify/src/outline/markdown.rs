@@ -153,7 +153,7 @@ struct Syntax {
 // {cite}`habeas:util`
 struct Builder<'a> {
     profile: &'static Profile,
-    grammar: fn() -> tree_sitter::Language,
+    grammar: tree_sitter_language::LanguageFn,
     source: &'a str,
     redaction: &'a Redaction,
     lines: &'a LineIndex,
@@ -164,12 +164,18 @@ struct Builder<'a> {
     diagnostic: Option<OutlineError>,
 }
 
+// {impl}`requirements.sdk.sources.markdown.fingerprints`
+// {impl}`requirements.sdk.sources.markdown.paragraphs`
+// {impl}`requirements.sdk.sources.markdown.fenced_blocks`
+// {impl}`requirements.sdk.sources.markdown.fenced_blocks.contents`
+// {impl}`requirements.sdk.sources.markdown.fence_precedence`
 pub(super) fn parse(
     profile: &'static Profile,
-    grammar: fn() -> tree_sitter::Language,
+    grammar: tree_sitter_language::LanguageFn,
     source: &str,
     redaction: &Redaction,
     lines: &LineIndex,
+    tree: &tree_sitter::Tree,
 ) -> Result<LegacyOutline, OutlineError> {
     let mut builder = Builder {
         profile,
@@ -183,7 +189,7 @@ pub(super) fn parse(
         comments: Vec::new(),
         diagnostic: None,
     };
-    builder.context(View::original(source), 0)?;
+    builder.context_tree(View::original(source), 0, Some(tree.clone()))?;
     for index in 0..builder.nodes.len() {
         let core = builder.cores[index];
         let mut structural = Encoder::new();
@@ -214,15 +220,28 @@ pub(super) fn parse(
 
 impl Builder<'_> {
     // {cite}`habeas:util`
-    fn context(&mut self, mut view: View, parent: usize) -> Result<usize, OutlineError> {
+    fn context(&mut self, view: View, parent: usize) -> Result<usize, OutlineError> {
+        self.context_tree(view, parent, None)
+    }
+
+    fn context_tree(
+        &mut self,
+        mut view: View,
+        parent: usize,
+        mut supplied: Option<tree_sitter::Tree>,
+    ) -> Result<usize, OutlineError> {
         // The block grammar requires a line ending after fence info. Give it
         // a virtual one at EOF without extending any original source range.
         if !view.text.is_empty() && !view.text.ends_with('\n') {
+            supplied = None;
             view.text.push('\n');
             view.offsets
                 .push(*view.offsets.last().expect("end boundary"));
         }
-        let original = parse_tree(self.profile, self.grammar, &view.text)?;
+        let original = match supplied {
+            Some(tree) => tree,
+            None => parse_tree(self.profile, self.grammar, &view.text)?,
+        };
         if !view.text.contains(":::") {
             if let Some(view) = setext_sections(&view, original.root_node()) {
                 let tree = parse_tree(self.profile, self.grammar, &view.text)?;

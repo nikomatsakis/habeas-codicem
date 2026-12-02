@@ -225,6 +225,7 @@ fn nested_fence_lengths_and_closer_whitespace_preserve_the_right_containers() {
     assert_eq!(outline.nodes[outline.owner_at_line(12)].kind, "block");
 }
 
+// {test}`requirements.sdk.sources.markdown.fence_precedence`
 // {test}`requirements.sdk.sources.markdown.fenced_blocks`
 // {test}`requirements.sdk.sources.markdown.fenced_blocks.contents`
 #[test]
@@ -356,4 +357,45 @@ fn anonymous_identities_survive_reflow_and_sibling_edits_and_number_duplicates()
         .collect::<Vec<_>>();
     assert!(blocks[0].segment.ends_with("#1"));
     assert!(blocks[1].segment.ends_with("#2"));
+}
+
+// {test}`requirements.sdk.sources.markdown.fence_precedence`
+#[test]
+fn longer_closers_end_directives_and_code_fences_ignore_other_markers() {
+    let source = ":::{note}\ninside\n:::::\n\nafter\n";
+    let parsed = outline(source);
+    let block = parsed.nodes.iter().find(|n| n.kind == "block").unwrap();
+    assert_eq!(block.line_end, 3);
+    assert!(!source[block.byte_start..block.byte_end].contains("after"));
+    let after = parsed
+        .nodes
+        .iter()
+        .find(|n| n.kind == "paragraph" && source[n.byte_start..n.byte_end].contains("after"))
+        .unwrap();
+    assert_eq!(after.parent, block.parent);
+    for (open, wrong, close) in [("```", "~~~", "`````"), ("~~~", "```", "~~~~~")] {
+        let source =
+            format!("{open}text\n{wrong}\n:::{{fake}}\n{close}\n\n:::{{real}}\nbody\n:::\n");
+        let parsed = outline(&source);
+        let blocks: Vec<_> = parsed.nodes.iter().filter(|n| n.kind == "block").collect();
+        assert_eq!(blocks.len(), 2);
+        assert!(source[blocks[0].byte_start..blocks[0].byte_end].contains(":::{fake}"));
+        assert!(source[blocks[1].byte_start..blocks[1].byte_end].starts_with(":::{real}"));
+    }
+}
+
+// {test}`requirements.sdk.sources.markdown.fence_precedence`
+#[test]
+fn code_closers_accept_spaces_but_not_trailing_text() {
+    for marker in ["```", "~~~"] {
+        let source = format!(
+            "{marker}text\nbody\n{marker} invalid\n:::{{hidden}}\nbody\n:::\n{marker}   \n\n:::{{visible}}\nbody\n:::\n"
+        );
+        let parsed = outline(&source);
+        let blocks: Vec<_> = parsed.nodes.iter().filter(|n| n.kind == "block").collect();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!((blocks[0].line_start, blocks[0].line_end), (1, 7));
+        assert!(source[blocks[0].byte_start..blocks[0].byte_end].contains(":::{hidden}"));
+        assert!(source[blocks[1].byte_start..blocks[1].byte_end].starts_with(":::{visible}"));
+    }
 }

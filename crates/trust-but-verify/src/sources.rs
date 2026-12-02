@@ -170,15 +170,11 @@ pub mod defaults {
         mut map: impl FnMut(StructuralMatch, &ParsedSource, &outline::OutlineNode) -> T,
     ) -> Result<SearchResults<T>, P::Error> {
         let name = query.language.as_str();
-        let language = languages.named(name).ok_or_else(|| {
-            if name == outline::plain::PROFILE.name {
-                SourceError::Invalid(crate::outline::unsupported_search(name).message)
-            } else {
-                SourceError::Invalid(format!("unknown source language {name:?}"))
-            }
-        })?;
-        let rule =
-            StructuralRule::compile_with(language, &query.rule).map_err(SourceError::Invalid)?;
+        let language = languages
+            .named(name)
+            .ok_or_else(|| SourceError::Invalid(format!("unknown source language {name:?}")))?;
+        let rule = StructuralRule::compile_provider(language, &query.rule)
+            .map_err(SourceError::Invalid)?;
         let mut matches = Vec::new();
         for id in provider.list(&query.scope).await? {
             if !query.scope.contains(&id) {

@@ -1,7 +1,7 @@
 {
   "requirement": "A citation review under {cite}`requirements.references.citation_review` MUST use\nthe SDK’s graph and project source tools for exploration under {cite}`requirements.sdk.graph.validation-context.read_node.behavior` and {cite}`requirements.sdk.graph.search.finish_search.behavior`, and the SDK’s `submit_result({result})` protocol under {cite}`requirements.sdk.graph.agent-harness.submission`. The result contains a boolean determination and a nonempty rationale. Citation assessments vet the rationale under\n{cite}`requirements.authoring.line_numbers.citation`. A citation assessment uses this\nprompt, replacing `{{item_file}}`, `{{item_selector}}` (with `<root>` for the\nroot node), `{{review_kind}}` (`source_item` for ordinary source citations or\n`book_commentary` for a reviewed book passage), `{{citations}}` (the item's\n`{cite}` references as JSON with role, name, and commentary), `{{habeas_background}}` and `{{reference_roles}}` under\n{cite}`requirements.authoring.habeas_background`, `{{judgment_rules}}` under\n{cite}`requirements.authoring.judgment_rules`, and `{{mandatory_inputs}}`, the\nfirst block as its system prompt and the second as its subject message under\n{cite}`requirements.authoring.prompt_parts`:\n\n```text\n# Task\n\nReview one source item's citations. Your determination should be the one any\ncareful reviewer would reach from the same text and sources.\n\n# Background: Habeas terms\n\n{{habeas_background}}\n\n{{reference_roles}}\n\n# Your task\n\nThe mandatory inputs at the end contain the source item and the declarations\nor fixed built-in text of its citations.\n\nAssess each listed citation using the rules below. For citations of project\nrequirements and examples outside book commentary, decide whether the item\nimplements part of a cited requirement, not whether it does so correctly. Do not\nlook for requirements or examples the item does not cite, except as needed to\nassess a built-in's stated citation criteria.\n\n1. For `book_commentary` citing project requirements or examples, check whether\n   the passage's claims agree with and are supported by the cited declarations.\n   Contradicting or unsupported claims are gaps. Explanatory prose\n   uses {cite}; it does not need {impl} or {test} merely because it describes\n   behavior. For other citations of project requirements and examples, apply\n   the reference procedure in order: if the item is a\n   test designed to verify the cited requirement or example, it calls for\n   {test}; otherwise, if it is a root of the cited definition's\n   implementation that needs an edge under the reference roles, it calls for {impl};\n   otherwise the citation is right if a change to the cited text could\n   require changing the item, as when the item relies on behavior the text\n   specifies or must agree with a form or value it defines; read the item's\n   callers only when the item's own code does not settle this. A citation for\n   which this calls for a different role, or for no reference at all, is a gap.\n2. A citation of a requirement or example the item also references with {impl}\n   or {test} is redundant and is a gap.\n3. Treat commentary as context. For a built-in citation, check its permitted\n   reference roles and forms and assess any citation-review criteria stated in\n   its fixed text using the source and commentary.\n   Read other sources when a stated reason relies on them.\n   Record a gap when the stated criteria are not met.\n\n# How to judge\n\n{{judgment_rules}}\n\n# Submitting\n\nChoose true when your task finds no gap, and false otherwise. A citation review\nMUST NOT submit a FIXME determination. Call submit_result with determination and rationale inside result.\nA rejected submission does not complete the assessment. A judgment written in your\nreply text is not accepted.\n```\n\n```text\n# Subject\n\nItem under review: {{item_file}} {{item_selector}}\nReview kind: {{review_kind}}\nCitations to check: {{citations}}\nJudge against: the declarations or fixed built-in text it cites.\n\n# Mandatory inputs\n\n{{mandatory_inputs}}\n```",
-  "determination": true,
-  "rationale": "structural: ## Structural obligations\n\n1. **Citation reviews run through the SDK's tools.** The clause is \"MUST use the SDK's graph and project source tools for exploration\". An alternative would run the model outside `cx.ask` with a hand-rolled file reader. That would keep the output but break this clause. `src/authoring/sdk.rs#fn[run]` builds the SDK graph and calls `domain_tools::configure`. It then verifies a `Review` criterion. `src/authoring/sdk.rs#impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]` picks the citation branch. It calls `self.ask::<ReviewAnswer<bool>>`, which calls `src/authoring/sdk.rs#impl[Review<'_>]/fn[ask]`. That function uses `cx.ask::<R>()` with `contents_of_current_node` and `contents_of_node` for the mandatory inputs.\n\n2. **The SDK `submit_result` protocol, and the result shape.** The clauses are \"the SDK's `submit_result({result})` protocol\" and \"The result contains a boolean determination and a nonempty rationale\". An alternative would accept free text or a numeric determination. That would break these clauses. Two pieces of code enforce them.\n   - `src/authoring/sdk.rs#struct[ReviewAnswer]` carries a `determination: T` and a `rationale: String` with `length(min = 1)`. It also uses `deny_unknown_fields`.\n   - `execute` instantiates it as `ReviewAnswer<bool>` for `AssessmentKind::Citation`. It adds a `submission` validator, `src/authoring/mod.rs#fn[submission]`, which rejects an empty rationale. The SDK request supplies the `submit_result` protocol.\n\n3. **Rationale vetting under `line_numbers.citation`.** The clause is \"Citation assessments vet the rationale\". An alternative would accept any rationale without a callback. That would break this clause. `ask` installs `.vet_answer`. For citation reviews the callback runs `line_numbers::cited` on the rationale. It returns `VetResult::CorrectAndTryAgain` on the first line-number citation and a domain error on a second. Otherwise it returns `Accept`. `ask` is reached from `execute`.\n\n4. **The prompt's template, placeholders and split into system and subject.** The clause is \"A citation assessment uses this prompt, replacing … the first block as its system prompt and the second as its subject message\". An alternative would put the subject values in the system prompt, or use a different template. That would break this clause. `execute` calls `src/authoring/mod.rs#fn[initial_prompt_with_inputs]`. For `AssessmentKind::Citation` that function fills `review_kind`, `item_file`, `item_selector`, `citations`, `mandatory_inputs` and the shared blocks. It does so through `Prompt::filled(\"citation_prompt\", …)`, which fills block 0 as `system` and block 1 as `subject`. `ask` sends them as `.context(prompt.system)` and `.message(prompt.subject)`.\n\nThe remaining text states behavior only. That covers the role and name content of `{{citations}}`, the `<root>` convention, and the two `review_kind` values.\n\n## Roots\n\n`src/authoring/sdk.rs#impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]` and `src/authoring/sdk.rs#fn[run]` both carry `{impl}` for `requirements.authoring.citation_prompt`. `execute` reaches all four obligations through its callees: `initial_prompt_with_inputs`, `ask`, `ReviewAnswer`, `submission` and the line-number callback. `run` constructs the SDK graph and tool configuration and runs the `Review`. Nothing in the reached code needs a further marker, and no acknowledgments apply.\n\nbehavioral: The reviewed tests in `src/authoring/mod.rs` check each observable obligation of `requirements.authoring.citation_prompt`.\n\n- **SDK tools and `submit_result`.** `mod[tests]/fn[citation_reviews_use_their_prompt_and_record_the_item_and_citations]` asserts the exact tool set offered to a citation review. The set includes `read_node`, `finish_search`, the search tools, `outline_source`, `outgoing_edges` and `submit_result`.\n- **Result shape.** `mod[tests]/fn[citation_submission_requires_a_boolean_and_nonempty_rationale]` submits four invalid results: a FIXME determination, a string `\"true\"`, an empty rationale and a whitespace rationale. It asserts that each is rejected. It also asserts that the schema declares `determination` as boolean and `rationale` with `minLength` 1. This covers the boolean determination, the nonempty rationale and the ban on a FIXME determination.\n- **Line-number vetting.** `mod[tests]/fn[citation_reviews_are_confirmed_with_fresh_targeted_conversations]` submits a rationale that cites a line number. It asserts that the correction message quotes the offending text and asks for the file and outline selector, and that the corrected rationale is accepted. The detailed vetting is owned by the cited `requirements.authoring.line_numbers.citation`, so it is not reassessed here.\n- **Placeholder substitution.** `citation_reviews_use_their_prompt_and_record_the_item_and_citations` asserts these points:\n  - `{{item_file}}` and `{{item_selector}}` render as the item's file followed by its selector.\n  - The root node renders as `<root>`.\n  - `Review kind: source_item` appears for an ordinary source item.\n  - The `Citations to check:` payload parses as JSON equal to the expected role, name and commentary array.\n  - The `habeas_background`, `reference_roles` and `judgment_rules` texts appear in the prompt.\n  - The mandatory inputs appear after the task line in the subject message.\n  - No `{{` placeholder is left unreplaced.\n- **Book commentary.** `book_commentary_reviews_supply_the_whole_passage_and_check_concordance` asserts `Review kind: book_commentary`. It also asserts that the prompt carries the rule \"Contradicting or unsupported claims are gaps\" and has no unreplaced `{{review_kind}}`.\n- **Built-in citation text.** `coverage_explanations_use_standard_citation_authoring_and_freshness` asserts that the prompt contains \"For a built-in citation\" and \"MUST NOT submit a FIXME\".\n- **System and subject split.** `mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]` covers the `citation_prompt` template with two different subjects. It asserts that the system prompts are byte-identical and the subject messages differ. It also asserts that the subject message starts with `# Subject`, that the system prompt does not contain the subject name, and that the opening text matches the template.\n\nThe distinct modes (`source_item` and `book_commentary`), the root-selector case and the failure cases are all exercised with assertions. I found no unaddressed behavioral obligation.",
+  "determination": false,
+  "rationale": "Add `{impl}` to `src/authoring/inputs.rs#impl[AssessmentSources]/fn[prepare_citation]` — `requirements.authoring.citation_prompt` says that the mandatory inputs “contain the source item and the declarations or fixed built-in text of its citations”; its contextual `requirements.references.citation_review` requires the item’s outline node and each cited declaration or built-in text as mandatory inputs. A behavior-preserving alternative for the assessment result could put the same declaration text into an ordinary prompt string (or supply only the item node and leave cited material to optional tool reads), while omitting those declarations/built-ins from the mandatory input nodes; it could still produce the same determination and rationale but would violate this input-structure obligation. `src/authoring/inputs.rs#impl[AssessmentSources]/fn[prepare_citation]` uniquely constructs the mandatory set: it selects the item outline, collects cited requirement selectors and built-in inputs, and adds related term inputs. The supplied roots `src/authoring/sdk.rs#impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]` and `src/authoring/sdk.rs#fn[run]` format and deliver the inputs they receive, but do not reach or establish how this citation-specific set is built; add `{impl}` here. The other prompt, result, SDK-tool, and line-number obligations are supported by the supplied roots and their reachable helpers.\n\nAdd `{test}` to `src/authoring/mod.rs#mod[tests]/fn[citation_and_example_assessments_record_selected_and_explicit_reads]` — This test exercises the citation-review branch with project `search_text`, `finish_search`, and `read_node` calls, then asserts that the selected source nodes and explicit read are recorded and supplied. It therefore tests the source-tool exploration obligation in `requirements.authoring.citation_prompt`, but currently references other requirements only.\n\nAdd `{test}` to `src/authoring/mod.rs#mod[tests]/fn[a_citation_review_fails_when_the_revised_rationale_still_uses_line_numbers]` — This test checks the citation-assessment application of the delegated rationale vetting: after an initial line-number rationale, it supplies another line-number rationale and asserts the assessment fails without recording evidence. It supports the `requirements.authoring.citation_prompt` obligation to vet citation rationales under `requirements.authoring.line_numbers.citation`, but is currently marked only for the latter.\n\nExtend `src/authoring/mod.rs#mod[tests]/fn[citation_reviews_use_their_prompt_and_record_the_item_and_citations]` to inspect the actual serialized citation-assessment conversation and assert that its messages are exactly the filled system block first and the filled subject block second (system role followed by user role). — `requirements.authoring.citation_prompt` requires the first prompt block to be the system prompt and the second to be the subject message. `citation_reviews_use_their_prompt_and_record_the_item_and_citations` checks the serialized request contains the prompt text and that a user message starts with the subject, while `subjects_of_one_kind_share_a_byte_identical_system_prompt` checks the `Prompt` blocks themselves. Neither asserts the roles, count, and ordering of messages in the actual citation conversation. For example, sending the subject as the first user message and the system block as a second user message could satisfy those existing assertions while violating the required system-then-user conversation structure.",
   "references": "258e003296696be9e1bc731bf8809beea8299f98d3b33573841a57f00964c078",
   "inputs": [
     {
@@ -160,16 +160,14 @@
       "text": [
         ":::{req} finish_search.behavior",
         "Each text or structural search page delivered to the agent opens a session-local",
-        "`search_id` for accounting, even when there are no matches. Each match has a",
-        "short string `tag` unique within the page. Each new page receives a fresh UUID. The agent may fetch further pages",
-        "while earlier pages are open. Replaying a page preserves its ID, tags, and",
-        "completion state. Failed searches and undelivered pages create no obligation.",
-        "",
-        "Before the harness accepts a submission, the agent MUST call `finish_search`",
-        "for every open page. `used` lists the tags of excerpts the agent relied on",
-        "directly and may be empty. A valid call closes the page and returns its ID and",
-        "`finished: true`. A later call for the same page can select additional tags.",
-        "The tool accepts exactly `search_id` and `used`. An invalid call, including an unknown ID or tag, returns a correctable tool error and preserves the page's completion state. A submission with open pages returns a tool error listing every outstanding UUID so the agent can close them and resubmit in the same conversation.",
+        "`search_id` for accounting, even when there are no matches. Each new page",
+        "receives a fresh UUID. Page identities and completion follow",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.tags`,",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.continuation`,",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.replay`,",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.delivery`,",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.submission`, and",
+        "{cite}`requirements.sdk.graph.search.finish_search.behavior.close`.",
         ":::"
       ]
     },
@@ -390,14 +388,150 @@
       "hash": "32507915bbdf34cceed6158eed7a7c886345541c1bd82e7c4ffba9f4019ab471"
     },
     {
-      "file": "src/authoring/mod.rs",
-      "item": "fn[initial_prompt_with_inputs]",
-      "hash": "3ecb0d6e8db6cf141178bb26e39437434a5168a17c06c6f0aab641396f45db66"
+      "requirements": "requirements.authoring.submission",
+      "matches": [
+        "requirements.authoring.submission"
+      ],
+      "text": [
+        ":::{req} submission",
+        "Each assessment MUST use the SDK’s `submit_result({\"result\": ...})` tool under {cite}`requirements.sdk.graph.agent-harness.submission.mcp`. Requirement and named example assessments MUST submit one variant of a Rust enum:",
+        "",
+        "- `Success { rationale }` records `true`.",
+        "- `Failed { corrections }` records `false` and MUST include a nonempty list under {cite}`requirements.authoring.corrections`.",
+        "- `AcknowledgedGap { entries, rationale }` records `{\"FIXME\": entries}` when every real gap is acknowledged under {cite}`requirements.ci.outcomes`.",
+        "",
+        "For each non-distributed requirement, Habeas MUST evaluate separate `structural` and `behavioral` criteria in independent conversations. Each submits its own assessment result. The structural criterion may propose `{impl}` markers and the behavioral criterion may propose `{test}` markers. If a submission proposes a marker belonging to the other criterion, request a corrected verdict within scope and reject a repeated violation. Habeas MUST retain both results in `criteria` and compute the overall judgment: failure takes precedence over acknowledged gaps, and both criteria must succeed for success.",
+        "",
+        "Each rationale MUST be nonempty Markdown. Citation reviews submit a boolean `determination` and a rationale. Site reviews submit `determination`, `rationale`, and `applies` under {cite}`requirements.authoring.site_prompt`. The SDK handles submission under {cite}`requirements.sdk.graph.agent-harness.submission.acceptance`. Failure before acceptance MUST preserve existing evidence.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.authoring.source_tools",
+      "matches": [
+        "requirements.authoring.source_tools"
+      ],
+      "text": [
+        ":::{req} source_tools",
+        "All assessments MUST use the SDK graph and source tools. A read uses the node address under {cite}`requirements.sdk.graph.validation-context.read_node.mcp`. A delivered read records that node’s fingerprint under {cite}`requirements.sdk.graph.validation-context.read_node.inputs`. The source project follows {cite}`requirements.sdk.sources.local_provider`.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.authoring.initial_prompt",
+      "matches": [
+        "requirements.authoring.initial_prompt"
+      ],
+      "text": [
+        ":::{req} initial_prompt",
+        "Except for structural assessments under",
+        "{cite}`requirements.authoring.structural_prompt`, the initial request MUST provide",
+        "the SDK and domain tool definitions above and the",
+        "following prompt, the first block as its system prompt and the second as its",
+        "subject message under {cite}`requirements.authoring.prompt_parts`. The harness MUST replace `{{subject_kind}}` with `requirement`",
+        "or `example`, `{{subject_name}}` with the full subject name,",
+        "`{{habeas_background}}`, `{{reference_roles}}`, and `{{distributed_background}}`",
+        "under {cite}`requirements.authoring.habeas_background`, `{{judgment_rules}}` under",
+        "{cite}`requirements.authoring.judgment_rules`, `{{acknowledgments}}` with the JSON",
+        "array of {cite}`requirements.authoring.fixme_inputs`, and `{{mandatory_inputs}}` with the",
+        "addresses and supplemental metadata for the mandatory inputs as a JSON array. The SDK appends the corresponding node contents to the subject message. It MUST replace `{{subject_task}}`, for a requirement, with the text of",
+        "{cite}`requirements.authoring.requirement_task` followed by that of",
+        "{cite}`requirements.authoring.testing_bar`, and for an example, with the text of",
+        "{cite}`requirements.authoring.example_task`. It MUST replace",
+        "`{{distributed_task}}` with the filled text of",
+        "{cite}`requirements.authoring.distributed_task` for a distributed requirement,",
+        "and with nothing otherwise. The template MUST otherwise",
+        "be used as written. Their review guidance MUST follow",
+        "{impl}`requirements.ci.review_criteria`, {cite}`requirements.examples.evidence`,",
+        "and {cite}`requirements.ci.outcomes`.",
+        "",
+        "```text",
+        "# Task",
+        "",
+        "Assess whether a project's tests adequately check one {{subject_kind}}.",
+        "Your determination should be the one any careful reviewer would reach from the",
+        "same text and sources.",
+        "",
+        "# Background: Habeas terms",
+        "",
+        "{{habeas_background}}",
+        "",
+        "{{reference_roles}}",
+        "",
+        "# Your task",
+        "",
+        "The mandatory inputs at the end contain the subject, the requirements and",
+        "examples it cites, the vocabulary definitions it uses, and the source text of",
+        "its {test} items and :test: anchors. Requirement and example declarations that",
+        "refine the subject through {impl} are also included. Implementation source is",
+        "not included merely because it carries an {impl} reference or :impl: anchor.",
+        "Use outgoing_edges to locate it and read_node to read its contents when needed.",
+        "Each {fixme} acknowledgment includes the state of the issues it names.",
+        "",
+        "Cited requirements and examples are context: when the subject requires behavior",
+        "under or following a cited requirement, check that the subject's tests cover",
+        "applying it in the subject's case. Do not reassess the cited requirement's",
+        "implementation or tests.",
+        "",
+        "When another requirement's text carries an {impl} reference to the subject,",
+        "assess only whether that text carries out the obligations it covers; do not",
+        "reassess its implementation or tests, and those obligations need no test here.",
+        "",
+        "Judge test adequacy, rather than whether the current implementation is correct.",
+        "Derive expected behavior from the requirement and examples, even if you request",
+        "implementation source. A true judgment means the reviewed tests adequately",
+        "check the subject under the criteria below. You do not need to find a defect",
+        "when those criteria are met.",
+        "",
+        "{{subject_task}}",
+        "",
+        "# How to judge",
+        "",
+        "{{judgment_rules}}",
+        "",
+        "# Submitting",
+        "",
+        "Submit Success when you find no gap, AcknowledgedGap with entries when every",
+        "real gap is acknowledged, and Failed with corrections otherwise. For a missing",
+        "marker within the scope of this criterion, give the role, file and selector in AddReference and",
+        "explain how that item supports the subject. For Manual, give the instruction",
+        "and explain what gap it closes. Include both when both apply. Cover every",
+        "unacknowledged gap. A manual instruction does not acknowledge a gap.",
+        "Call submit_result with the chosen variant inside result until it is accepted.",
+        "Set result.status to \"success\", \"acknowledged_gap\", or \"failed\".",
+        "For a failed result, set each correction's kind to \"add_reference\" or \"manual\".",
+        "A rejected submission does not complete the assessment. A judgment written in your",
+        "reply text is not accepted.",
+        "```",
+        "",
+        "```text",
+        "# Subject",
+        "",
+        "Subject: {{subject_kind}} {{subject_name}}",
+        "Judge against: the subject's text.",
+        "",
+        "{{distributed_task}}",
+        "",
+        "# Acknowledgments",
+        "",
+        "{{acknowledgments}}",
+        "",
+        "# Mandatory inputs",
+        "",
+        "{{mandatory_inputs}}",
+        "```",
+        ":::"
+      ]
+    },
+    {
+      "file": "src/authoring/domain_tools.rs",
+      "item": "fn[configure]",
+      "hash": "78be5e82a699379ac95254e91f5f71d2fe9f4b688a44a5633600c32676de0c95"
     },
     {
       "file": "src/authoring/mod.rs",
-      "item": "fn[submission]",
-      "hash": "82e67641e4cbd0e0847f64411366d12436ed1788ebc2a09cb3190cf0804ba0fa"
+      "item": "fn[initial_prompt_with_inputs]",
+      "hash": "3ecb0d6e8db6cf141178bb26e39437434a5168a17c06c6f0aab641396f45db66"
     },
     {
       "file": "src/authoring/sdk.rs",
@@ -406,8 +540,218 @@
     },
     {
       "file": "src/authoring/mod.rs",
+      "item": "fn[submission]",
+      "hash": "82e67641e4cbd0e0847f64411366d12436ed1788ebc2a09cb3190cf0804ba0fa"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "struct[Prompt]",
+      "hash": "26992fd599d0736e233b62c0fd40f5dadf4499391aead30f3a9d837bb5dd7f07"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[SessionTools<'a,%20D>]/fn[dispatch]",
+      "hash": "8a7a903044c119af90d26b2c3279b6d9bb77b7deb39610c3e677d1a23cc9b327"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[tools]",
+      "hash": "3e3816df0e6f0ee367e7af0f806cf7a844e468e917344f2f012790a06f3b633d"
+    },
+    {
+      "file": "src/authoring/mod.rs",
       "item": "impl[Prompt]/fn[filled]",
       "hash": "206fa7fa4e239307c5c77808717c22494e936dd2bdef12e8a2a8479a1a852c56"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/configured.rs",
+      "item": "impl[ConfiguredAgent/Agent<D>]/fn[run]",
+      "hash": "f909ba44142455488cfee442b537f570268b6f8e757a6b8202323e54009fbf7b"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "impl[ValidationCache<D>]/fn[with_sources]",
+      "hash": "d1e20d7b82b9588cf7ad629f61d9706139d0cc0ddbf3e27910a053c77067f64c"
+    },
+    {
+      "file": "crates/trust-but-verify/src/domain.rs",
+      "item": "trait[Domain]/fn[project_sources]",
+      "hash": "7e2d7410f834a61a2accca905d01bbc4cc5f6f65783b431fbd84c1b8d3825eae"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/project_sources.rs",
+      "item": "impl[ProjectSources<D>/ToolFactory<D>]",
+      "hash": "bab5e5ed04ea2ce2a6debcb32a3e04224873ad5169d223f4e1c986dc76c0d8fe"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[ToolAgent<P,%20T>]#2/fn[run_with_domain_tools]",
+      "hash": "cd6aad6d404e03666cd233feca81d302ccb7bce0dc053f4fe66ea3fc5f7ef79f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/project_sources.rs",
+      "item": "impl[ProjectSources<D>/ToolFactory<D>]/fn[session]",
+      "hash": "3a770176f6497e8fd96dd9bf7276fb95c17177526a43403e6646606b56e3e2d8"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[GraphSession<'a,%20'd,%20D>]/fn[new]",
+      "hash": "4e10f99f472d95e9b844a1242e39c407df7bad30558a5d5529f884eb1961c285"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[dispatch]",
+      "hash": "6d43b82a764c61f1316015f0fbc1b93fe17bcb02f4c46747de7f5748c4b4f8df"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[shared_blocks]",
+      "hash": "71fcecf8a1071b6ac8af350021b205b64e3e45137a67a3547c3f89f7fcde9644"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[fill]",
+      "hash": "ddb9f7d8b975538facb755c7201d6c9905843f3894eb87415c8e1dda649b1118"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[approved_text]",
+      "hash": "57c939d94f090c967d2a5cb9aa31642d8674934bfff8e5e42d544c8740478806"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/project_sources.rs",
+      "item": "const[TOOL_NAMES]",
+      "hash": "6e07f2bb114014b594914f17ff9c71639fe2e9109ffd5cebb403019dad236797"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent.rs",
+      "item": "fn[converse]",
+      "hash": "b664f957f4a77588596c6224d8175ec50ee6a2012013b9bfb7dc82a46e3ee241"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "fn[submission_tool]",
+      "hash": "cd427036f082f83f72c74645399ab1d8def5725abe50d0175827ecdc9f70f4a3"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "fn[submitted_value]",
+      "hash": "971ab57111b1c0aba49a17785c46af8d111097359ccfe8f28da5c8225df2d169"
+    },
+    {
+      "file": "src/authoring/inputs.rs",
+      "item": "enum[AssessmentKind]",
+      "hash": "aed056d39dce0a26b5b482f07241209ab66628988e83830866d7f9422f0c28c4"
+    },
+    {
+      "file": "src/authoring/inputs.rs",
+      "item": "impl[AssessmentSources]/fn[inputs_for]",
+      "hash": "46677d6608e334715a127e51166254d6d24408aa88498df3e57134c1d3f2b280"
+    },
+    {
+      "file": "src/authoring/inputs.rs",
+      "item": "impl[AssessmentSources]/fn[prepare_citation]",
+      "hash": "868f01438104f20d14197b9b1647f1677b0918cfb617318996336e51f8bc9b7b"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "impl[ReviewKind]",
+      "hash": "af662ec9d0deaed06112a9575ca3e7d9b38d4a550578079ca12f1e1cd1f2f076"
+    },
+    {
+      "file": "src/authoring/inputs.rs",
+      "item": "impl[AssessmentSources]/fn[model_mandatory_inputs]",
+      "hash": "c64d022bf88a51f9573af169ef2a69b43ca1716b28f579e150b3f9c3b83e3e1b"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "impl[ReviewKind]/fn[name]",
+      "hash": "6177637ba52867163e78ec6199d62d87272be9ca14a3362acb32e36a12fbfa57"
+    },
+    {
+      "file": "src/citations.rs",
+      "item": "struct[CitationItem]",
+      "hash": "cd8508934067e322f076e82bec384fb0feb15e979f9c3112a05678d24cb860f8"
+    },
+    {
+      "file": "src/citations.rs",
+      "item": "impl[ReviewKind]/fn[label]",
+      "hash": "89bd22793f3ddd0cf8b0c86ae994a0eab719d8095910d73ceb8166d2379949c1"
+    },
+    {
+      "file": "src/citations.rs",
+      "item": "impl[CitationItem]/fn[selector_label]",
+      "hash": "2eb0719e05cfb5224df9ac8c9013217e8d3157db47321c96f0f3e20bdf7e12fb"
+    },
+    {
+      "file": "src/citations.rs",
+      "item": "impl[CitationItem]/fn[model_citations_value]",
+      "hash": "7cba496f63869d0b21926ab7ec02e94cb61658e5404d31584e19957ef3da4a1b"
+    },
+    {
+      "file": "src/citations.rs",
+      "item": "impl[CitationItem]/fn[citations_value]",
+      "hash": "c8c556e38e84a3d562c53cb4934133a52624889bcf537eb7a147c3d8cb930267"
+    },
+    {
+      "file": "src/citations.rs",
+      "item": "impl[Citation]/fn[to_value]",
+      "hash": "0475a071d6f453fe278c79cf0f2d90771547dded18883483f36dcba90a7b7902"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[configured_record]",
+      "hash": "957347e05fb24e26ebfb92559c0386e2e009762e8308070d080e627f824c1bb1"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[configured_assessment]",
+      "hash": "a81eb452cbec146010322e18863ec2295db78fbcac6d0e3e79f125cc97afa542"
+    },
+    {
+      "file": "src/authoring/inputs.rs",
+      "item": "impl[AssessmentSources]/fn[prepare]",
+      "hash": "848454f8a355820df24664085fd5eb4732ab468fc61ca5a45ec24a9f89171bbb"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "impl[AuthoringSubject]/fn[domain_sources]",
+      "hash": "2c85f2840f9009c6bc078b1594dd3cf9c8efcceca916e2429944d84e617c3b62"
+    },
+    {
+      "file": "src/authoring/line_numbers.rs",
+      "item": "fn[cited]",
+      "hash": "f0547266aef5a225344d681af8dd0a8c53d7449ff3b2cc366f33b68386f01622"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[location_guidance]",
+      "hash": "b902656b8d648a41d9007473ab770e9e2cb016a284c85a4eca6ce02eceaf5043"
+    },
+    {
+      "file": "src/authoring/line_numbers.rs",
+      "item": "impl[Rejection]/fn[decide]",
+      "hash": "ec3d54c5f0aa7f78b0100d364057a9d89e68b28d655dbbf3f19227458ced841a"
+    },
+    {
+      "file": "src/authoring/line_numbers.rs",
+      "item": "fn[without_source_lines]",
+      "hash": "69da5f6865eacc55b036745174280fd8f0440c4bd1eace683809c7c4ec3eedcb"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/project_sources.rs",
+      "item": "impl[Session<'_,%20D>/ToolSession<D>]/fn[definitions]",
+      "hash": "9131a7099adbb55c0318dee4345dc21311d7e174b75ac07a32feb297a610d35c"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/project_sources.rs",
+      "item": "impl[Session<'_,%20D>/ToolSession<D>]/fn[dispatch]",
+      "hash": "1e9891fdbb67df918e9440e24bb4ccae95bc15d9677193dee3cc2c09feb845b5"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/project_sources.rs",
+      "item": "impl[Session<'_,%20D>/ToolSession<D>]",
+      "hash": "844373d9073a3fbecd369b5004c9629e94ffd2e5541558198edc004d9284c030"
     },
     {
       "file": "src/authoring/mod.rs",
@@ -438,6 +782,21 @@
       "file": "src/authoring/mod.rs",
       "item": "mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]",
       "hash": "58f27e9e18c3d2e07c3fbc2856b468eb9b3f38cfc163a742c5b7b80182042e1c"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "mod[tests]/fn[citation_and_example_assessments_record_selected_and_explicit_reads]",
+      "hash": "82e8818e3b4c616c2a22df8a00bb5f0d852496f9337f01a9cb282541839a7aa1"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "mod[tests]/fn[a_citation_review_fails_when_the_revised_rationale_still_uses_line_numbers]",
+      "hash": "d77daf0c862aca2620c029339487f9dc1481bf946743ec5c08a3f356702371d6"
+    },
+    {
+      "file": "src/authoring/mod.rs",
+      "item": "mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]/fn[assert_opening]",
+      "hash": "e7b933e7079f26768eff59b9e33c51ab039110f392175cf1e26bb12d35d784d6"
     }
   ],
   "criteria": {
@@ -495,7 +854,7 @@
             },
             {
               "scheme": "habeas-input-v1",
-              "value": "f77d3c3ecc1364014d36fab00ddceec39b88d2c18e925eccdfc976102b2b41c5"
+              "value": "cd0a12d4622ec991a4278aa6865814bb0253e41b26af7923d0fe3a4b7a5d267f"
             }
           ]
         },
@@ -589,18 +948,6 @@
           ]
         },
         {
-          "OutgoingEdges": [
-            {
-              "Requirement": "requirements.authoring.citation_prompt"
-            },
-            "Implements",
-            {
-              "scheme": "node-path-set-sha256-v1",
-              "value": "359387bb155724acd0474240ca790015ff49210d04ddb869873796c2fc7982d0"
-            }
-          ]
-        },
-        {
           "Node": [
             {
               "Source": {
@@ -620,17 +967,50 @@
         {
           "Node": [
             {
+              "Requirement": "requirements.authoring.submission"
+            },
+            {
+              "scheme": "habeas-input-v1",
+              "value": "3ad5824f31d00b4c60dba6afc3fed413b1b304551950c1e5e1297e6e6a76f20a"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Requirement": "requirements.authoring.source_tools"
+            },
+            {
+              "scheme": "habeas-input-v1",
+              "value": "34909ee3d093db6d7e6d833c789fefa3ca9560109a609c0644a7f9e3407cf2f5"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Requirement": "requirements.authoring.initial_prompt"
+            },
+            {
+              "scheme": "habeas-input-v1",
+              "value": "c12de4d7b15dd8707080b0c8415b51951c4a3f997ccf2a17ff4a2772075584ee"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
               "Source": {
                 "resource": {
                   "scheme": "repo",
-                  "location": "src/authoring/mod.rs"
+                  "location": "src/authoring/domain_tools.rs"
                 },
-                "selector": "fn[initial_prompt_with_inputs]"
+                "selector": "fn[configure]"
               }
             },
             {
               "scheme": "rust-structural-v1:own-v1",
-              "value": "3ecb0d6e8db6cf141178bb26e39437434a5168a17c06c6f0aab641396f45db66"
+              "value": "78be5e82a699379ac95254e91f5f71d2fe9f4b688a44a5633600c32676de0c95"
             }
           ]
         },
@@ -642,12 +1022,12 @@
                   "scheme": "repo",
                   "location": "src/authoring/mod.rs"
                 },
-                "selector": "fn[submission]"
+                "selector": "fn[initial_prompt_with_inputs]"
               }
             },
             {
               "scheme": "rust-structural-v1:own-v1",
-              "value": "82e67641e4cbd0e0847f64411366d12436ed1788ebc2a09cb3190cf0804ba0fa"
+              "value": "3ecb0d6e8db6cf141178bb26e39437434a5168a17c06c6f0aab641396f45db66"
             }
           ]
         },
@@ -676,6 +1056,74 @@
                   "scheme": "repo",
                   "location": "src/authoring/mod.rs"
                 },
+                "selector": "fn[submission]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "82e67641e4cbd0e0847f64411366d12436ed1788ebc2a09cb3190cf0804ba0fa"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "struct[Prompt]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "26992fd599d0736e233b62c0fd40f5dadf4499391aead30f3a9d837bb5dd7f07"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/tools.rs"
+                },
+                "selector": "impl[SessionTools<'a,%20D>]/fn[dispatch]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "8a7a903044c119af90d26b2c3279b6d9bb77b7deb39610c3e677d1a23cc9b327"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/tools.rs"
+                },
+                "selector": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[tools]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "3e3816df0e6f0ee367e7af0f806cf7a844e468e917344f2f012790a06f3b633d"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
                 "selector": "impl[Prompt]/fn[filled]"
               }
             },
@@ -684,11 +1132,665 @@
               "value": "206fa7fa4e239307c5c77808717c22494e936dd2bdef12e8a2a8479a1a852c56"
             }
           ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/configured.rs"
+                },
+                "selector": "impl[ConfiguredAgent/Agent<D>]/fn[run]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "f909ba44142455488cfee442b537f570268b6f8e757a6b8202323e54009fbf7b"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/domain.rs"
+                },
+                "selector": "impl[ValidationCache<D>]/fn[with_sources]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "d1e20d7b82b9588cf7ad629f61d9706139d0cc0ddbf3e27910a053c77067f64c"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/domain.rs"
+                },
+                "selector": "trait[Domain]/fn[project_sources]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "7e2d7410f834a61a2accca905d01bbc4cc5f6f65783b431fbd84c1b8d3825eae"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+                },
+                "selector": "impl[ProjectSources<D>/ToolFactory<D>]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "47f2abb217b37c5365f33940d676c79bc8a181409785effcd7ac2d6e55a17795"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/tools.rs"
+                },
+                "selector": "impl[ToolAgent<P,%20T>]#2/fn[run_with_domain_tools]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "cd6aad6d404e03666cd233feca81d302ccb7bce0dc053f4fe66ea3fc5f7ef79f"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+                },
+                "selector": "impl[ProjectSources<D>/ToolFactory<D>]/fn[session]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "3a770176f6497e8fd96dd9bf7276fb95c17177526a43403e6646606b56e3e2d8"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/tools.rs"
+                },
+                "selector": "impl[GraphSession<'a,%20'd,%20D>]/fn[new]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "4e10f99f472d95e9b844a1242e39c407df7bad30558a5d5529f884eb1961c285"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/tools.rs"
+                },
+                "selector": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[dispatch]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "6d43b82a764c61f1316015f0fbc1b93fe17bcb02f4c46747de7f5748c4b4f8df"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "fn[shared_blocks]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "71fcecf8a1071b6ac8af350021b205b64e3e45137a67a3547c3f89f7fcde9644"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "fn[fill]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "ddb9f7d8b975538facb755c7201d6c9905843f3894eb87415c8e1dda649b1118"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "fn[approved_text]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "57c939d94f090c967d2a5cb9aa31642d8674934bfff8e5e42d544c8740478806"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+                },
+                "selector": "const[TOOL_NAMES]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "6e07f2bb114014b594914f17ff9c71639fe2e9109ffd5cebb403019dad236797"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent.rs"
+                },
+                "selector": "fn[converse]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "b664f957f4a77588596c6224d8175ec50ee6a2012013b9bfb7dc82a46e3ee241"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/tools.rs"
+                },
+                "selector": "fn[submission_tool]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "cd427036f082f83f72c74645399ab1d8def5725abe50d0175827ecdc9f70f4a3"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/tools.rs"
+                },
+                "selector": "fn[submitted_value]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "971ab57111b1c0aba49a17785c46af8d111097359ccfe8f28da5c8225df2d169"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/inputs.rs"
+                },
+                "selector": "enum[AssessmentKind]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "aed056d39dce0a26b5b482f07241209ab66628988e83830866d7f9422f0c28c4"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/inputs.rs"
+                },
+                "selector": "impl[AssessmentSources]/fn[inputs_for]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "46677d6608e334715a127e51166254d6d24408aa88498df3e57134c1d3f2b280"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/inputs.rs"
+                },
+                "selector": "impl[AssessmentSources]/fn[prepare_citation]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "868f01438104f20d14197b9b1647f1677b0918cfb617318996336e51f8bc9b7b"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "impl[ReviewKind]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "2fc1ac6e5288b43fe268593eb7f992095925a3f9764c2d6c43efdfced9027874"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/inputs.rs"
+                },
+                "selector": "impl[AssessmentSources]/fn[model_mandatory_inputs]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "c64d022bf88a51f9573af169ef2a69b43ca1716b28f579e150b3f9c3b83e3e1b"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "impl[ReviewKind]/fn[name]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "6177637ba52867163e78ec6199d62d87272be9ca14a3362acb32e36a12fbfa57"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/citations.rs"
+                },
+                "selector": "struct[CitationItem]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "cd8508934067e322f076e82bec384fb0feb15e979f9c3112a05678d24cb860f8"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/citations.rs"
+                },
+                "selector": "impl[ReviewKind]/fn[label]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "89bd22793f3ddd0cf8b0c86ae994a0eab719d8095910d73ceb8166d2379949c1"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/citations.rs"
+                },
+                "selector": "impl[CitationItem]/fn[selector_label]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "2eb0719e05cfb5224df9ac8c9013217e8d3157db47321c96f0f3e20bdf7e12fb"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/citations.rs"
+                },
+                "selector": "impl[CitationItem]/fn[model_citations_value]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "7cba496f63869d0b21926ab7ec02e94cb61658e5404d31584e19957ef3da4a1b"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/citations.rs"
+                },
+                "selector": "impl[CitationItem]/fn[citations_value]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "c8c556e38e84a3d562c53cb4934133a52624889bcf537eb7a147c3d8cb930267"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/citations.rs"
+                },
+                "selector": "impl[Citation]/fn[to_value]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "0475a071d6f453fe278c79cf0f2d90771547dded18883483f36dcba90a7b7902"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "fn[configured_record]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "957347e05fb24e26ebfb92559c0386e2e009762e8308070d080e627f824c1bb1"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "fn[configured_assessment]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "a81eb452cbec146010322e18863ec2295db78fbcac6d0e3e79f125cc97afa542"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/inputs.rs"
+                },
+                "selector": "impl[AssessmentSources]/fn[prepare]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "848454f8a355820df24664085fd5eb4732ab468fc61ca5a45ec24a9f89171bbb"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "impl[AuthoringSubject]/fn[domain_sources]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "2c85f2840f9009c6bc078b1594dd3cf9c8efcceca916e2429944d84e617c3b62"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/line_numbers.rs"
+                },
+                "selector": "fn[cited]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "f0547266aef5a225344d681af8dd0a8c53d7449ff3b2cc366f33b68386f01622"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "fn[location_guidance]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "b902656b8d648a41d9007473ab770e9e2cb016a284c85a4eca6ce02eceaf5043"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/line_numbers.rs"
+                },
+                "selector": "impl[Rejection]/fn[decide]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "ec3d54c5f0aa7f78b0100d364057a9d89e68b28d655dbbf3f19227458ced841a"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/line_numbers.rs"
+                },
+                "selector": "fn[without_source_lines]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "69da5f6865eacc55b036745174280fd8f0440c4bd1eace683809c7c4ec3eedcb"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+                },
+                "selector": "impl[Session<'_,%20D>/ToolSession<D>]/fn[definitions]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "9131a7099adbb55c0318dee4345dc21311d7e174b75ac07a32feb297a610d35c"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+                },
+                "selector": "impl[Session<'_,%20D>/ToolSession<D>]/fn[dispatch]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "1e9891fdbb67df918e9440e24bb4ccae95bc15d9677193dee3cc2c09feb845b5"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+                },
+                "selector": "impl[Session<'_,%20D>/ToolSession<D>]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "fe53d2efbd3b6bb5a35dfcb74ca5c637297383cd2535a1657a92ab26c93effbf"
+            }
+          ]
         }
       ],
       "output": {
-        "status": "success",
-        "rationale": "## Structural obligations\n\n1. **Citation reviews run through the SDK's tools.** The clause is \"MUST use the SDK's graph and project source tools for exploration\". An alternative would run the model outside `cx.ask` with a hand-rolled file reader. That would keep the output but break this clause. `src/authoring/sdk.rs#fn[run]` builds the SDK graph and calls `domain_tools::configure`. It then verifies a `Review` criterion. `src/authoring/sdk.rs#impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]` picks the citation branch. It calls `self.ask::<ReviewAnswer<bool>>`, which calls `src/authoring/sdk.rs#impl[Review<'_>]/fn[ask]`. That function uses `cx.ask::<R>()` with `contents_of_current_node` and `contents_of_node` for the mandatory inputs.\n\n2. **The SDK `submit_result` protocol, and the result shape.** The clauses are \"the SDK's `submit_result({result})` protocol\" and \"The result contains a boolean determination and a nonempty rationale\". An alternative would accept free text or a numeric determination. That would break these clauses. Two pieces of code enforce them.\n   - `src/authoring/sdk.rs#struct[ReviewAnswer]` carries a `determination: T` and a `rationale: String` with `length(min = 1)`. It also uses `deny_unknown_fields`.\n   - `execute` instantiates it as `ReviewAnswer<bool>` for `AssessmentKind::Citation`. It adds a `submission` validator, `src/authoring/mod.rs#fn[submission]`, which rejects an empty rationale. The SDK request supplies the `submit_result` protocol.\n\n3. **Rationale vetting under `line_numbers.citation`.** The clause is \"Citation assessments vet the rationale\". An alternative would accept any rationale without a callback. That would break this clause. `ask` installs `.vet_answer`. For citation reviews the callback runs `line_numbers::cited` on the rationale. It returns `VetResult::CorrectAndTryAgain` on the first line-number citation and a domain error on a second. Otherwise it returns `Accept`. `ask` is reached from `execute`.\n\n4. **The prompt's template, placeholders and split into system and subject.** The clause is \"A citation assessment uses this prompt, replacing … the first block as its system prompt and the second as its subject message\". An alternative would put the subject values in the system prompt, or use a different template. That would break this clause. `execute` calls `src/authoring/mod.rs#fn[initial_prompt_with_inputs]`. For `AssessmentKind::Citation` that function fills `review_kind`, `item_file`, `item_selector`, `citations`, `mandatory_inputs` and the shared blocks. It does so through `Prompt::filled(\"citation_prompt\", …)`, which fills block 0 as `system` and block 1 as `subject`. `ask` sends them as `.context(prompt.system)` and `.message(prompt.subject)`.\n\nThe remaining text states behavior only. That covers the role and name content of `{{citations}}`, the `<root>` convention, and the two `review_kind` values.\n\n## Roots\n\n`src/authoring/sdk.rs#impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]` and `src/authoring/sdk.rs#fn[run]` both carry `{impl}` for `requirements.authoring.citation_prompt`. `execute` reaches all four obligations through its callees: `initial_prompt_with_inputs`, `ask`, `ReviewAnswer`, `submission` and the line-number callback. `run` constructs the SDK graph and tool configuration and runs the `Review`. Nothing in the reached code needs a further marker, and no acknowledgments apply."
+        "status": "failed",
+        "corrections": [
+          {
+            "kind": "add_reference",
+            "role": "impl",
+            "file": "src/authoring/inputs.rs",
+            "selector": "impl[AssessmentSources]/fn[prepare_citation]",
+            "rationale": "`requirements.authoring.citation_prompt` says that the mandatory inputs “contain the source item and the declarations or fixed built-in text of its citations”; its contextual `requirements.references.citation_review` requires the item’s outline node and each cited declaration or built-in text as mandatory inputs. A behavior-preserving alternative for the assessment result could put the same declaration text into an ordinary prompt string (or supply only the item node and leave cited material to optional tool reads), while omitting those declarations/built-ins from the mandatory input nodes; it could still produce the same determination and rationale but would violate this input-structure obligation. `src/authoring/inputs.rs#impl[AssessmentSources]/fn[prepare_citation]` uniquely constructs the mandatory set: it selects the item outline, collects cited requirement selectors and built-in inputs, and adds related term inputs. The supplied roots `src/authoring/sdk.rs#impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]` and `src/authoring/sdk.rs#fn[run]` format and deliver the inputs they receive, but do not reach or establish how this citation-specific set is built; add `{impl}` here. The other prompt, result, SDK-tool, and line-number obligations are supported by the supplied roots and their reachable helpers."
+          }
+        ]
       }
     },
     "behavioral": {
@@ -745,7 +1847,7 @@
             },
             {
               "scheme": "habeas-input-v1",
-              "value": "f77d3c3ecc1364014d36fab00ddceec39b88d2c18e925eccdfc976102b2b41c5"
+              "value": "cd0a12d4622ec991a4278aa6865814bb0253e41b26af7923d0fe3a4b7a5d267f"
             }
           ]
         },
@@ -905,14 +2007,236 @@
               "value": "0887725d2e64cf0cb4ded64ac7d6509d8e5d2523df7105ff1d95f629b9b37731"
             }
           ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.authoring.citation_prompt"
+            },
+            "Tests",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "0b326b30559541e11c57a57bdee0e75726166a48d844890c8ee25c0081bb09c9"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.authoring.citation_prompt"
+            },
+            "Implements",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "359387bb155724acd0474240ca790015ff49210d04ddb869873796c2fc7982d0"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.authoring.citation_prompt"
+            },
+            "Mandatory",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "67cdf926ab8c245f8008b07ac12dc525aae7f26a76545adac9850bf5293871b3"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/sdk.rs"
+                },
+                "selector": "impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "21dc2ac6543b2ee6e645b10655b5ea9342afb0ab9b4011b957bcdca88f7f0838"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/sdk.rs"
+                },
+                "selector": "fn[run]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "3dc06c6dba13aac42ec7add468b17ea903f8d0ef1d00660174374edb509cd75d"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "mod[tests]/fn[citation_and_example_assessments_record_selected_and_explicit_reads]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "82e8818e3b4c616c2a22df8a00bb5f0d852496f9337f01a9cb282541839a7aa1"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "mod[tests]/fn[a_citation_review_fails_when_the_revised_rationale_still_uses_line_numbers]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "d77daf0c862aca2620c029339487f9dc1481bf946743ec5c08a3f356702371d6"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/sdk.rs"
+                },
+                "selector": "impl[Review<'_>]/fn[ask]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "32507915bbdf34cceed6158eed7a7c886345541c1bd82e7c4ffba9f4019ab471"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "mod[tests]/fn[citation_and_example_assessments_record_selected_and_explicit_reads]"
+              }
+            },
+            "Tests",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "mod[tests]/fn[a_citation_review_fails_when_the_revised_rationale_still_uses_line_numbers]"
+              }
+            },
+            "Tests",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/authoring/mod.rs"
+                },
+                "selector": "mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]/fn[assert_opening]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "e7b933e7079f26768eff59b9e33c51ab039110f392175cf1e26bb12d35d784d6"
+            }
+          ]
         }
       ],
       "output": {
-        "status": "success",
-        "rationale": "The reviewed tests in `src/authoring/mod.rs` check each observable obligation of `requirements.authoring.citation_prompt`.\n\n- **SDK tools and `submit_result`.** `mod[tests]/fn[citation_reviews_use_their_prompt_and_record_the_item_and_citations]` asserts the exact tool set offered to a citation review. The set includes `read_node`, `finish_search`, the search tools, `outline_source`, `outgoing_edges` and `submit_result`.\n- **Result shape.** `mod[tests]/fn[citation_submission_requires_a_boolean_and_nonempty_rationale]` submits four invalid results: a FIXME determination, a string `\"true\"`, an empty rationale and a whitespace rationale. It asserts that each is rejected. It also asserts that the schema declares `determination` as boolean and `rationale` with `minLength` 1. This covers the boolean determination, the nonempty rationale and the ban on a FIXME determination.\n- **Line-number vetting.** `mod[tests]/fn[citation_reviews_are_confirmed_with_fresh_targeted_conversations]` submits a rationale that cites a line number. It asserts that the correction message quotes the offending text and asks for the file and outline selector, and that the corrected rationale is accepted. The detailed vetting is owned by the cited `requirements.authoring.line_numbers.citation`, so it is not reassessed here.\n- **Placeholder substitution.** `citation_reviews_use_their_prompt_and_record_the_item_and_citations` asserts these points:\n  - `{{item_file}}` and `{{item_selector}}` render as the item's file followed by its selector.\n  - The root node renders as `<root>`.\n  - `Review kind: source_item` appears for an ordinary source item.\n  - The `Citations to check:` payload parses as JSON equal to the expected role, name and commentary array.\n  - The `habeas_background`, `reference_roles` and `judgment_rules` texts appear in the prompt.\n  - The mandatory inputs appear after the task line in the subject message.\n  - No `{{` placeholder is left unreplaced.\n- **Book commentary.** `book_commentary_reviews_supply_the_whole_passage_and_check_concordance` asserts `Review kind: book_commentary`. It also asserts that the prompt carries the rule \"Contradicting or unsupported claims are gaps\" and has no unreplaced `{{review_kind}}`.\n- **Built-in citation text.** `coverage_explanations_use_standard_citation_authoring_and_freshness` asserts that the prompt contains \"For a built-in citation\" and \"MUST NOT submit a FIXME\".\n- **System and subject split.** `mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]` covers the `citation_prompt` template with two different subjects. It asserts that the system prompts are byte-identical and the subject messages differ. It also asserts that the subject message starts with `# Subject`, that the system prompt does not contain the subject name, and that the opening text matches the template.\n\nThe distinct modes (`source_item` and `book_commentary`), the root-selector case and the failure cases are all exercised with assertions. I found no unaddressed behavioral obligation."
+        "status": "failed",
+        "corrections": [
+          {
+            "kind": "add_reference",
+            "role": "test",
+            "file": "src/authoring/mod.rs",
+            "selector": "mod[tests]/fn[citation_and_example_assessments_record_selected_and_explicit_reads]",
+            "rationale": "This test exercises the citation-review branch with project `search_text`, `finish_search`, and `read_node` calls, then asserts that the selected source nodes and explicit read are recorded and supplied. It therefore tests the source-tool exploration obligation in `requirements.authoring.citation_prompt`, but currently references other requirements only."
+          },
+          {
+            "kind": "add_reference",
+            "role": "test",
+            "file": "src/authoring/mod.rs",
+            "selector": "mod[tests]/fn[a_citation_review_fails_when_the_revised_rationale_still_uses_line_numbers]",
+            "rationale": "This test checks the citation-assessment application of the delegated rationale vetting: after an initial line-number rationale, it supplies another line-number rationale and asserts the assessment fails without recording evidence. It supports the `requirements.authoring.citation_prompt` obligation to vet citation rationales under `requirements.authoring.line_numbers.citation`, but is currently marked only for the latter."
+          },
+          {
+            "kind": "manual",
+            "instruction": "Extend `src/authoring/mod.rs#mod[tests]/fn[citation_reviews_use_their_prompt_and_record_the_item_and_citations]` to inspect the actual serialized citation-assessment conversation and assert that its messages are exactly the filled system block first and the filled subject block second (system role followed by user role).",
+            "rationale": "`requirements.authoring.citation_prompt` requires the first prompt block to be the system prompt and the second to be the subject message. `citation_reviews_use_their_prompt_and_record_the_item_and_citations` checks the serialized request contains the prompt text and that a user message starts with the subject, while `subjects_of_one_kind_share_a_byte_identical_system_prompt` checks the `Prompt` blocks themselves. Neither asserts the roles, count, and ordering of messages in the actual citation conversation. For example, sending the subject as the first user message and the system block as a second user message could satisfy those existing assertions while violating the required system-then-user conversation structure."
+          }
+        ]
       }
     }
   },
+  "corrections": [
+    {
+      "kind": "add_reference",
+      "role": "impl",
+      "file": "src/authoring/inputs.rs",
+      "selector": "impl[AssessmentSources]/fn[prepare_citation]",
+      "rationale": "`requirements.authoring.citation_prompt` says that the mandatory inputs “contain the source item and the declarations or fixed built-in text of its citations”; its contextual `requirements.references.citation_review` requires the item’s outline node and each cited declaration or built-in text as mandatory inputs. A behavior-preserving alternative for the assessment result could put the same declaration text into an ordinary prompt string (or supply only the item node and leave cited material to optional tool reads), while omitting those declarations/built-ins from the mandatory input nodes; it could still produce the same determination and rationale but would violate this input-structure obligation. `src/authoring/inputs.rs#impl[AssessmentSources]/fn[prepare_citation]` uniquely constructs the mandatory set: it selects the item outline, collects cited requirement selectors and built-in inputs, and adds related term inputs. The supplied roots `src/authoring/sdk.rs#impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]` and `src/authoring/sdk.rs#fn[run]` format and deliver the inputs they receive, but do not reach or establish how this citation-specific set is built; add `{impl}` here. The other prompt, result, SDK-tool, and line-number obligations are supported by the supplied roots and their reachable helpers."
+    },
+    {
+      "kind": "add_reference",
+      "role": "test",
+      "file": "src/authoring/mod.rs",
+      "selector": "mod[tests]/fn[citation_and_example_assessments_record_selected_and_explicit_reads]",
+      "rationale": "This test exercises the citation-review branch with project `search_text`, `finish_search`, and `read_node` calls, then asserts that the selected source nodes and explicit read are recorded and supplied. It therefore tests the source-tool exploration obligation in `requirements.authoring.citation_prompt`, but currently references other requirements only."
+    },
+    {
+      "kind": "add_reference",
+      "role": "test",
+      "file": "src/authoring/mod.rs",
+      "selector": "mod[tests]/fn[a_citation_review_fails_when_the_revised_rationale_still_uses_line_numbers]",
+      "rationale": "This test checks the citation-assessment application of the delegated rationale vetting: after an initial line-number rationale, it supplies another line-number rationale and asserts the assessment fails without recording evidence. It supports the `requirements.authoring.citation_prompt` obligation to vet citation rationales under `requirements.authoring.line_numbers.citation`, but is currently marked only for the latter."
+    },
+    {
+      "kind": "manual",
+      "instruction": "Extend `src/authoring/mod.rs#mod[tests]/fn[citation_reviews_use_their_prompt_and_record_the_item_and_citations]` to inspect the actual serialized citation-assessment conversation and assert that its messages are exactly the filled system block first and the filled subject block second (system role followed by user role).",
+      "rationale": "`requirements.authoring.citation_prompt` requires the first prompt block to be the system prompt and the second to be the subject message. `citation_reviews_use_their_prompt_and_record_the_item_and_citations` checks the serialized request contains the prompt text and that a user message starts with the subject, while `subjects_of_one_kind_share_a_byte_identical_system_prompt` checks the `Prompt` blocks themselves. Neither asserts the roles, count, and ordering of messages in the actual citation conversation. For example, sending the subject as the first user message and the system block as a second user message could satisfy those existing assertions while violating the required system-then-user conversation structure."
+    }
+  ],
   "format_version": 2,
   "review_version": "habeas-review-v1",
   "dependencies": [
@@ -967,7 +2291,7 @@
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "f77d3c3ecc1364014d36fab00ddceec39b88d2c18e925eccdfc976102b2b41c5"
+          "value": "cd0a12d4622ec991a4278aa6865814bb0253e41b26af7923d0fe3a4b7a5d267f"
         }
       ]
     },
@@ -1061,18 +2385,6 @@
       ]
     },
     {
-      "OutgoingEdges": [
-        {
-          "Requirement": "requirements.authoring.citation_prompt"
-        },
-        "Implements",
-        {
-          "scheme": "node-path-set-sha256-v1",
-          "value": "359387bb155724acd0474240ca790015ff49210d04ddb869873796c2fc7982d0"
-        }
-      ]
-    },
-    {
       "Node": [
         {
           "Source": {
@@ -1092,17 +2404,50 @@
     {
       "Node": [
         {
+          "Requirement": "requirements.authoring.submission"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "3ad5824f31d00b4c60dba6afc3fed413b1b304551950c1e5e1297e6e6a76f20a"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.authoring.source_tools"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "34909ee3d093db6d7e6d833c789fefa3ca9560109a609c0644a7f9e3407cf2f5"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.authoring.initial_prompt"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "c12de4d7b15dd8707080b0c8415b51951c4a3f997ccf2a17ff4a2772075584ee"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "src/authoring/mod.rs"
+              "location": "src/authoring/domain_tools.rs"
             },
-            "selector": "fn[initial_prompt_with_inputs]"
+            "selector": "fn[configure]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "3ecb0d6e8db6cf141178bb26e39437434a5168a17c06c6f0aab641396f45db66"
+          "value": "78be5e82a699379ac95254e91f5f71d2fe9f4b688a44a5633600c32676de0c95"
         }
       ]
     },
@@ -1114,12 +2459,12 @@
               "scheme": "repo",
               "location": "src/authoring/mod.rs"
             },
-            "selector": "fn[submission]"
+            "selector": "fn[initial_prompt_with_inputs]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "82e67641e4cbd0e0847f64411366d12436ed1788ebc2a09cb3190cf0804ba0fa"
+          "value": "3ecb0d6e8db6cf141178bb26e39437434a5168a17c06c6f0aab641396f45db66"
         }
       ]
     },
@@ -1148,12 +2493,726 @@
               "scheme": "repo",
               "location": "src/authoring/mod.rs"
             },
+            "selector": "fn[submission]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "82e67641e4cbd0e0847f64411366d12436ed1788ebc2a09cb3190cf0804ba0fa"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "struct[Prompt]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "26992fd599d0736e233b62c0fd40f5dadf4499391aead30f3a9d837bb5dd7f07"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[SessionTools<'a,%20D>]/fn[dispatch]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8a7a903044c119af90d26b2c3279b6d9bb77b7deb39610c3e677d1a23cc9b327"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[tools]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "3e3816df0e6f0ee367e7af0f806cf7a844e468e917344f2f012790a06f3b633d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
             "selector": "impl[Prompt]/fn[filled]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "206fa7fa4e239307c5c77808717c22494e936dd2bdef12e8a2a8479a1a852c56"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/configured.rs"
+            },
+            "selector": "impl[ConfiguredAgent/Agent<D>]/fn[run]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f909ba44142455488cfee442b537f570268b6f8e757a6b8202323e54009fbf7b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "impl[ValidationCache<D>]/fn[with_sources]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d1e20d7b82b9588cf7ad629f61d9706139d0cc0ddbf3e27910a053c77067f64c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/domain.rs"
+            },
+            "selector": "trait[Domain]/fn[project_sources]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7e2d7410f834a61a2accca905d01bbc4cc5f6f65783b431fbd84c1b8d3825eae"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+            },
+            "selector": "impl[ProjectSources<D>/ToolFactory<D>]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "47f2abb217b37c5365f33940d676c79bc8a181409785effcd7ac2d6e55a17795"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[ToolAgent<P,%20T>]#2/fn[run_with_domain_tools]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cd6aad6d404e03666cd233feca81d302ccb7bce0dc053f4fe66ea3fc5f7ef79f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+            },
+            "selector": "impl[ProjectSources<D>/ToolFactory<D>]/fn[session]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "3a770176f6497e8fd96dd9bf7276fb95c17177526a43403e6646606b56e3e2d8"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[GraphSession<'a,%20'd,%20D>]/fn[new]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4e10f99f472d95e9b844a1242e39c407df7bad30558a5d5529f884eb1961c285"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[dispatch]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "6d43b82a764c61f1316015f0fbc1b93fe17bcb02f4c46747de7f5748c4b4f8df"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[shared_blocks]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "71fcecf8a1071b6ac8af350021b205b64e3e45137a67a3547c3f89f7fcde9644"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[fill]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ddb9f7d8b975538facb755c7201d6c9905843f3894eb87415c8e1dda649b1118"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[approved_text]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "57c939d94f090c967d2a5cb9aa31642d8674934bfff8e5e42d544c8740478806"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+            },
+            "selector": "const[TOOL_NAMES]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "6e07f2bb114014b594914f17ff9c71639fe2e9109ffd5cebb403019dad236797"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent.rs"
+            },
+            "selector": "fn[converse]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b664f957f4a77588596c6224d8175ec50ee6a2012013b9bfb7dc82a46e3ee241"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "fn[submission_tool]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cd427036f082f83f72c74645399ab1d8def5725abe50d0175827ecdc9f70f4a3"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "fn[submitted_value]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "971ab57111b1c0aba49a17785c46af8d111097359ccfe8f28da5c8225df2d169"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/inputs.rs"
+            },
+            "selector": "enum[AssessmentKind]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "aed056d39dce0a26b5b482f07241209ab66628988e83830866d7f9422f0c28c4"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/inputs.rs"
+            },
+            "selector": "impl[AssessmentSources]/fn[inputs_for]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "46677d6608e334715a127e51166254d6d24408aa88498df3e57134c1d3f2b280"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/inputs.rs"
+            },
+            "selector": "impl[AssessmentSources]/fn[prepare_citation]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "868f01438104f20d14197b9b1647f1677b0918cfb617318996336e51f8bc9b7b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "impl[ReviewKind]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2fc1ac6e5288b43fe268593eb7f992095925a3f9764c2d6c43efdfced9027874"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/inputs.rs"
+            },
+            "selector": "impl[AssessmentSources]/fn[model_mandatory_inputs]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c64d022bf88a51f9573af169ef2a69b43ca1716b28f579e150b3f9c3b83e3e1b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "impl[ReviewKind]/fn[name]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "6177637ba52867163e78ec6199d62d87272be9ca14a3362acb32e36a12fbfa57"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/citations.rs"
+            },
+            "selector": "struct[CitationItem]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cd8508934067e322f076e82bec384fb0feb15e979f9c3112a05678d24cb860f8"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/citations.rs"
+            },
+            "selector": "impl[ReviewKind]/fn[label]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "89bd22793f3ddd0cf8b0c86ae994a0eab719d8095910d73ceb8166d2379949c1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/citations.rs"
+            },
+            "selector": "impl[CitationItem]/fn[selector_label]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2eb0719e05cfb5224df9ac8c9013217e8d3157db47321c96f0f3e20bdf7e12fb"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/citations.rs"
+            },
+            "selector": "impl[CitationItem]/fn[model_citations_value]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7cba496f63869d0b21926ab7ec02e94cb61658e5404d31584e19957ef3da4a1b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/citations.rs"
+            },
+            "selector": "impl[CitationItem]/fn[citations_value]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c8c556e38e84a3d562c53cb4934133a52624889bcf537eb7a147c3d8cb930267"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/citations.rs"
+            },
+            "selector": "impl[Citation]/fn[to_value]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "0475a071d6f453fe278c79cf0f2d90771547dded18883483f36dcba90a7b7902"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[configured_record]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "957347e05fb24e26ebfb92559c0386e2e009762e8308070d080e627f824c1bb1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[configured_assessment]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "a81eb452cbec146010322e18863ec2295db78fbcac6d0e3e79f125cc97afa542"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/inputs.rs"
+            },
+            "selector": "impl[AssessmentSources]/fn[prepare]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "848454f8a355820df24664085fd5eb4732ab468fc61ca5a45ec24a9f89171bbb"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "impl[AuthoringSubject]/fn[domain_sources]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2c85f2840f9009c6bc078b1594dd3cf9c8efcceca916e2429944d84e617c3b62"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/line_numbers.rs"
+            },
+            "selector": "fn[cited]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f0547266aef5a225344d681af8dd0a8c53d7449ff3b2cc366f33b68386f01622"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[location_guidance]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b902656b8d648a41d9007473ab770e9e2cb016a284c85a4eca6ce02eceaf5043"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/line_numbers.rs"
+            },
+            "selector": "impl[Rejection]/fn[decide]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ec3d54c5f0aa7f78b0100d364057a9d89e68b28d655dbbf3f19227458ced841a"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/line_numbers.rs"
+            },
+            "selector": "fn[without_source_lines]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "69da5f6865eacc55b036745174280fd8f0440c4bd1eace683809c7c4ec3eedcb"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+            },
+            "selector": "impl[Session<'_,%20D>/ToolSession<D>]/fn[definitions]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9131a7099adbb55c0318dee4345dc21311d7e174b75ac07a32feb297a610d35c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+            },
+            "selector": "impl[Session<'_,%20D>/ToolSession<D>]/fn[dispatch]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1e9891fdbb67df918e9440e24bb4ccae95bc15d9677193dee3cc2c09feb845b5"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/project_sources.rs"
+            },
+            "selector": "impl[Session<'_,%20D>/ToolSession<D>]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "fe53d2efbd3b6bb5a35dfcb74ca5c637297383cd2535a1657a92ab26c93effbf"
         }
       ]
     },
@@ -1256,6 +3315,129 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "0887725d2e64cf0cb4ded64ac7d6509d8e5d2523df7105ff1d95f629b9b37731"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.citation_prompt"
+        },
+        "Tests",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "0b326b30559541e11c57a57bdee0e75726166a48d844890c8ee25c0081bb09c9"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.citation_prompt"
+        },
+        "Implements",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "359387bb155724acd0474240ca790015ff49210d04ddb869873796c2fc7982d0"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.citation_prompt"
+        },
+        "Mandatory",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "67cdf926ab8c245f8008b07ac12dc525aae7f26a76545adac9850bf5293871b3"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "mod[tests]/fn[citation_and_example_assessments_record_selected_and_explicit_reads]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "82e8818e3b4c616c2a22df8a00bb5f0d852496f9337f01a9cb282541839a7aa1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "mod[tests]/fn[a_citation_review_fails_when_the_revised_rationale_still_uses_line_numbers]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d77daf0c862aca2620c029339487f9dc1481bf946743ec5c08a3f356702371d6"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "mod[tests]/fn[citation_and_example_assessments_record_selected_and_explicit_reads]"
+          }
+        },
+        "Tests",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "mod[tests]/fn[a_citation_review_fails_when_the_revised_rationale_still_uses_line_numbers]"
+          }
+        },
+        "Tests",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "mod[tests]/fn[subjects_of_one_kind_share_a_byte_identical_system_prompt]/fn[assert_opening]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e7b933e7079f26768eff59b9e33c51ab039110f392175cf1e26bb12d35d784d6"
         }
       ]
     }

@@ -15,7 +15,7 @@ pub(crate) use crate::outline::selector;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use tree_sitter::{Node, Parser, Tree};
+use tree_sitter::{Node, Tree};
 
 #[cfg(test)]
 use crate::outline::languages::rust::PROFILE as RUST_PROFILE;
@@ -135,40 +135,61 @@ fn parse_redacted(
 
 fn parse_grammar(
     profile: &'static Profile,
-    grammar: Option<fn() -> tree_sitter::Language>,
+    grammar: tree_sitter_language::LanguageFn,
     source: &str,
     redaction: &Redaction,
 ) -> Result<LegacyOutline, OutlineError> {
+    let tree = crate::structural::parse_tree(grammar, source)?;
+    let mut outline = outline_tree_redacted(profile, source, redaction, &tree)?;
+    merge_diagnostic(&mut outline.diagnostic, &tree, source);
+    Ok(outline)
+}
+
+// {impl}`requirements.sdk.outlines.language_provider.parsing`
+pub(crate) fn outline_tree(
+    profile: &'static Profile,
+    source: &str,
+    tree: &Tree,
+) -> Result<LegacyOutline, OutlineError> {
+    outline_tree_redacted(profile, source, &Redaction::of_text(source), tree)
+}
+
+fn outline_tree_redacted(
+    profile: &'static Profile,
+    source: &str,
+    redaction: &Redaction,
+    tree: &Tree,
+) -> Result<LegacyOutline, OutlineError> {
     let lines = LineIndex::new(source);
-    let Some(language) = grammar else {
-        return Ok(plain_text(profile, source, redaction, &lines));
-    };
-    if profile.name == "markdown" {
-        return markdown::parse(profile, language, source, redaction, &lines);
+    if profile.name == "plain-text" {
+        return Ok(plain_text(profile, source, redaction, &lines, tree));
     }
-    let tree = parse_tree(profile, language, source)?;
-    let diagnostic = syntax_diagnostic(&tree, |byte| lines.line(byte));
-    Ok(Builder::new(profile, source, redaction, &tree).finish(&lines, diagnostic))
+    if profile.name == "markdown" {
+        return markdown::parse(profile, profile.language, source, redaction, &lines, tree);
+    }
+    Ok(Builder::new(profile, source, redaction, tree).finish(&lines, None))
+}
+
+// {impl}`requirements.sdk.outlines.language_provider.recovery`
+pub(crate) fn merge_diagnostic(diagnostic: &mut Option<OutlineError>, tree: &Tree, source: &str) {
+    if let Some(error) = syntax_diagnostic(tree, |byte| {
+        source[..byte].bytes().filter(|b| *b == b'\n').count() + 1
+    }) && diagnostic
+        .as_ref()
+        .is_none_or(|other| error.line <= other.line)
+    {
+        *diagnostic = Some(error);
+    }
 }
 
 // {impl}`requirements.references.outlines`
 // {cite}`habeas:util`
 fn parse_tree(
-    profile: &'static Profile,
-    language: fn() -> tree_sitter::Language,
+    _profile: &'static Profile,
+    language: tree_sitter_language::LanguageFn,
     source: &str,
 ) -> Result<Tree, OutlineError> {
-    let mut parser = Parser::new();
-    parser
-        .set_language(&language())
-        .map_err(|error| OutlineError {
-            line: 1,
-            message: format!("cannot load {} grammar: {error}", profile.name),
-        })?;
-    parser.parse(source, None).ok_or_else(|| OutlineError {
-        line: 1,
-        message: "parser produced no tree".to_owned(),
-    })
+    crate::structural::parse_tree(language, source)
 }
 
 /// Reports the first syntax error using the caller's source coordinates.
@@ -192,7 +213,7 @@ fn syntax_diagnostic(tree: &Tree, line: impl Fn(usize) -> usize) -> Option<Outli
         let mut cursor = node.walk();
         let children = node
             .children(&mut cursor)
-            .filter(Node::has_error)
+            .filter(|node| node.has_error() || node.is_missing())
             .collect::<Vec<_>>();
         stack.extend(children.into_iter().rev());
     }
@@ -252,18 +273,18 @@ fn plain_text(
     source: &str,
     redaction: &Redaction,
     lines: &LineIndex,
+    tree: &Tree,
 ) -> LegacyOutline {
     let mut root_hash = Encoder::new();
     let mut nodes = vec![root_node(source, lines, String::new(), String::new())];
-    for (index, start) in lines.starts.iter().take(lines.count).enumerate() {
-        let end = lines
-            .starts
-            .get(index + 1)
-            .map_or(source.len(), |next| next - 1);
-        if source[*start..end].trim().is_empty() {
+    for node in tree.root_node().named_children(&mut tree.walk()) {
+        if node.kind() != "line" {
             continue;
         }
-        let redacted = redaction.slice(source, *start..end);
+        let start = node.start_byte();
+        let end = node.end_byte();
+        let index = node.start_position().row;
+        let redacted = redaction.slice(source, start..end);
         let line = redacted.trim();
         root_hash.kind("line");
         root_hash.words(line);
@@ -285,9 +306,9 @@ fn plain_text(
             line_start: index + 1,
             line_end: index + 1,
             declaration_line: index + 1,
-            byte_start: *start,
+            byte_start: start,
             byte_end: end,
-            source_start: *start,
+            source_start: start,
             structural_hash: hash.clone(),
             identity_hash: hash,
         });
@@ -996,7 +1017,7 @@ pub fn parse_provider(
 ) -> Result<LegacyOutline, OutlineError> {
     parse_grammar(
         provider.profile(),
-        Some(provider.grammar()),
+        provider.grammar(),
         source,
         &Redaction::of_text(source),
     )

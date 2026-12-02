@@ -40,12 +40,16 @@ const KINDS: &[KindRule] = &[
 ];
 
 // {impl}`requirements.references.outlines`
+// {impl}`requirements.sdk.sources.markdown.fingerprints`
+// {impl}`requirements.references.outline_comments`
+// {impl}`requirements.references.structural_hash`
+// {impl}`requirements.sdk.sources.markdown.attachments`
 pub static PROFILE: Profile = Profile {
     name: "markdown",
     fingerprint_scheme: "markdown-structural-v1",
     expando_char: '$',
     extensions: &["md", "markdown"],
-    language: Some(|| tree_sitter_md::LANGUAGE.into()),
+    language: tree_sitter_md::LANGUAGE,
     kinds: KINDS,
     is_comment,
     hashes_comment: never,
@@ -65,7 +69,7 @@ impl crate::outline_engine::language::LanguageProvider for Provider {
         &PROFILE
     }
     // {cite}`habeas:util`
-    fn grammar(&self) -> fn() -> tree_sitter::Language {
-        PROFILE.language.expect("language grammar")
+    fn grammar(&self) -> tree_sitter_language::LanguageFn {
+        PROFILE.language
     }
 }

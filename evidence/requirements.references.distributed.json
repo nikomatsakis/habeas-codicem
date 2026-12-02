@@ -1,8 +1,8 @@
 {
   "requirement": "A requirement MAY be distributed: it states obligations that each of many sites\nin the sources must uphold on its own, such as a convention every validation\nfunction follows, and MAY also state obligations that particular code carries\nout, which that code implements with `{impl}`. A `{req}` body declares a distributed requirement\nby containing one or more nested query directives: `:::{sites} <name>` for a\nsite query, which finds the places the obligation applies, or\n`:::{violations} <name>` for a violation query, which finds constructs likely to\nbreak it. A requirement with a violation query MUST also have a site query.\nQuery names MUST be single identifier segments under\n{cite}`requirements.ci.identifiers`, unique within the requirement. A query\ndirective outside a `{req}` body MUST be a validation error. Each query body\nMUST be one fenced `yaml` code block containing a mapping with only these keys:\n\n- `language`, required: the name of an outline profile with a grammar under\n  {cite}`requirements.references.outlines`: `rust`, `python`, `typescript`,\n  `tsx`, `css`, `markdown`, `toml`, or `yaml`.\n- `paths`, optional: project-relative files or directories. Only sources at or\n  under one of them are searched; without it, every source of the language is.\n- `exclude`, optional: project-relative files or directories whose sources are\n  not searched, even under `paths`.\n- `rule`, required, with optional `utils` and `constraints`: an ast-grep rule\n  core in the syntax of Habeas's pinned `ast-grep-config` version, matched\n  against the language's pinned grammar.\n- `within`, required for violation queries and not allowed for site queries:\n  the name of a site query in the same requirement.\n- `match` and `no_match`, required: nonempty lists of source snippets in the\n  query's language. Each `match` snippet MUST contain at least one match of the\n  query, and each `no_match` snippet none, where a violation query counts only matches inside a site of its `within` query in the same snippet.\n\nValidation MUST report a query whose body is not such a mapping, whose rule does\nnot compile, whose `within` names no site query of the requirement, a violation query without `within`, or one of whose snippets fails to parse or has the wrong match result, and a site query\nthat matches nothing in the project. Queries MUST search exactly the sources\nreference discovery considers under {cite}`requirements.references.discovery`, in\ntheir original text.\n\nA match's site MUST be the innermost outline node, under\n{cite}`requirements.references.outlines`, whose range contains the match; for a violation query, it MUST instead be the innermost site of its `within` query that contains the match, and a match inside none of that query's\nsites MUST be discarded. A requirement's sites MUST be the distinct sites of all\nits queries' matches. Each site MUST have a site review under\n{cite}`requirements.references.site_review`, and needs no reference to the\nrequirement.\nUpgrading `ast-grep-config` MAY change matches and MUST be treated as a\ndeliberate change. The book MUST render each query directive as a badge\nnaming its kind and name, followed by its code block.",
-  "determination": true,
-  "rationale": "structural: The only structural obligation in `requirements.references.distributed` is the dependency on a specific, pinned ast-grep version. Quoted clauses: \"an ast-grep rule core in the syntax of Habeas's pinned `ast-grep-config` version\" and \"Upgrading `ast-grep-config` MAY change matches and MUST be treated as a deliberate change.\" An implementation could depend on a different rule engine, or on an unpinned range of `ast-grep-config`. Both would break these clauses while keeping other behavior the same. The root `crates/trust-but-verify/Cargo.toml#table[dependencies]/pair[ast-grep-config]` declares `ast-grep-config = \"=0.51.1\"`. That is an exact pin, so an upgrade can only happen by editing the manifest on purpose. The root carries the `{impl}` marker, and the declaration itself is the evidence, not just the comment.\n\nThe other clauses state behavior only, so a different implementation could meet them equally well. They are:\n- query directive validation;\n- the allowed keys and the snippet match and no_match checks;\n- reporting of validation errors;\n- the search scope matching reference discovery;\n- innermost-site selection;\n- violation sites being restricted to the `within` query's sites;\n- the site-review requirement;\n- badge rendering.\n\nHow the code is factored to produce these results is a free choice, and `requirements.references.outlines` and `requirements.references.site_review` are cited for context only. No further implementation roots are needed.\n\nbehavioral: I found no unacknowledged test-adequacy gap for `requirements.references.distributed`. All 14 reviewed tests are marked `{test}` for it. Each obligation I derived maps to a test with assertions:\n\n- **Query naming.** `src/sites.rs#mod[tests]/fn[malformed_queries_are_reported_each_on_its_own]` asserts these errors:\n  - A name with a dot (`bad.name`) must be a single identifier segment.\n  - A duplicate name (`twice`) is reported as declared more than once.\n  - A `{sites}` directive outside a `{req}` body is a validation error. The same test shows a literal query inside a code fence is ignored.\n- **Query body.** `src/structural.rs#mod[tests]/fn[query_bodies_require_exactly_one_yaml_fence_and_no_other_content]` covers body shape:\n  - Each missing required key (`language`, `rule`, `match`, `no_match`) is reported.\n  - Non-mapping YAML is rejected.\n  - Both backtick and `~~~` yaml fences are accepted.\n  - Wrong info strings, multiple fences, surrounding prose and bare YAML are rejected.\n  - Unknown keys are covered by the `fix` case in `malformed_queries_are_reported_each_on_its_own`.\n- **Violation and site queries.** Several tests cover the `within` rules:\n  - `malformed_queries_are_reported_each_on_its_own` covers a violation query with no `within`, a `within` naming a missing query, and `within` on a site query.\n  - `within_cannot_name_another_violation_query` covers `within` naming a violation query.\n  - `a_violation_query_needs_a_site_query` covers a violation query in a requirement with no site query.\n- **Rule and compilation.** `malformed_queries_are_reported_each_on_its_own` and `a_violation_query_needs_a_site_query` assert `invalid ast-grep rule`. `src/structural.rs#mod[tests]/fn[rules_compile_for_every_grammar_and_report_invalid_input]` compiles a rule for each of the eight grammars. It also checks that unknown languages, a missing `rule`, extra keys and invalid rules are rejected. `declared_queries_apply_their_utils_and_constraints` shows `utils` and `constraints` change the results.\n- **Snippets.** Several tests cover `match` and `no_match`:\n  - `malformed_queries_are_reported_each_on_its_own` covers an empty `no_match` list, an unparsable snippet, and a `match` snippet with no match.\n  - `snippets_must_have_the_expected_matches_counting_violations_within_sites` shows a violation outside a site does not count, and a `match` snippet with no match is reported.\n  - `a_violation_query_needs_a_site_query` asserts an empty `match` list is reported.\n- **Empty site query.** `malformed_queries_are_reported_each_on_its_own` asserts the error that a site query matches nothing in the project.\n- **Search scope.** Two tests cover which files are searched:\n  - `query_paths_include_named_files_and_directory_descendants_and_apply_exclude` covers `paths` with a directory and a file, plus `exclude`.\n  - `declared_queries_share_discovery_exclusions_and_filter_source_language` shows `target`, `book`, `evidence` and `.git` are skipped. It also shows other-language files are skipped and untracked files are included.\n- **Site ownership.** Several tests cover which outline node owns a match:\n  - `src/sites.rs#mod[tests]/fn[sites_are_the_innermost_nodes_of_site_matches_and_violations_within_them]` covers the innermost outline node, the merge of several queries into one site (`checkers` and `panics`), and a nested site. A panic outside every site produces no site.\n  - `violations_belong_to_the_innermost_containing_site` covers a violation's innermost containing site.\n  - `src/structural.rs#mod[tests]/fn[matches_belong_to_the_innermost_node_or_comment_owner]` and `src/outline_items.rs#mod[tests]/fn[search_ranges_resolve_to_comment_owners_or_the_common_enclosing_item]` cover the range-to-node mapping.\n- **Site review.** `sites_are_the_innermost_nodes_of_site_matches_and_violations_within_them` asserts a `missing site review` error for each site. The review's own checks belong to `requirements.references.site_review`.\n- **Book rendering.** `src/lib.rs#mod[tests]/fn[query_directives_render_as_badges_followed_by_their_code_blocks]` asserts a badge naming the kind and name, followed by the code block, with the raw directive markers removed. A literal directive in a code fence stays unchanged.\n\nTwo obligations have no direct test, and I treated neither as a gap:\n\n- **Upgrading `ast-grep-config` is a deliberate change.** This is a process obligation with no observable behaviour.\n- **A site needs no reference.** Reference coverage is judged elsewhere, and I found no deterministic check that would require one. I did not find a test asserting this directly, so it rests on that search.\n\nThe discovery, outline and site-review requirements are cited as context, so I did not reassess their tests.",
-  "references": "bd8cee43679e8c58f2e4880367a65bc7ce60cc54f328e320c10abd852d2d8c74",
+  "determination": false,
+  "rationale": "Add `{impl}` to `src/evidence.rs#fn[inspect_repository_with_progress]` — Add an implementation root for the integrated distributed-query validation and site-review path. The supplied `crates/trust-but-verify/Cargo.toml#table[dependencies]/pair[ast-grep-config]` and `src/structural.rs#fn[compile]` establish the exact `ast-grep-config` pin and allowed-language/compile delegation, but they do not reach the parser, query validation, matching, site collection, or review enforcement. From this root a reviewer can follow `collect_definitions` to `validate_query_placement`, then `sites::discover` through `parse_queries`, `validate_queries`, `query_matches`, outline ownership, and `collect_sites`; it also calls `sites::validate` on the discovered sites. The root shows the same `files` value going to reference collection and site discovery, while `query_matches` reads the file text directly. This is needed for clauses including “A query directive outside a `{req}` body MUST be a validation error”; “Each query body MUST be one fenced `yaml` code block containing a mapping with only these keys”; “Query names MUST be single identifier segments ... unique within the requirement”; the validation obligations for `within`, compilation, snippets, and empty site queries; “Queries MUST search exactly the sources reference discovery considers ... in their original text”; “A match's site MUST be the innermost outline node”; “A requirement's sites MUST be the distinct sites of all its queries' matches”; and “Each site MUST have a site review.” For example, a permissive parser could ignore unknown YAML keys and accept duplicate names while producing the same results for compliant declarations; validation could skip snippet and `within` checks while still running current valid queries; matching could use a separate normalized file set or assign matches to outermost nodes (unchanged results on simple existing cases); and site-review validation could be omitted while existing reviewed repositories look the same. Each alternative preserves behavior on the corresponding valid/simple inputs but violates the quoted obligation. The current roots do not expose the integrated checks that rule out those alternatives.\n\nAdd `{impl}` to `src/lib.rs#fn[replace_query_directives]` — This rendering path is not reachable from the supplied roots or from `src/evidence.rs#fn[inspect_repository_with_progress]`. The requirement says “The book MUST render each query directive as a badge naming its kind and name, followed by its code block.” A behavior-preserving alternative for a book with no query directives would leave all text unchanged, but would violate this clause once a query directive is present. This root lets a reviewer verify the badge is built from the query kind and name and that the YAML code block is retained.\n\nAdd `{test}` to `src/sites.rs#mod[tests]/fn[site_query_names_are_sorted_and_nested_review_paths_are_encoded]` — This test runs a site query named `a_checkers` and asserts that the name appears in the site's query list, so it supplies evidence about valid distributed-query names. It currently references `requirements.references.site_review`, but not `requirements.references.distributed`.\n\nExtend the distributed-query name tests in `src/sites.rs` to accept valid names containing a hyphen and digits, reject a non-ASCII name, reject a duplicate name shared by a site query and a violation query in the same requirement, and accept the same query name in two different requirements. — `requirements.references.distributed` requires each name to be a single identifier segment under `requirements.ci.identifiers` and unique within its requirement. `malformed_queries_are_reported_each_on_its_own` rejects `bad.name` and duplicate `sites` names, while the unmarked `site_query_names_are_sorted_and_nested_review_paths_are_encoded` exercises an underscore. These do not rule out a validator that rejects legal hyphen/digit names, accepts non-ASCII names, checks uniqueness separately by query kind, or incorrectly enforces uniqueness across requirements. Those inputs have distinct required outcomes under the cited identifier rules and the stated uniqueness scope.\n\nExtend the site-query integration tests in `src/sites.rs` to assert that omitting `paths` includes a matching source outside `src`, that an excluded directory also excludes its descendants, and that query results include a nested-ignore exception but omit sources ignored by the project's ignore rules and sources discovery excludes by configuration. — The `paths` clause of `requirements.references.distributed` says that absent `paths` searches every source of the language and that `exclude` accepts directories; the query also MUST use exactly the sources admitted by `requirements.references.discovery`. `declared_queries_share_discovery_exclusions_and_filter_source_language` omits `paths` but only asserts matches in `src`, and covers untracked sources and selected hard-coded exclusions but no ignore rules or configured exclusions. `query_paths_include_named_files_and_directory_descendants_and_apply_exclude` covers an explicit directory and file path and excludes only a single file. A search implementation limited to `src`, one that fails to recursively exclude a directory, or one that searches ignored/disallowed sources (or misses an ignore exception) would pass these assertions.\n\nAdd malformed-query cases in `src/sites.rs` asserting validation errors for non-project-relative `paths` and `exclude` values, such as paths escaping the project root. — The query-body contract in `requirements.references.distributed` restricts both fields to project-relative files or directories, and validation MUST report a body that is not such a mapping. The current valid path cases are all project-relative, and `malformed_queries_are_reported_each_on_its_own` does not test either field's path boundary. An implementation accepting `../` paths and silently searching or excluding the wrong location would therefore pass the reviewed tests.\n\nAdd declared-query integration tests using each advertised language (`rust`, `python`, `typescript`, `tsx`, `css`, `markdown`, `toml`, and `yaml`) that validate snippets in that query's language and assert the resulting site is the innermost containing outline node; include a violation query case where applicable to verify its `within` site attribution. — The actual query-validation, source-search, and site-attribution tests in `src/sites.rs` exercise Rust. `distributed_queries_keep_the_documented_language_set` and `rules_compile_for_every_grammar_and_report_invalid_input` establish compilation/matching in the structural rule layer, but do not exercise declared-query snippet validation or site selection against the other languages' outlines. The Python source in `declared_queries_share_discovery_exclusions_and_filter_source_language` is only a negative language-filter case. Thus a regression that parses non-Rust snippets as Rust or assigns their matches to the wrong outline node would still pass, despite the language and innermost-site obligations in `requirements.references.distributed` and the profiles named by `requirements.references.outlines`.\n\nStrengthen `src/lib.rs#mod[tests]/fn[query_directives_render_as_badges_followed_by_their_code_blocks]` to assert that the violation-query badge is immediately followed by its YAML code block, as the test already checks for the site-query badge. — `requirements.references.distributed` requires every query directive's badge, naming its kind and name, to be followed by its code block. The current assertion checks the site badge followed by a YAML block, but for the violation query it checks only `alt=\"violations risky\"`. A renderer that emits that badge but drops or separates the violation code block would satisfy the existing assertions.",
+  "references": "434a970af664da4b15c3d624ba2b44cb787b14809387e03bad1e2227ac3d4a48",
   "inputs": [
     {
       "requirements": "requirements.references.distributed",
@@ -180,9 +180,219 @@
       "hash": "3e3990bf5deef9d8fe686ad7c01c7f48987f4a98d91453fd08f26050b63269ae"
     },
     {
+      "file": "src/structural.rs",
+      "item": "fn[compile]",
+      "hash": "7eeabd2c0bec59afdc330b6c6b40f784e6164b3b716faf15543b8249f1f7708b"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "",
+      "hash": "1fa02c961603121e3f74241509ef79667201b0ebeff8f818ebf6fcd474ebdd85"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "fn[declared_queries]",
+      "hash": "8aabbf9ebfe5e1ebf99527fe4054516e446877b8ef00379347c6dc43418a739e"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "fn[has_query_directive]",
+      "hash": "f27db551f7b164424e67a11c7bf5d5f0cc42f0589ae48ebff91b3d2dcc25f7e6"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "fn[parse_queries]",
+      "hash": "96f1a821a28e2be27e0416fb500c36ea27fb5f46decab42bb51838046453e190"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "fn[query_fence]",
+      "hash": "adf09ca05cf126c5decb24401aa7470d2fbbca4e84c9e9a6a8c94e6ab776cbcc"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "fn[yaml_block]",
+      "hash": "2f9ca7c345f3d51c999bce1d21e96298e299f988e67290633ac7cfe700e25ff6"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "fn[query_sites]",
+      "hash": "8b0d864241fab8934dc4c0c4c7d26f1c78de89d88e2f3608c39abf77bc7bd04c"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "fn[query_matches]",
+      "hash": "eef11d382641d3cf9682ccbcb41751dd4499b46720ed9901531553de4b8a25ef"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "fn[within_query]",
+      "hash": "9556641b1e2fa763fbdc75e9e3540003ebb10afff19f21456fc28410fde2f410"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "fn[owning_site]",
+      "hash": "b064310b5c68fd52b7277b470ddff7a5bd490f95ebc2e92eba82059b08087903"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "fn[snippet_matches]",
+      "hash": "85a3268d47dce27b8a926b7ec178ed925cdbccf8efbf2484d9ed153b387490fd"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "struct[QueryBody]",
+      "hash": "b1af4fc1939c0cf0bcc1fd2615e288fa658e6cc6c0a871e2cd2ec1e69c208b10"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "impl[QueryBody]",
+      "hash": "870d237e83d62d87f2309699aeb77926c135125556f97f23666ce3a11941de0c"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "impl[QueryBody]/fn[rule_core]",
+      "hash": "0d68d9de840f481652ea5cd938fe710c7074483046752da59e4485b3eb1d5e37"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "impl[QueryBody]/fn[searches]",
+      "hash": "c61dbf15cfdf3817cd0c0248af2ac860de356b84443842182df7614ae44c1835"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "struct[DeclaredQuery]",
+      "hash": "e5ba66676514dcf4dccd144d0a237708ae0366aaf133557fafbb16deaf619652"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "enum[QueryKind]",
+      "hash": "64fc991ef7a29c68834d786e8f90663c303843aa43255aab1e4b2ace36d93fa9"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "impl[QueryKind]",
+      "hash": "c996f3909f19e553eec837d23da00f55c67399ab1940bba4fab67cd5a776b943"
+    },
+    {
+      "file": "src/sites.rs",
+      "item": "fn[validate_queries]",
+      "hash": "c296210445aeb7fd3099930ae4e5e03e415dc997a158cfcc9feedf5120ae8bb7"
+    },
+    {
+      "file": "src/sites.rs",
+      "item": "fn[discover]",
+      "hash": "72c113bb6f15432eb36083d4e98ee9da9e30ad4fc353cd83a9cc96668396dde4"
+    },
+    {
+      "file": "src/sites.rs",
+      "item": "fn[requirement_sites]",
+      "hash": "5bf88c728383f029b39c301cc811223bd9ea68ad8296dd206c13f38d1287d1ad"
+    },
+    {
+      "file": "src/structural.rs",
+      "item": "impl[QueryKind]/fn[label]",
+      "hash": "88d78d4e04df4354431995ca7ad1b196debae4cafbd3d41680b128627f2b5557"
+    },
+    {
+      "file": "src/sites.rs",
+      "item": "fn[validate_query_placement]",
+      "hash": "1ebb3a0a33a8c8066a3626c6e6f78510d3131b92e43b9c4fb0833ccc3f704975"
+    },
+    {
+      "file": "src/evidence.rs",
+      "item": "fn[inspect_repository_with_progress]",
+      "hash": "fafd1033d47561d69d842f2d9cb33cd240bcc0ef634ba1e22ccad14e39ddbfed"
+    },
+    {
+      "file": "src/evidence.rs",
+      "item": "fn[collect_definitions]",
+      "hash": "fae86f441ce79d8199378cb91b10723aa3d661e64f6b71a945e8cd7b5ee361b7"
+    },
+    {
+      "file": "src/sites.rs",
+      "item": "",
+      "hash": "e1494b1eb330060b6013ed79faa6e05132388c995bb79247909ee4092713db45"
+    },
+    {
+      "file": "src/evidence.rs",
+      "item": "",
+      "hash": "12e2f477533a08514e64f45f2c2038f998ed4b07d042bc7ec8f4c566e1cf48a8"
+    },
+    {
+      "file": "src/lib.rs",
+      "item": "fn[replace_query_directives]",
+      "hash": "ee0023d56d4ef84789ccaec0b068c3f7b7c66f6161c604cf0042374ce44bd279"
+    },
+    {
+      "file": "src/sites.rs",
+      "item": "fn[collect_sites]",
+      "hash": "25f4916a2be3e2b394c09694752c4ec4284c92c6eccb6232e8d953d48e5756b4"
+    },
+    {
+      "file": "src/sites.rs",
+      "item": "fn[validate]",
+      "hash": "3f62bdbc7523a376d3c91d3aef1b758be33f5212a8b997aec39b2c1d32c1fa3f"
+    },
+    {
+      "file": "src/sites.rs",
+      "item": "fn[validate_review]",
+      "hash": "65d812f5850d755f0089829889b5d713acef0082921f8ef95015a6effe7e395b"
+    },
+    {
+      "file": "crates/trust-but-verify/src/structural.rs",
+      "item": "impl[StructuralRule]",
+      "hash": "26ce9d3fe950e969f8bc33c6e8d29a36fdf84def6f83a43ac4f504e06fb5a9e2"
+    },
+    {
+      "file": "crates/trust-but-verify/src/sources/public.rs",
+      "item": "impl[StructuralRule]/fn[compile]",
+      "hash": "58bdee79e78a0109686472e7abe7dd03fab043db519f190ee8fcc84c17bced0f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/structural.rs",
+      "item": "impl[QueryLanguage]/fn[names]",
+      "hash": "0a8e6b98037bb994b9ef6b2294e518aadb34aedb44b5bd4813e5a1f533a953ba"
+    },
+    {
+      "file": "crates/trust-but-verify/src/structural.rs",
+      "item": "impl[StructuralRule]/fn[compile]",
+      "hash": "4fc730217d2bcce65a18215ed8fe3c1ccfc69008b1691ad8bbd874b26015477c"
+    },
+    {
+      "file": "crates/trust-but-verify/src/structural.rs",
+      "item": "impl[StructuralRule]/fn[compile_language]",
+      "hash": "55998779b6a63c40b59dea31192100cf3534373df9365b55b4f05fabd0632ed0"
+    },
+    {
+      "file": "crates/trust-but-verify/src/structural.rs",
+      "item": "impl[StructuralRule]/fn[matches]",
+      "hash": "5aca48df799c6e38f8b3ccced3654d5ea3f7d2aec8bb35fd8f3d37675781c037"
+    },
+    {
+      "file": "src/outline_items.rs",
+      "item": "impl[OutlineItems]/fn[owner]",
+      "hash": "869af6b47041df54523e5756be097acde91e0909e8309f541da995e50e38fd48"
+    },
+    {
+      "file": "src/outline_items.rs",
+      "item": "impl[OutlineItems]/fn[parent]",
+      "hash": "ae4cf757ed5f4bf0f297ec5309bfa9dc2250cbe07a834091554d06053b84a21c"
+    },
+    {
+      "file": "src/outline_items.rs",
+      "item": "impl[OutlineItems]",
+      "hash": "db04e56a197b481957b42db9ef27153f6a8a98274c3443bce1bf905a9dee9a45"
+    },
+    {
+      "file": "src/outline_items.rs",
+      "item": "impl[EvidenceOutline]/fn[new]",
+      "hash": "30a6e8523c6da8090aa923c8c65434fff5c7b3d25d05b512af2a72b70c901432"
+    },
+    {
       "file": "crates/trust-but-verify/src/structural.rs",
       "item": "mod[tests]/fn[rules_compile_for_every_grammar_and_report_invalid_input]",
-      "hash": "83136b68ca3ed3125610588f189d0155f849efafd2c544ea657b45066a6491e8"
+      "hash": "9b6c170f982412339932c8018e1dbca886cbb0edb3c022d5d51e9fd16b59325a"
     },
     {
       "file": "crates/trust-but-verify/src/structural.rs",
@@ -197,7 +407,7 @@
     {
       "file": "src/outline_items.rs",
       "item": "mod[tests]/fn[search_ranges_resolve_to_comment_owners_or_the_common_enclosing_item]",
-      "hash": "4c0d1f24272b91c2d4dbc38c37fb50b958a815fd779cb9aff19ead44dd71cc94"
+      "hash": "fd51156a604870bdd16a28e1bb07fe2f244743ce30e87fa0456a8d3be1a3199c"
     },
     {
       "file": "src/sites.rs",
@@ -250,14 +460,39 @@
       "hash": "4cbb5229d554ff7d6083dc9cdfff7a92dcdea08efa95c3d39f1c9a1adff79f1f"
     },
     {
+      "file": "src/structural.rs",
+      "item": "mod[language_tests]/fn[distributed_queries_keep_the_documented_language_set]",
+      "hash": "b5745b630fc379eafa1f54ff63da4ab3b18e64daf873ada99da1d00b7608f348"
+    },
+    {
       "file": "src/sites.rs",
       "item": "mod[tests]/const[RULE]",
       "hash": "8c62cdf96b56f5b848f934ae06c318941ffa1b6927e8a4f5ccfff45000085a62"
     },
     {
       "file": "src/sites.rs",
+      "item": "mod[tests]/fn[site_query_names_are_sorted_and_nested_review_paths_are_encoded]",
+      "hash": "962d7f8a2eb878cc539b3e8b53ddca4a5f252c2de5cb1100f95da63ac8cab832"
+    },
+    {
+      "file": "src/sites.rs",
+      "item": "mod[tests]/fn[failed_site_queries_do_not_repeat_errors_through_dependent_violations]",
+      "hash": "bea98602821b56680995164c3868964a3c88ba57a4a334eb0ff8991e968ffde3"
+    },
+    {
+      "file": "src/sites.rs",
       "item": "mod[tests]/const[SOURCE]",
       "hash": "294d97b4fdf0774e138ef651acebe1b1b3af91cd421597570d403332b0a5fcb9"
+    },
+    {
+      "file": "src/sites.rs",
+      "item": "mod[tests]/fn[project]",
+      "hash": "7d0fe447553f737d4f9ba95c4f670d7c72b2425eaffcf16f9c093a389d3ffccb"
+    },
+    {
+      "file": "src/sites.rs",
+      "item": "mod[tests]/fn[inspect]",
+      "hash": "da87b7c3fc1ac8b4dc568989d3c52624d9bd2e6faf3492be34643684c2925d17"
     }
   ],
   "criteria": {
@@ -271,7 +506,7 @@
             },
             {
               "scheme": "habeas-reference-set-v1",
-              "value": "bd8cee43679e8c58f2e4880367a65bc7ce60cc54f328e320c10abd852d2d8c74"
+              "value": "434a970af664da4b15c3d624ba2b44cb787b14809387e03bad1e2227ac3d4a48"
             }
           ]
         },
@@ -348,6 +583,23 @@
           ]
         },
         {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "fn[compile]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "7eeabd2c0bec59afdc330b6c6b40f784e6164b3b716faf15543b8249f1f7708b"
+            }
+          ]
+        },
+        {
           "OutgoingEdges": [
             {
               "Requirement": "requirements.references.distributed"
@@ -355,14 +607,726 @@
             "Implements",
             {
               "scheme": "node-path-set-sha256-v1",
-              "value": "3be3e9a3339c78f7f3b592c290642aa4da0ff40379ce6d62c99b1ebf6ff2bb31"
+              "value": "d4ca06b4e2ebcba17ebf7413af56c44f7703f187e75fca9276b12b64d941a60c"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": ""
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "349bca4d57fb094f6ffc20785a7a981c4b7f07505fcfbce0d4691ade3b3a397e"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "fn[declared_queries]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "8aabbf9ebfe5e1ebf99527fe4054516e446877b8ef00379347c6dc43418a739e"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "fn[has_query_directive]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "f27db551f7b164424e67a11c7bf5d5f0cc42f0589ae48ebff91b3d2dcc25f7e6"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "fn[parse_queries]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "96f1a821a28e2be27e0416fb500c36ea27fb5f46decab42bb51838046453e190"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "fn[query_fence]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "adf09ca05cf126c5decb24401aa7470d2fbbca4e84c9e9a6a8c94e6ab776cbcc"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "fn[yaml_block]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "2f9ca7c345f3d51c999bce1d21e96298e299f988e67290633ac7cfe700e25ff6"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "fn[query_sites]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "8b0d864241fab8934dc4c0c4c7d26f1c78de89d88e2f3608c39abf77bc7bd04c"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "fn[query_matches]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "eef11d382641d3cf9682ccbcb41751dd4499b46720ed9901531553de4b8a25ef"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "fn[within_query]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "9556641b1e2fa763fbdc75e9e3540003ebb10afff19f21456fc28410fde2f410"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "fn[owning_site]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "b064310b5c68fd52b7277b470ddff7a5bd490f95ebc2e92eba82059b08087903"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "fn[snippet_matches]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "85a3268d47dce27b8a926b7ec178ed925cdbccf8efbf2484d9ed153b387490fd"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "struct[QueryBody]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "b1af4fc1939c0cf0bcc1fd2615e288fa658e6cc6c0a871e2cd2ec1e69c208b10"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "impl[QueryBody]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "1ad0d708cab51067e8cfe2a663ece19bfc7ec71beb5827ac917730dadc2d557c"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "impl[QueryBody]/fn[rule_core]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "0d68d9de840f481652ea5cd938fe710c7074483046752da59e4485b3eb1d5e37"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "impl[QueryBody]/fn[searches]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "c61dbf15cfdf3817cd0c0248af2ac860de356b84443842182df7614ae44c1835"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "struct[DeclaredQuery]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "e5ba66676514dcf4dccd144d0a237708ae0366aaf133557fafbb16deaf619652"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "enum[QueryKind]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "64fc991ef7a29c68834d786e8f90663c303843aa43255aab1e4b2ace36d93fa9"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "impl[QueryKind]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "e55f72b89ab86463ba94a13fc2be43810dde483295b42b1bbc4d615333c6d93c"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/sites.rs"
+                },
+                "selector": "fn[validate_queries]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "c296210445aeb7fd3099930ae4e5e03e415dc997a158cfcc9feedf5120ae8bb7"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/sites.rs"
+                },
+                "selector": "fn[discover]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "72c113bb6f15432eb36083d4e98ee9da9e30ad4fc353cd83a9cc96668396dde4"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/sites.rs"
+                },
+                "selector": "fn[requirement_sites]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "5bf88c728383f029b39c301cc811223bd9ea68ad8296dd206c13f38d1287d1ad"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "impl[QueryKind]/fn[label]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "88d78d4e04df4354431995ca7ad1b196debae4cafbd3d41680b128627f2b5557"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/sites.rs"
+                },
+                "selector": "fn[validate_query_placement]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "1ebb3a0a33a8c8066a3626c6e6f78510d3131b92e43b9c4fb0833ccc3f704975"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/evidence.rs"
+                },
+                "selector": "fn[inspect_repository_with_progress]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "fafd1033d47561d69d842f2d9cb33cd240bcc0ef634ba1e22ccad14e39ddbfed"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/evidence.rs"
+                },
+                "selector": "fn[collect_definitions]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "fae86f441ce79d8199378cb91b10723aa3d661e64f6b71a945e8cd7b5ee361b7"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/sites.rs"
+                },
+                "selector": ""
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "83b2c6ca48cde2443ff8614106afcc36222ee32a66a674633417a2f1ee902a21"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/evidence.rs"
+                },
+                "selector": ""
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "195eafe199e7841201ffe12b8b6e83b1f2862993575799c3b2822f0498fe9613"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/lib.rs"
+                },
+                "selector": "fn[replace_query_directives]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "ee0023d56d4ef84789ccaec0b068c3f7b7c66f6161c604cf0042374ce44bd279"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/sites.rs"
+                },
+                "selector": "fn[collect_sites]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "25f4916a2be3e2b394c09694752c4ec4284c92c6eccb6232e8d953d48e5756b4"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/sites.rs"
+                },
+                "selector": "fn[validate]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "3f62bdbc7523a376d3c91d3aef1b758be33f5212a8b997aec39b2c1d32c1fa3f"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/sites.rs"
+                },
+                "selector": "fn[validate_review]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "65d812f5850d755f0089829889b5d713acef0082921f8ef95015a6effe7e395b"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/structural.rs"
+                },
+                "selector": "impl[StructuralRule]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "5ffe76bda7a1bde82c773f7ae9695032c462045fb527d81e016793f848310e8e"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/sources/public.rs"
+                },
+                "selector": "impl[StructuralRule]/fn[compile]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "58bdee79e78a0109686472e7abe7dd03fab043db519f190ee8fcc84c17bced0f"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/structural.rs"
+                },
+                "selector": "impl[QueryLanguage]/fn[names]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "0a8e6b98037bb994b9ef6b2294e518aadb34aedb44b5bd4813e5a1f533a953ba"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/structural.rs"
+                },
+                "selector": "impl[StructuralRule]/fn[compile]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "4fc730217d2bcce65a18215ed8fe3c1ccfc69008b1691ad8bbd874b26015477c"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/structural.rs"
+                },
+                "selector": "impl[StructuralRule]/fn[compile_language]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "55998779b6a63c40b59dea31192100cf3534373df9365b55b4f05fabd0632ed0"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "crates/trust-but-verify/src/structural.rs"
+                },
+                "selector": "impl[StructuralRule]/fn[matches]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "5aca48df799c6e38f8b3ccced3654d5ea3f7d2aec8bb35fd8f3d37675781c037"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/outline_items.rs"
+                },
+                "selector": "impl[OutlineItems]/fn[owner]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "869af6b47041df54523e5756be097acde91e0909e8309f541da995e50e38fd48"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/outline_items.rs"
+                },
+                "selector": "impl[OutlineItems]/fn[parent]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "ae4cf757ed5f4bf0f297ec5309bfa9dc2250cbe07a834091554d06053b84a21c"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/outline_items.rs"
+                },
+                "selector": "impl[OutlineItems]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "07a6d6fcd7cf193000160991b0e11ba10518c9b322c3defeeee5973b865e5c14"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/outline_items.rs"
+                },
+                "selector": "impl[EvidenceOutline]/fn[new]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "30a6e8523c6da8090aa923c8c65434fff5c7b3d25d05b512af2a72b70c901432"
             }
           ]
         }
       ],
       "output": {
-        "status": "success",
-        "rationale": "The only structural obligation in `requirements.references.distributed` is the dependency on a specific, pinned ast-grep version. Quoted clauses: \"an ast-grep rule core in the syntax of Habeas's pinned `ast-grep-config` version\" and \"Upgrading `ast-grep-config` MAY change matches and MUST be treated as a deliberate change.\" An implementation could depend on a different rule engine, or on an unpinned range of `ast-grep-config`. Both would break these clauses while keeping other behavior the same. The root `crates/trust-but-verify/Cargo.toml#table[dependencies]/pair[ast-grep-config]` declares `ast-grep-config = \"=0.51.1\"`. That is an exact pin, so an upgrade can only happen by editing the manifest on purpose. The root carries the `{impl}` marker, and the declaration itself is the evidence, not just the comment.\n\nThe other clauses state behavior only, so a different implementation could meet them equally well. They are:\n- query directive validation;\n- the allowed keys and the snippet match and no_match checks;\n- reporting of validation errors;\n- the search scope matching reference discovery;\n- innermost-site selection;\n- violation sites being restricted to the `within` query's sites;\n- the site-review requirement;\n- badge rendering.\n\nHow the code is factored to produce these results is a free choice, and `requirements.references.outlines` and `requirements.references.site_review` are cited for context only. No further implementation roots are needed."
+        "status": "failed",
+        "corrections": [
+          {
+            "kind": "add_reference",
+            "role": "impl",
+            "file": "src/evidence.rs",
+            "selector": "fn[inspect_repository_with_progress]",
+            "rationale": "Add an implementation root for the integrated distributed-query validation and site-review path. The supplied `crates/trust-but-verify/Cargo.toml#table[dependencies]/pair[ast-grep-config]` and `src/structural.rs#fn[compile]` establish the exact `ast-grep-config` pin and allowed-language/compile delegation, but they do not reach the parser, query validation, matching, site collection, or review enforcement. From this root a reviewer can follow `collect_definitions` to `validate_query_placement`, then `sites::discover` through `parse_queries`, `validate_queries`, `query_matches`, outline ownership, and `collect_sites`; it also calls `sites::validate` on the discovered sites. The root shows the same `files` value going to reference collection and site discovery, while `query_matches` reads the file text directly. This is needed for clauses including “A query directive outside a `{req}` body MUST be a validation error”; “Each query body MUST be one fenced `yaml` code block containing a mapping with only these keys”; “Query names MUST be single identifier segments ... unique within the requirement”; the validation obligations for `within`, compilation, snippets, and empty site queries; “Queries MUST search exactly the sources reference discovery considers ... in their original text”; “A match's site MUST be the innermost outline node”; “A requirement's sites MUST be the distinct sites of all its queries' matches”; and “Each site MUST have a site review.” For example, a permissive parser could ignore unknown YAML keys and accept duplicate names while producing the same results for compliant declarations; validation could skip snippet and `within` checks while still running current valid queries; matching could use a separate normalized file set or assign matches to outermost nodes (unchanged results on simple existing cases); and site-review validation could be omitted while existing reviewed repositories look the same. Each alternative preserves behavior on the corresponding valid/simple inputs but violates the quoted obligation. The current roots do not expose the integrated checks that rule out those alternatives."
+          },
+          {
+            "kind": "add_reference",
+            "role": "impl",
+            "file": "src/lib.rs",
+            "selector": "fn[replace_query_directives]",
+            "rationale": "This rendering path is not reachable from the supplied roots or from `src/evidence.rs#fn[inspect_repository_with_progress]`. The requirement says “The book MUST render each query directive as a badge naming its kind and name, followed by its code block.” A behavior-preserving alternative for a book with no query directives would leave all text unchanged, but would violate this clause once a query directive is present. This root lets a reviewer verify the badge is built from the query kind and name and that the YAML code block is retained."
+          }
+        ]
       }
     },
     "behavioral": {
@@ -375,7 +1339,7 @@
             },
             {
               "scheme": "habeas-reference-set-v1",
-              "value": "bd8cee43679e8c58f2e4880367a65bc7ce60cc54f328e320c10abd852d2d8c74"
+              "value": "434a970af664da4b15c3d624ba2b44cb787b14809387e03bad1e2227ac3d4a48"
             }
           ]
         },
@@ -447,7 +1411,7 @@
             },
             {
               "scheme": "rust-structural-v1:own-v1",
-              "value": "5c7d7f3d305b56999bf6bb7935691e140ce2472427d849ccaa5302e4ac47a2d1"
+              "value": "a8d69e3c4f491ee9ed8499d3ab9778effd443ca78d1dc255240feeb4414cc076"
             }
           ]
         },
@@ -498,7 +1462,7 @@
             },
             {
               "scheme": "rust-structural-v1:own-v1",
-              "value": "4c0d1f24272b91c2d4dbc38c37fb50b958a815fd779cb9aff19ead44dd71cc94"
+              "value": "fd51156a604870bdd16a28e1bb07fe2f244743ce30e87fa0456a8d3be1a3199c"
             }
           ]
         },
@@ -678,6 +1642,86 @@
               "Source": {
                 "resource": {
                   "scheme": "repo",
+                  "location": "src/structural.rs"
+                },
+                "selector": "mod[language_tests]/fn[distributed_queries_keep_the_documented_language_set]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "b5745b630fc379eafa1f54ff63da4ab3b18e64daf873ada99da1d00b7608f348"
+            }
+          ]
+        },
+        {
+          "OutgoingEdges": [
+            {
+              "Requirement": "requirements.references.distributed"
+            },
+            "Tests",
+            {
+              "scheme": "node-path-set-sha256-v1",
+              "value": "1b58736a8b6e3294d10421d683aa74741033442a349e05340ab005fe5b900512"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/sites.rs"
+                },
+                "selector": ""
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "83b2c6ca48cde2443ff8614106afcc36222ee32a66a674633417a2f1ee902a21"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/sites.rs"
+                },
+                "selector": "fn[discover]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "72c113bb6f15432eb36083d4e98ee9da9e30ad4fc353cd83a9cc96668396dde4"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/sites.rs"
+                },
+                "selector": "fn[validate_queries]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "c296210445aeb7fd3099930ae4e5e03e415dc997a158cfcc9feedf5120ae8bb7"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
                   "location": "src/sites.rs"
                 },
                 "selector": "mod[tests]/const[RULE]"
@@ -686,6 +1730,40 @@
             {
               "scheme": "rust-structural-v1:own-v1",
               "value": "8c62cdf96b56f5b848f934ae06c318941ffa1b6927e8a4f5ccfff45000085a62"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/sites.rs"
+                },
+                "selector": "mod[tests]/fn[site_query_names_are_sorted_and_nested_review_paths_are_encoded]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "962d7f8a2eb878cc539b3e8b53ddca4a5f252c2de5cb1100f95da63ac8cab832"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/sites.rs"
+                },
+                "selector": "mod[tests]/fn[failed_site_queries_do_not_repeat_errors_through_dependent_violations]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "bea98602821b56680995164c3868964a3c88ba57a4a334eb0ff8991e968ffde3"
             }
           ]
         },
@@ -707,24 +1785,127 @@
           ]
         },
         {
-          "OutgoingEdges": [
+          "Node": [
             {
-              "Requirement": "requirements.references.distributed"
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/sites.rs"
+                },
+                "selector": "mod[tests]/fn[project]"
+              }
             },
-            "Tests",
             {
-              "scheme": "node-path-set-sha256-v1",
-              "value": "91746ffe3d693408a7695076ba60863352856b5629d1719790276c90818cb4fc"
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "7d0fe447553f737d4f9ba95c4f670d7c72b2425eaffcf16f9c093a389d3ffccb"
+            }
+          ]
+        },
+        {
+          "Node": [
+            {
+              "Source": {
+                "resource": {
+                  "scheme": "repo",
+                  "location": "src/sites.rs"
+                },
+                "selector": "mod[tests]/fn[inspect]"
+              }
+            },
+            {
+              "scheme": "rust-structural-v1:own-v1",
+              "value": "da87b7c3fc1ac8b4dc568989d3c52624d9bd2e6faf3492be34643684c2925d17"
             }
           ]
         }
       ],
       "output": {
-        "status": "success",
-        "rationale": "I found no unacknowledged test-adequacy gap for `requirements.references.distributed`. All 14 reviewed tests are marked `{test}` for it. Each obligation I derived maps to a test with assertions:\n\n- **Query naming.** `src/sites.rs#mod[tests]/fn[malformed_queries_are_reported_each_on_its_own]` asserts these errors:\n  - A name with a dot (`bad.name`) must be a single identifier segment.\n  - A duplicate name (`twice`) is reported as declared more than once.\n  - A `{sites}` directive outside a `{req}` body is a validation error. The same test shows a literal query inside a code fence is ignored.\n- **Query body.** `src/structural.rs#mod[tests]/fn[query_bodies_require_exactly_one_yaml_fence_and_no_other_content]` covers body shape:\n  - Each missing required key (`language`, `rule`, `match`, `no_match`) is reported.\n  - Non-mapping YAML is rejected.\n  - Both backtick and `~~~` yaml fences are accepted.\n  - Wrong info strings, multiple fences, surrounding prose and bare YAML are rejected.\n  - Unknown keys are covered by the `fix` case in `malformed_queries_are_reported_each_on_its_own`.\n- **Violation and site queries.** Several tests cover the `within` rules:\n  - `malformed_queries_are_reported_each_on_its_own` covers a violation query with no `within`, a `within` naming a missing query, and `within` on a site query.\n  - `within_cannot_name_another_violation_query` covers `within` naming a violation query.\n  - `a_violation_query_needs_a_site_query` covers a violation query in a requirement with no site query.\n- **Rule and compilation.** `malformed_queries_are_reported_each_on_its_own` and `a_violation_query_needs_a_site_query` assert `invalid ast-grep rule`. `src/structural.rs#mod[tests]/fn[rules_compile_for_every_grammar_and_report_invalid_input]` compiles a rule for each of the eight grammars. It also checks that unknown languages, a missing `rule`, extra keys and invalid rules are rejected. `declared_queries_apply_their_utils_and_constraints` shows `utils` and `constraints` change the results.\n- **Snippets.** Several tests cover `match` and `no_match`:\n  - `malformed_queries_are_reported_each_on_its_own` covers an empty `no_match` list, an unparsable snippet, and a `match` snippet with no match.\n  - `snippets_must_have_the_expected_matches_counting_violations_within_sites` shows a violation outside a site does not count, and a `match` snippet with no match is reported.\n  - `a_violation_query_needs_a_site_query` asserts an empty `match` list is reported.\n- **Empty site query.** `malformed_queries_are_reported_each_on_its_own` asserts the error that a site query matches nothing in the project.\n- **Search scope.** Two tests cover which files are searched:\n  - `query_paths_include_named_files_and_directory_descendants_and_apply_exclude` covers `paths` with a directory and a file, plus `exclude`.\n  - `declared_queries_share_discovery_exclusions_and_filter_source_language` shows `target`, `book`, `evidence` and `.git` are skipped. It also shows other-language files are skipped and untracked files are included.\n- **Site ownership.** Several tests cover which outline node owns a match:\n  - `src/sites.rs#mod[tests]/fn[sites_are_the_innermost_nodes_of_site_matches_and_violations_within_them]` covers the innermost outline node, the merge of several queries into one site (`checkers` and `panics`), and a nested site. A panic outside every site produces no site.\n  - `violations_belong_to_the_innermost_containing_site` covers a violation's innermost containing site.\n  - `src/structural.rs#mod[tests]/fn[matches_belong_to_the_innermost_node_or_comment_owner]` and `src/outline_items.rs#mod[tests]/fn[search_ranges_resolve_to_comment_owners_or_the_common_enclosing_item]` cover the range-to-node mapping.\n- **Site review.** `sites_are_the_innermost_nodes_of_site_matches_and_violations_within_them` asserts a `missing site review` error for each site. The review's own checks belong to `requirements.references.site_review`.\n- **Book rendering.** `src/lib.rs#mod[tests]/fn[query_directives_render_as_badges_followed_by_their_code_blocks]` asserts a badge naming the kind and name, followed by the code block, with the raw directive markers removed. A literal directive in a code fence stays unchanged.\n\nTwo obligations have no direct test, and I treated neither as a gap:\n\n- **Upgrading `ast-grep-config` is a deliberate change.** This is a process obligation with no observable behaviour.\n- **A site needs no reference.** Reference coverage is judged elsewhere, and I found no deterministic check that would require one. I did not find a test asserting this directly, so it rests on that search.\n\nThe discovery, outline and site-review requirements are cited as context, so I did not reassess their tests."
+        "status": "failed",
+        "corrections": [
+          {
+            "kind": "add_reference",
+            "role": "test",
+            "file": "src/sites.rs",
+            "selector": "mod[tests]/fn[site_query_names_are_sorted_and_nested_review_paths_are_encoded]",
+            "rationale": "This test runs a site query named `a_checkers` and asserts that the name appears in the site's query list, so it supplies evidence about valid distributed-query names. It currently references `requirements.references.site_review`, but not `requirements.references.distributed`."
+          },
+          {
+            "kind": "manual",
+            "instruction": "Extend the distributed-query name tests in `src/sites.rs` to accept valid names containing a hyphen and digits, reject a non-ASCII name, reject a duplicate name shared by a site query and a violation query in the same requirement, and accept the same query name in two different requirements.",
+            "rationale": "`requirements.references.distributed` requires each name to be a single identifier segment under `requirements.ci.identifiers` and unique within its requirement. `malformed_queries_are_reported_each_on_its_own` rejects `bad.name` and duplicate `sites` names, while the unmarked `site_query_names_are_sorted_and_nested_review_paths_are_encoded` exercises an underscore. These do not rule out a validator that rejects legal hyphen/digit names, accepts non-ASCII names, checks uniqueness separately by query kind, or incorrectly enforces uniqueness across requirements. Those inputs have distinct required outcomes under the cited identifier rules and the stated uniqueness scope."
+          },
+          {
+            "kind": "manual",
+            "instruction": "Extend the site-query integration tests in `src/sites.rs` to assert that omitting `paths` includes a matching source outside `src`, that an excluded directory also excludes its descendants, and that query results include a nested-ignore exception but omit sources ignored by the project's ignore rules and sources discovery excludes by configuration.",
+            "rationale": "The `paths` clause of `requirements.references.distributed` says that absent `paths` searches every source of the language and that `exclude` accepts directories; the query also MUST use exactly the sources admitted by `requirements.references.discovery`. `declared_queries_share_discovery_exclusions_and_filter_source_language` omits `paths` but only asserts matches in `src`, and covers untracked sources and selected hard-coded exclusions but no ignore rules or configured exclusions. `query_paths_include_named_files_and_directory_descendants_and_apply_exclude` covers an explicit directory and file path and excludes only a single file. A search implementation limited to `src`, one that fails to recursively exclude a directory, or one that searches ignored/disallowed sources (or misses an ignore exception) would pass these assertions."
+          },
+          {
+            "kind": "manual",
+            "instruction": "Add malformed-query cases in `src/sites.rs` asserting validation errors for non-project-relative `paths` and `exclude` values, such as paths escaping the project root.",
+            "rationale": "The query-body contract in `requirements.references.distributed` restricts both fields to project-relative files or directories, and validation MUST report a body that is not such a mapping. The current valid path cases are all project-relative, and `malformed_queries_are_reported_each_on_its_own` does not test either field's path boundary. An implementation accepting `../` paths and silently searching or excluding the wrong location would therefore pass the reviewed tests."
+          },
+          {
+            "kind": "manual",
+            "instruction": "Add declared-query integration tests using each advertised language (`rust`, `python`, `typescript`, `tsx`, `css`, `markdown`, `toml`, and `yaml`) that validate snippets in that query's language and assert the resulting site is the innermost containing outline node; include a violation query case where applicable to verify its `within` site attribution.",
+            "rationale": "The actual query-validation, source-search, and site-attribution tests in `src/sites.rs` exercise Rust. `distributed_queries_keep_the_documented_language_set` and `rules_compile_for_every_grammar_and_report_invalid_input` establish compilation/matching in the structural rule layer, but do not exercise declared-query snippet validation or site selection against the other languages' outlines. The Python source in `declared_queries_share_discovery_exclusions_and_filter_source_language` is only a negative language-filter case. Thus a regression that parses non-Rust snippets as Rust or assigns their matches to the wrong outline node would still pass, despite the language and innermost-site obligations in `requirements.references.distributed` and the profiles named by `requirements.references.outlines`."
+          },
+          {
+            "kind": "manual",
+            "instruction": "Strengthen `src/lib.rs#mod[tests]/fn[query_directives_render_as_badges_followed_by_their_code_blocks]` to assert that the violation-query badge is immediately followed by its YAML code block, as the test already checks for the site-query badge.",
+            "rationale": "`requirements.references.distributed` requires every query directive's badge, naming its kind and name, to be followed by its code block. The current assertion checks the site badge followed by a YAML block, but for the violation query it checks only `alt=\"violations risky\"`. A renderer that emits that badge but drops or separates the violation code block would satisfy the existing assertions."
+          }
+        ]
       }
     }
   },
+  "corrections": [
+    {
+      "kind": "add_reference",
+      "role": "impl",
+      "file": "src/evidence.rs",
+      "selector": "fn[inspect_repository_with_progress]",
+      "rationale": "Add an implementation root for the integrated distributed-query validation and site-review path. The supplied `crates/trust-but-verify/Cargo.toml#table[dependencies]/pair[ast-grep-config]` and `src/structural.rs#fn[compile]` establish the exact `ast-grep-config` pin and allowed-language/compile delegation, but they do not reach the parser, query validation, matching, site collection, or review enforcement. From this root a reviewer can follow `collect_definitions` to `validate_query_placement`, then `sites::discover` through `parse_queries`, `validate_queries`, `query_matches`, outline ownership, and `collect_sites`; it also calls `sites::validate` on the discovered sites. The root shows the same `files` value going to reference collection and site discovery, while `query_matches` reads the file text directly. This is needed for clauses including “A query directive outside a `{req}` body MUST be a validation error”; “Each query body MUST be one fenced `yaml` code block containing a mapping with only these keys”; “Query names MUST be single identifier segments ... unique within the requirement”; the validation obligations for `within`, compilation, snippets, and empty site queries; “Queries MUST search exactly the sources reference discovery considers ... in their original text”; “A match's site MUST be the innermost outline node”; “A requirement's sites MUST be the distinct sites of all its queries' matches”; and “Each site MUST have a site review.” For example, a permissive parser could ignore unknown YAML keys and accept duplicate names while producing the same results for compliant declarations; validation could skip snippet and `within` checks while still running current valid queries; matching could use a separate normalized file set or assign matches to outermost nodes (unchanged results on simple existing cases); and site-review validation could be omitted while existing reviewed repositories look the same. Each alternative preserves behavior on the corresponding valid/simple inputs but violates the quoted obligation. The current roots do not expose the integrated checks that rule out those alternatives."
+    },
+    {
+      "kind": "add_reference",
+      "role": "impl",
+      "file": "src/lib.rs",
+      "selector": "fn[replace_query_directives]",
+      "rationale": "This rendering path is not reachable from the supplied roots or from `src/evidence.rs#fn[inspect_repository_with_progress]`. The requirement says “The book MUST render each query directive as a badge naming its kind and name, followed by its code block.” A behavior-preserving alternative for a book with no query directives would leave all text unchanged, but would violate this clause once a query directive is present. This root lets a reviewer verify the badge is built from the query kind and name and that the YAML code block is retained."
+    },
+    {
+      "kind": "add_reference",
+      "role": "test",
+      "file": "src/sites.rs",
+      "selector": "mod[tests]/fn[site_query_names_are_sorted_and_nested_review_paths_are_encoded]",
+      "rationale": "This test runs a site query named `a_checkers` and asserts that the name appears in the site's query list, so it supplies evidence about valid distributed-query names. It currently references `requirements.references.site_review`, but not `requirements.references.distributed`."
+    },
+    {
+      "kind": "manual",
+      "instruction": "Extend the distributed-query name tests in `src/sites.rs` to accept valid names containing a hyphen and digits, reject a non-ASCII name, reject a duplicate name shared by a site query and a violation query in the same requirement, and accept the same query name in two different requirements.",
+      "rationale": "`requirements.references.distributed` requires each name to be a single identifier segment under `requirements.ci.identifiers` and unique within its requirement. `malformed_queries_are_reported_each_on_its_own` rejects `bad.name` and duplicate `sites` names, while the unmarked `site_query_names_are_sorted_and_nested_review_paths_are_encoded` exercises an underscore. These do not rule out a validator that rejects legal hyphen/digit names, accepts non-ASCII names, checks uniqueness separately by query kind, or incorrectly enforces uniqueness across requirements. Those inputs have distinct required outcomes under the cited identifier rules and the stated uniqueness scope."
+    },
+    {
+      "kind": "manual",
+      "instruction": "Extend the site-query integration tests in `src/sites.rs` to assert that omitting `paths` includes a matching source outside `src`, that an excluded directory also excludes its descendants, and that query results include a nested-ignore exception but omit sources ignored by the project's ignore rules and sources discovery excludes by configuration.",
+      "rationale": "The `paths` clause of `requirements.references.distributed` says that absent `paths` searches every source of the language and that `exclude` accepts directories; the query also MUST use exactly the sources admitted by `requirements.references.discovery`. `declared_queries_share_discovery_exclusions_and_filter_source_language` omits `paths` but only asserts matches in `src`, and covers untracked sources and selected hard-coded exclusions but no ignore rules or configured exclusions. `query_paths_include_named_files_and_directory_descendants_and_apply_exclude` covers an explicit directory and file path and excludes only a single file. A search implementation limited to `src`, one that fails to recursively exclude a directory, or one that searches ignored/disallowed sources (or misses an ignore exception) would pass these assertions."
+    },
+    {
+      "kind": "manual",
+      "instruction": "Add malformed-query cases in `src/sites.rs` asserting validation errors for non-project-relative `paths` and `exclude` values, such as paths escaping the project root.",
+      "rationale": "The query-body contract in `requirements.references.distributed` restricts both fields to project-relative files or directories, and validation MUST report a body that is not such a mapping. The current valid path cases are all project-relative, and `malformed_queries_are_reported_each_on_its_own` does not test either field's path boundary. An implementation accepting `../` paths and silently searching or excluding the wrong location would therefore pass the reviewed tests."
+    },
+    {
+      "kind": "manual",
+      "instruction": "Add declared-query integration tests using each advertised language (`rust`, `python`, `typescript`, `tsx`, `css`, `markdown`, `toml`, and `yaml`) that validate snippets in that query's language and assert the resulting site is the innermost containing outline node; include a violation query case where applicable to verify its `within` site attribution.",
+      "rationale": "The actual query-validation, source-search, and site-attribution tests in `src/sites.rs` exercise Rust. `distributed_queries_keep_the_documented_language_set` and `rules_compile_for_every_grammar_and_report_invalid_input` establish compilation/matching in the structural rule layer, but do not exercise declared-query snippet validation or site selection against the other languages' outlines. The Python source in `declared_queries_share_discovery_exclusions_and_filter_source_language` is only a negative language-filter case. Thus a regression that parses non-Rust snippets as Rust or assigns their matches to the wrong outline node would still pass, despite the language and innermost-site obligations in `requirements.references.distributed` and the profiles named by `requirements.references.outlines`."
+    },
+    {
+      "kind": "manual",
+      "instruction": "Strengthen `src/lib.rs#mod[tests]/fn[query_directives_render_as_badges_followed_by_their_code_blocks]` to assert that the violation-query badge is immediately followed by its YAML code block, as the test already checks for the site-query badge.",
+      "rationale": "`requirements.references.distributed` requires every query directive's badge, naming its kind and name, to be followed by its code block. The current assertion checks the site badge followed by a YAML block, but for the violation query it checks only `alt=\"violations risky\"`. A renderer that emits that badge but drops or separates the violation code block would satisfy the existing assertions."
+    }
+  ],
   "format_version": 2,
   "review_version": "habeas-review-v1",
   "dependencies": [
@@ -735,7 +1916,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "bd8cee43679e8c58f2e4880367a65bc7ce60cc54f328e320c10abd852d2d8c74"
+          "value": "434a970af664da4b15c3d624ba2b44cb787b14809387e03bad1e2227ac3d4a48"
         }
       ]
     },
@@ -812,6 +1993,23 @@
       ]
     },
     {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "fn[compile]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7eeabd2c0bec59afdc330b6c6b40f784e6164b3b716faf15543b8249f1f7708b"
+        }
+      ]
+    },
+    {
       "OutgoingEdges": [
         {
           "Requirement": "requirements.references.distributed"
@@ -819,7 +2017,704 @@
         "Implements",
         {
           "scheme": "node-path-set-sha256-v1",
-          "value": "3be3e9a3339c78f7f3b592c290642aa4da0ff40379ce6d62c99b1ebf6ff2bb31"
+          "value": "d4ca06b4e2ebcba17ebf7413af56c44f7703f187e75fca9276b12b64d941a60c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": ""
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "349bca4d57fb094f6ffc20785a7a981c4b7f07505fcfbce0d4691ade3b3a397e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "fn[declared_queries]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8aabbf9ebfe5e1ebf99527fe4054516e446877b8ef00379347c6dc43418a739e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "fn[has_query_directive]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f27db551f7b164424e67a11c7bf5d5f0cc42f0589ae48ebff91b3d2dcc25f7e6"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "fn[parse_queries]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "96f1a821a28e2be27e0416fb500c36ea27fb5f46decab42bb51838046453e190"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "fn[query_fence]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "adf09ca05cf126c5decb24401aa7470d2fbbca4e84c9e9a6a8c94e6ab776cbcc"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "fn[yaml_block]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2f9ca7c345f3d51c999bce1d21e96298e299f988e67290633ac7cfe700e25ff6"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "fn[query_sites]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8b0d864241fab8934dc4c0c4c7d26f1c78de89d88e2f3608c39abf77bc7bd04c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "fn[query_matches]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "eef11d382641d3cf9682ccbcb41751dd4499b46720ed9901531553de4b8a25ef"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "fn[within_query]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "9556641b1e2fa763fbdc75e9e3540003ebb10afff19f21456fc28410fde2f410"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "fn[owning_site]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b064310b5c68fd52b7277b470ddff7a5bd490f95ebc2e92eba82059b08087903"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "fn[snippet_matches]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "85a3268d47dce27b8a926b7ec178ed925cdbccf8efbf2484d9ed153b387490fd"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "struct[QueryBody]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b1af4fc1939c0cf0bcc1fd2615e288fa658e6cc6c0a871e2cd2ec1e69c208b10"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "impl[QueryBody]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1ad0d708cab51067e8cfe2a663ece19bfc7ec71beb5827ac917730dadc2d557c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "impl[QueryBody]/fn[rule_core]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "0d68d9de840f481652ea5cd938fe710c7074483046752da59e4485b3eb1d5e37"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "impl[QueryBody]/fn[searches]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c61dbf15cfdf3817cd0c0248af2ac860de356b84443842182df7614ae44c1835"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "struct[DeclaredQuery]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e5ba66676514dcf4dccd144d0a237708ae0366aaf133557fafbb16deaf619652"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "enum[QueryKind]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "64fc991ef7a29c68834d786e8f90663c303843aa43255aab1e4b2ace36d93fa9"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "impl[QueryKind]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e55f72b89ab86463ba94a13fc2be43810dde483295b42b1bbc4d615333c6d93c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "fn[validate_queries]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c296210445aeb7fd3099930ae4e5e03e415dc997a158cfcc9feedf5120ae8bb7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "fn[discover]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "72c113bb6f15432eb36083d4e98ee9da9e30ad4fc353cd83a9cc96668396dde4"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "fn[requirement_sites]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5bf88c728383f029b39c301cc811223bd9ea68ad8296dd206c13f38d1287d1ad"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "impl[QueryKind]/fn[label]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "88d78d4e04df4354431995ca7ad1b196debae4cafbd3d41680b128627f2b5557"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "fn[validate_query_placement]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1ebb3a0a33a8c8066a3626c6e6f78510d3131b92e43b9c4fb0833ccc3f704975"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
+            "selector": "fn[inspect_repository_with_progress]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "fafd1033d47561d69d842f2d9cb33cd240bcc0ef634ba1e22ccad14e39ddbfed"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
+            "selector": "fn[collect_definitions]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "fae86f441ce79d8199378cb91b10723aa3d661e64f6b71a945e8cd7b5ee361b7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": ""
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "83b2c6ca48cde2443ff8614106afcc36222ee32a66a674633417a2f1ee902a21"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
+            "selector": ""
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "195eafe199e7841201ffe12b8b6e83b1f2862993575799c3b2822f0498fe9613"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/lib.rs"
+            },
+            "selector": "fn[replace_query_directives]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ee0023d56d4ef84789ccaec0b068c3f7b7c66f6161c604cf0042374ce44bd279"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "fn[collect_sites]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "25f4916a2be3e2b394c09694752c4ec4284c92c6eccb6232e8d953d48e5756b4"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "fn[validate]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "3f62bdbc7523a376d3c91d3aef1b758be33f5212a8b997aec39b2c1d32c1fa3f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "fn[validate_review]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "65d812f5850d755f0089829889b5d713acef0082921f8ef95015a6effe7e395b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/structural.rs"
+            },
+            "selector": "impl[StructuralRule]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5ffe76bda7a1bde82c773f7ae9695032c462045fb527d81e016793f848310e8e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/sources/public.rs"
+            },
+            "selector": "impl[StructuralRule]/fn[compile]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "58bdee79e78a0109686472e7abe7dd03fab043db519f190ee8fcc84c17bced0f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/structural.rs"
+            },
+            "selector": "impl[QueryLanguage]/fn[names]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "0a8e6b98037bb994b9ef6b2294e518aadb34aedb44b5bd4813e5a1f533a953ba"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/structural.rs"
+            },
+            "selector": "impl[StructuralRule]/fn[compile]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4fc730217d2bcce65a18215ed8fe3c1ccfc69008b1691ad8bbd874b26015477c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/structural.rs"
+            },
+            "selector": "impl[StructuralRule]/fn[compile_language]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "55998779b6a63c40b59dea31192100cf3534373df9365b55b4f05fabd0632ed0"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/structural.rs"
+            },
+            "selector": "impl[StructuralRule]/fn[matches]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5aca48df799c6e38f8b3ccced3654d5ea3f7d2aec8bb35fd8f3d37675781c037"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/outline_items.rs"
+            },
+            "selector": "impl[OutlineItems]/fn[owner]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "869af6b47041df54523e5756be097acde91e0909e8309f541da995e50e38fd48"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/outline_items.rs"
+            },
+            "selector": "impl[OutlineItems]/fn[parent]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ae4cf757ed5f4bf0f297ec5309bfa9dc2250cbe07a834091554d06053b84a21c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/outline_items.rs"
+            },
+            "selector": "impl[OutlineItems]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "07a6d6fcd7cf193000160991b0e11ba10518c9b322c3defeeee5973b865e5c14"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/outline_items.rs"
+            },
+            "selector": "impl[EvidenceOutline]/fn[new]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "30a6e8523c6da8090aa923c8c65434fff5c7b3d25d05b512af2a72b70c901432"
         }
       ]
     },
@@ -836,7 +2731,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "5c7d7f3d305b56999bf6bb7935691e140ce2472427d849ccaa5302e4ac47a2d1"
+          "value": "a8d69e3c4f491ee9ed8499d3ab9778effd443ca78d1dc255240feeb4414cc076"
         }
       ]
     },
@@ -887,7 +2782,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "4c0d1f24272b91c2d4dbc38c37fb50b958a815fd779cb9aff19ead44dd71cc94"
+          "value": "fd51156a604870bdd16a28e1bb07fe2f244743ce30e87fa0456a8d3be1a3199c"
         }
       ]
     },
@@ -1067,6 +2962,35 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "mod[language_tests]/fn[distributed_queries_keep_the_documented_language_set]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b5745b630fc379eafa1f54ff63da4ab3b18e64daf873ada99da1d00b7608f348"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.references.distributed"
+        },
+        "Tests",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "1b58736a8b6e3294d10421d683aa74741033442a349e05340ab005fe5b900512"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "src/sites.rs"
             },
             "selector": "mod[tests]/const[RULE]"
@@ -1075,6 +2999,40 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "8c62cdf96b56f5b848f934ae06c318941ffa1b6927e8a4f5ccfff45000085a62"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "mod[tests]/fn[site_query_names_are_sorted_and_nested_review_paths_are_encoded]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "962d7f8a2eb878cc539b3e8b53ddca4a5f252c2de5cb1100f95da63ac8cab832"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "mod[tests]/fn[failed_site_queries_do_not_repeat_errors_through_dependent_violations]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "bea98602821b56680995164c3868964a3c88ba57a4a334eb0ff8991e968ffde3"
         }
       ]
     },
@@ -1096,14 +3054,36 @@
       ]
     },
     {
-      "OutgoingEdges": [
+      "Node": [
         {
-          "Requirement": "requirements.references.distributed"
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "mod[tests]/fn[project]"
+          }
         },
-        "Tests",
         {
-          "scheme": "node-path-set-sha256-v1",
-          "value": "91746ffe3d693408a7695076ba60863352856b5629d1719790276c90818cb4fc"
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7d0fe447553f737d4f9ba95c4f670d7c72b2425eaffcf16f9c093a389d3ffccb"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "mod[tests]/fn[inspect]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "da87b7c3fc1ac8b4dc568989d3c52624d9bd2e6faf3492be34643684c2925d17"
         }
       ]
     }

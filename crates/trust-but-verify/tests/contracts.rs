@@ -29,6 +29,7 @@ fn domain_without_project_sources_leaves_source_tools_disabled() {
     assert_eq!(domain.source_address(&Node(1)), None);
 }
 
+// {test}`requirements.sdk.outlines.parser.from_id`
 // {test}`requirements.sdk.outlines.outline_file`
 // {test}`requirements.sdk.outlines.snapshot`
 // {test}`requirements.sdk.outlines.outline_file.lifetime`

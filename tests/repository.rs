@@ -543,7 +543,10 @@ fn workflow_job_marks_belong_to_the_job_that_follows() {
         let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
         let source = std::fs::read_to_string(&file).unwrap();
         use trust_but_verify::outline::{AttachmentKind, OutlineLang, languages::Yaml};
-        let outline = Yaml.outline(&source).unwrap();
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&Yaml.grammar().into()).unwrap();
+        let tree = parser.parse(&source, None).unwrap();
+        let outline = Yaml.outline(&source, &tree).unwrap();
         let mut offset = 0;
         for (index, line) in source.split_inclusive('\n').enumerate() {
             let start = offset;

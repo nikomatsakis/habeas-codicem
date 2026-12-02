@@ -76,6 +76,12 @@ fn git(root: &Path, args: &[&str]) {
 // {test}`requirements.sdk.graph.search.search_text.behavior`
 // {test}`requirements.sdk.graph.search.source_scope`
 // {test}`requirements.sdk.public_api`
+// {test}`requirements.sdk.graph.search.TextQuery.new`
+// {test}`requirements.sdk.graph.search.TextQuery.scope`
+// {test}`requirements.sdk.graph.search.TextQuery.context_lines`
+// {test}`requirements.sdk.graph.search.TextQuery.limit`
+// {test}`requirements.sdk.graph.search.source_scope.all`
+// {test}`requirements.sdk.graph.search.source_scope.under`
 #[tokio::test]
 async fn scoped_text_results_keep_line_numbers_context_and_completeness() {
     let root = tempfile::tempdir().unwrap();
@@ -137,6 +143,10 @@ async fn scoped_text_results_keep_line_numbers_context_and_completeness() {
     assert!(sources.list(&scope).await.is_err(), "{scope:?}");
 }
 
+// {test}`requirements.sdk.graph.search.TextQuery.scope`
+// {test}`requirements.sdk.graph.search.source_scope.all`
+// {test}`requirements.sdk.graph.search.source_scope.components`
+// {test}`requirements.sdk.graph.search.source_scope.under`
 // {test}`requirements.sdk.sources.provider`
 // {test}`requirements.sdk.sources.provider_defaults`
 // {test}`requirements.sdk.sources.local_provider`
@@ -151,6 +161,7 @@ async fn scoped_text_results_keep_line_numbers_context_and_completeness() {
 // {test}`requirements.sdk.sources.read_file`
 #[tokio::test]
 // {test}`requirements.authoring.source_tools`
+// {test}`requirements.sdk.graph.search.source_scope.visibility`
 async fn gitignore_is_shared_by_all_operations_with_or_without_a_git_repository() {
     for repository in [false, true] {
         let root = tempfile::tempdir().unwrap();
@@ -374,6 +385,8 @@ async fn empty_sources_errors_and_retained_snapshots_remain_distinct() {
 }
 
 // {test}`requirements.sdk.graph.search.SearchResults`
+// {test}`requirements.sdk.graph.search.source_scope.visibility`
+// {test}`requirements.sdk.outlines.language_provider.fingerprint_scheme`
 // {test}`requirements.sdk.sources.provider_defaults`
 // {test}`requirements.sdk.sources.provider`
 // {test}`requirements.sdk.sources.provider_defaults.composition`
@@ -387,6 +400,9 @@ async fn empty_sources_errors_and_retained_snapshots_remain_distinct() {
 // {test}`requirements.sdk.sources.Sources`
 // {test}`requirements.sdk.public_api`
 // {test}`requirements.sdk.sources.language_id`
+// {test}`requirements.sdk.graph.search.StructuralQuery.new`
+// {test}`requirements.sdk.graph.search.StructuralQuery.scope`
+// {test}`requirements.sdk.graph.search.StructuralQuery.limit`
 #[tokio::test]
 async fn built_in_languages_and_structural_search_use_the_project_scope() {
     let root = tempfile::tempdir().unwrap();
@@ -461,17 +477,22 @@ async fn built_in_languages_and_structural_search_use_the_project_scope() {
     let subset = sources.search_structure(&bounded).await.unwrap();
     assert_eq!(subset.matches.len(), 1);
     assert!(!subset.complete);
-    let unsupported = StructuralQuery::new("plain-text".into(), query.rule.clone());
-    let error = sources
-        .search_structure(&unsupported)
-        .await
-        .err()
-        .expect("plain text has no structural search capability");
+    let plain = StructuralQuery::new(
+        "plain-text".into(),
+        serde_json::json!({"rule": {"kind": "word"}})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    let found = sources.search_structure(&plain).await.unwrap();
     assert!(
-        error
-            .to_string()
-            .contains("structural search is unsupported for outline language \"plain-text\""),
-        "{error}"
+        found
+            .matches
+            .iter()
+            .all(
+                |found| trust_but_verify::outline::languages::name_for_path(&found.node.path)
+                    == "plain-text"
+            )
     );
     let python = StructuralQuery::new("python".into(), query.rule.clone());
     let found = sources.search_structure(&python).await.unwrap();
@@ -488,6 +509,7 @@ async fn built_in_languages_and_structural_search_use_the_project_scope() {
     );
 }
 
+// {test}`requirements.sdk.graph.search.source_scope.visibility`
 // {test}`requirements.sdk.sources.local_provider`
 #[cfg(unix)]
 // {test}`requirements.sdk.sources.read_file`
@@ -560,5 +582,101 @@ async fn scoped_inspection_skips_unrelated_directories_and_reports_relevant_igno
         )
         .unwrap();
         assert!(sources.list(&scope).await.is_err());
+    }
+}
+
+// {test}`requirements.sdk.graph.search.StructuralQuery.scope`
+// {test}`requirements.sdk.graph.search.StructuralQuery`
+// {test}`requirements.sdk.graph.search.TextQuery.scope`
+// {test}`requirements.sdk.graph.search.source_scope.visibility`
+// {test}`requirements.sdk.sources.local_provider`
+#[tokio::test]
+async fn nested_ignore_rules_and_exceptions_apply_to_outline_and_structural_search() {
+    for repository in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("src")).unwrap();
+        fs::write(
+            root.path().join(".gitignore"),
+            "*.rs\n!root.rs\n!src/hidden.rs\n",
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("src/.gitignore"),
+            "!restored.rs\nhidden.rs\n",
+        )
+        .unwrap();
+        let source = "fn needle() {}";
+        for path in ["root.rs", "ignored.rs", "src/restored.rs", "src/hidden.rs"] {
+            fs::write(root.path().join(path), source).unwrap();
+        }
+        if repository {
+            git(root.path(), &["init", "--quiet"]);
+        }
+        let sources = Sources::new(root.path());
+        let core = serde_json::json!({"rule":{"kind":"function_item"}})
+            .as_object()
+            .unwrap()
+            .clone();
+        for (scope, expected) in [
+            ("", vec!["root.rs", "src/restored.rs"]),
+            ("src", vec!["src/restored.rs"]),
+            ("src/restored.rs", vec!["src/restored.rs"]),
+            ("src/hidden.rs", vec![]),
+        ] {
+            let scope = SourceScope::under(scope);
+            let listed = sources.list(&scope).await.unwrap();
+            let rust_files: Vec<_> = listed
+                .iter()
+                .filter(|p| p.extension().is_some_and(|s| s == "rs"))
+                .map(|p| p.to_str().unwrap())
+                .collect();
+            assert_eq!(rust_files, expected);
+            let structural = sources
+                .search_structure(
+                    &StructuralQuery::new("rust".into(), core.clone()).scope(scope.clone()),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                structural
+                    .matches
+                    .iter()
+                    .map(|m| m.node.path.to_str().unwrap())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            for found in &structural.matches {
+                assert_eq!(found.excerpt, source);
+                assert_eq!(found.node.selector, "fn[needle]");
+            }
+            let text = sources
+                .search_text(&TextQuery::new("needle".into()).scope(scope))
+                .await
+                .unwrap();
+            assert_eq!(
+                text.matches
+                    .iter()
+                    .map(|m| m.path.to_str().unwrap())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+        for path in ["root.rs", "src/restored.rs"] {
+            assert_eq!(sources.read(path).await.unwrap().text().unwrap(), source);
+            assert_eq!(
+                sources
+                    .parse(path)
+                    .await
+                    .unwrap()
+                    .select("fn[needle]")
+                    .unwrap()
+                    .text(),
+                source
+            );
+        }
+        for path in ["ignored.rs", "src/hidden.rs"] {
+            assert!(sources.read(path).await.is_err());
+            assert!(sources.parse(path).await.is_err());
+        }
     }
 }
