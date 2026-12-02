@@ -605,3 +605,13 @@ When given `--path <crate-dir>` and no existing Habeas dev dependency, `habeas s
 :::{example} definition_glob_search
 Given a requirement `foo.ready` and a named example `foo.case`, `habeas info 'foo.*'` displays both, and `habeas status 'foo.*' --all` lists both with their kinds and evidence states. {cite}`requirements.cli.info` {cite}`requirements.cli.status`
 :::
+
+## Retrospective analysis
+
+:::{req} retrospective
+The `habeas retrospective` command MUST analyze existing development history
+and produce the explorable report specified by
+{cite}`requirements.retrospective.report`. Its historical inputs, model-based
+classification, and accounting MUST follow the
+[Retrospective analysis](retrospective.md) chapter.
+:::

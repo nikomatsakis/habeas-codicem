@@ -22,6 +22,7 @@ implementing tools like Habeas.
 - [Project layout](requirements/layout.md)
 - [Refactoring](requirements/refactor.md)
 - [Test execution coverage](requirements/test-coverage.md)
+- [Retrospective analysis](requirements/retrospective.md)
 
 Capitalized requirement terms in these chapters use the meanings defined by BCP
 14 ([RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) and

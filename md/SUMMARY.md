@@ -20,6 +20,7 @@
   - [Project layout](./requirements/layout.md)
   - [Refactoring](./requirements/refactor.md)
   - [Test execution coverage](./requirements/test-coverage.md)
+  - [Retrospective analysis](./requirements/retrospective.md)
 - [The trust-but-verify SDK](./requirements/sdk.md)
   - [Validation cache](./requirements/sdk/validation-cache.md)
   - [Graph nodes](./requirements/sdk/graph.md)

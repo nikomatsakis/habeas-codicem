@@ -1025,3 +1025,13 @@ coverage, unmet function obligations, and accepted exceptions separately.
 Static `habeas::validate()` checks setup and saved assessment evidence without
 requiring runtime coverage; it need not run last.
 {impl}`requirements.test-coverage.check.guidance`
+
+## Retrospective analysis
+
+The `habeas retrospective` command explains what authoring contributed
+to a development session and what that work cost. It connects the reasons for
+reassessment to authoring findings, response edits, verification, and subsequent
+runs. The report lets you drill into the actual findings and diffs behind its
+summaries, including changes prompted by user requests. See
+[Retrospective analysis](requirements/retrospective.md) for the definitions,
+requirements, and examples.
