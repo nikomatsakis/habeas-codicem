@@ -796,8 +796,8 @@ Each profile defines which grammar nodes are comments; in Markdown these are HTM
 | | | `use` | `use_declaration` | anonymous |
 | Python | `.py`, `.pyi` | `def` | `function_definition` | `name` |
 | | | `class` | `class_definition` | `name` |
-| TypeScript | `.ts`, `.mts`, `.cts`, `.tsx` | `function` | `function_declaration`, `generator_function_declaration`, `function_signature` | `name` |
-| | | `class` | `class_declaration`, `abstract_class_declaration` | `name` |
+| TypeScript | `.ts`, `.mts`, `.cts`, `.tsx` | `function` | `function_declaration`, `generator_function_declaration`, `function_signature`, `function_expression`, `generator_function` | `name` |
+| | | `class` | `class_declaration`, `abstract_class_declaration`, `class` | `name` |
 | | | `method` | `method_definition`, `method_signature`, `abstract_method_signature` | `name` |
 | | | `interface`, `type`, `enum` | `interface_declaration`, `type_alias_declaration`, `enum_declaration` | `name` |
 | | | `namespace` | `internal_module`, `module` | `name` |
