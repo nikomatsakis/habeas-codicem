@@ -702,8 +702,9 @@ validation, or exit-status rules.
 
 :::{req} provider_backoff
 When a provider reports a transient failure, the harness MUST wait and retry
-the same completion request, subject to the permanent-error precedence in
-{cite}`requirements.authoring.provider_backoff.permanent`. Transient failures are throttling, reported
+the same completion request within the retry budget in
+{cite}`requirements.authoring.provider_backoff.limit`, subject to the permanent-error
+precedence in {cite}`requirements.authoring.provider_backoff.permanent`. Transient failures are throttling, reported
 through HTTP 429 or a Bedrock `ThrottlingException`; temporary unavailability,
 reported through HTTP 500, 502, 503, or 504 or a Bedrock
 `ServiceUnavailableException`, `InternalServerException`, or
