@@ -1740,6 +1740,7 @@ workspace default, then the user's default.
 :::
 
 :::{req} configuration_precedence.records
+{impl}`requirements.configuration.feature_sections`
 Named workspace configurations MUST
 override same-named user configurations as complete records. Backend, model,
 connection settings, and options MUST come from the selected record as a unit;
