@@ -1,7 +1,7 @@
 {
   "requirement": "Each assessment MUST have a separate JSON usage record under\n`<state-root>/authoring/usage/<run-id>.json` using\n{cite}`requirements.configuration.state_location`.\nIt MUST identify its format version, run, project root, subject kind and full\nname, start time, backend and model when known, end time when finished, outcome,\naccepted determination kind (`true`, `false`, or `FIXME`) when present, and\nwhether evidence was written. It MUST record the selected output destination in\n`evidence_output` as `file` or `stdout`; a successful write to either destination\nMUST set `evidence_written` to true. Usage recording MUST remain outside the\nproject in stdout mode. FIXME entry text MUST NOT be stored in usage records.\nFailed, cancelled, or unfinished\nruns MUST remain distinguishable from completed judgments. Records MUST persist\nfor later review without storing source text, prompts, responses, or rationale.",
   "determination": true,
-  "rationale": "structural: The only structural obligation in `requirements.authoring.usage_storage` is the record's content and serialized form. The clause is \"It MUST identify its format version, run, project root, subject kind and full name, start time, backend and model when known, end time when finished, outcome, accepted determination kind ... when present, and whether evidence was written. It MUST record the selected output destination in `evidence_output`\". An alternative that omitted a field, or named `evidence_output` differently, would break it. `src/authoring/usage.rs#struct[UsageRecord]` is marked {impl} and declares and serializes all of these fields:\n- `version`\n- `run_id`\n- `project_root`\n- `subject`\n- `subject_kind`\n- `backend` and `model` (both `Option`)\n- `start_time_ms`\n- `end_time_ms` (`Option`)\n- `outcome`\n- `determination` (`Option<String>`)\n- `evidence_output`\n- `evidence_written`\n\nThe struct has no field for source text, prompts, responses, rationale or FIXME entry text. That matches \"without storing source text, prompts, responses, or rationale\" and \"FIXME entry text MUST NOT be stored\".\n\nThe other clauses describe observable behavior that any implementation could meet differently, so they create no structural obligation. For example, the path could be built another way and still produce the same file:\n- The path `<state-root>/authoring/usage/<run-id>.json` is built in `UsageLog::start`, which also creates the directories.\n- The outcome starts as \"unfinished\" and `finish` sets the outcome and end time, so unfinished and failed runs stay distinguishable.\n- `save` writes the JSON.\n- Staying outside the project in stdout mode depends on the state root the caller passes in.\n\n`requirements.configuration.state_location` is only cited and gives context. The `UsageRecord` marker is enough, and the other items in the file are reached from it.\n\nbehavioral: The marked tests cover each observable obligation of `requirements.authoring.usage_storage`. I did not read any implementation source.\n\n- **Separate record per assessment, at `<state-root>/authoring/usage/<run-id>.json`:**\n  - `tests/authoring_cli.rs#fn[usage_record_identifies_its_run_and_unusable_state_is_reported]` checks that the file lives under `habeas/authoring/usage`. It checks that the file name equals `<run_id>.json`. It checks that a second run adds a second file and leaves the first file's bytes unchanged.\n  - `tests/authoring_batch.rs` tests check one record per assessment in a batch. Six assessments give six records.\n  - `tests/authoring_batch.rs#fn[confirm_runs_a_second_assessment_with_its_own_usage_record]` and `src/authoring/mod.rs#fn[citation_reviews_are_confirmed_with_fresh_targeted_conversations]` check separate records for confirmation runs. The citation test also checks that the run ids differ.\n- **Identity fields:**\n  - The same CLI test asserts `version`, `run_id`, `project_root`, `subject`, `subject_kind`, `backend`, `model`, `evidence_output`, and `start_time_ms <= end_time_ms`.\n  - `src/authoring/mod.rs#fn[usage_subject_kind_is_known_before_sources_are_prepared]` checks the kind noun for requirement, example, citation review, and site review.\n  - `tests/authoring_cli.rs#fn[usage_record_of_an_early_failure_identifies_its_subject_kind]` checks that `subject_kind`, `evidence_written`, and `end_time_ms` are set on an early failure. It also checks that backend and model are null because they are not yet known.\n- **Accepted determination kind:**\n  - `true`, `false`, and `FIXME` are asserted in `tests/authoring_cli.rs#fn[stdout_emits_only_evidence_json_without_changing_project_files]` and `tests/authoring_cli.rs#fn[false_is_a_completed_assessment]`.\n  - `determination` is null when a submission is invalid, in `tests/authoring_cli.rs#fn[missing_duplicate_and_invalid_submissions_preserve_existing_evidence]`.\n  - The `FIXME` kind is kept when the evidence write fails, in `tests/authoring_cli.rs#fn[failed_evidence_write_keeps_the_accepted_judgment_in_usage]`.\n- **`evidence_output` and `evidence_written`:**\n  - `file` and `stdout` are both asserted. In stdout mode `evidence_written` is true, in the stdout test and in `tests/live_bedrock.rs#fn[live_bedrock_authoring]`.\n  - File mode gives true on success (`tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]`).\n  - It gives false on a failed submission or a failed write, in both modes (`tests/authoring_cli.rs#fn[missing_duplicate_and_invalid_submissions_preserve_existing_evidence]` and `tests/authoring_cli.rs#fn[failed_evidence_write_keeps_the_accepted_judgment_in_usage]`).\n- **Outside the project in stdout mode:** `tests/authoring_cli.rs#fn[usage_state_inside_the_project_is_refused_before_creating_it]` runs in file and `--stdout` modes. It asserts refusal, the error message, empty stdout, and that the directory is not created inside the project.\n- **No FIXME entry text:** `ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free` serializes the usage record. It asserts that `#125` and the secret strings are absent.\n- **Failed, cancelled and unfinished runs are distinguishable:**\n  - `src/authoring/usage.rs#fn[unfinished_runs_are_visible_before_the_backend_is_selected]` checks `unfinished`, with null end time, backend and model.\n  - `src/authoring/mod.rs#fn[failed_persistence_records_failure_or_cancellation_and_retains_the_cause]` checks `failed` and `cancelled`, each with `evidence_written` false and no determination. It also covers the case where the usage write itself is blocked.\n  - Batch tests check `failed` against `completed` outcomes. `interrupted_terminal_progress_keeps_unstarted_work_incomplete` covers interruption.\n- **No source text, prompts, responses or rationale:** the secret-string assertions on the serialized usage record cover this. The record is still readable afterwards because the tests read it back from the state directory.\n- **State location:** this obligation is delegated to the cited `requirements.configuration.state_location`. It is applied here. The usage directory is under the `habeas` state root, and an unusable or undeterminable state location fails the run with no stdout (in `usage_record_identifies_its_run_and_unusable_state_is_reported`).\n\nI found no obligation without a test, and no marking gap.",
+  "rationale": "structural: The only structural obligation in `requirements.authoring.usage_storage` is the record's content and serialized form. The clause is \"It MUST identify its format version, run, project root, subject kind and full name, start time, backend and model when known, end time when finished, outcome, accepted determination kind ... when present, and whether evidence was written. It MUST record the selected output destination in `evidence_output`\". An alternative that omitted a field, or named `evidence_output` differently, would break it. `src/authoring/usage.rs#struct[UsageRecord]` is marked {impl} and declares and serializes all of these fields:\n- `version`\n- `run_id`\n- `project_root`\n- `subject`\n- `subject_kind`\n- `backend` and `model` (both `Option`)\n- `start_time_ms`\n- `end_time_ms` (`Option`)\n- `outcome`\n- `determination` (`Option<String>`)\n- `evidence_output`\n- `evidence_written`\n\nThe struct has no field for source text, prompts, responses, rationale or FIXME entry text. That matches \"without storing source text, prompts, responses, or rationale\" and \"FIXME entry text MUST NOT be stored\".\n\nThe other clauses describe observable behavior that any implementation could meet differently, so they create no structural obligation. For example, the path could be built another way and still produce the same file:\n- The path `<state-root>/authoring/usage/<run-id>.json` is built in `UsageLog::start`, which also creates the directories.\n- The outcome starts as \"unfinished\" and `finish` sets the outcome and end time, so unfinished and failed runs stay distinguishable.\n- `save` writes the JSON.\n- Staying outside the project in stdout mode depends on the state root the caller passes in.\n\n`requirements.configuration.state_location` is only cited and gives context. The `UsageRecord` marker is enough, and the other items in the file are reached from it.\n\nbehavioral: The previous judgment still holds. The only changed input is `tests/authoring_batch.rs#fn[batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inputs]`, and I read its current body. The old rationale used it for one premise: each assessment gets its own usage record. That premise still holds.\n\n- After the first `author --all` run, the test expects six assessments and asserts that `fixture.usage()` returns six records. Each record has outcome `completed` and `evidence_written` true. This shows a separate record per assessment and the written-evidence flag.\n- The no-op runs follow. They use an invalid config, a removed config, and a PTY run that reports `0 authored; 6 skipped as current; 0 failed`. The test asserts the usage count stays at six, so skipped assessments add no records.\n- After the implementation and test edits, the test asserts the usage count is eight. One structural-only reassessment and one re-authored behavioral assessment each add a record. The changes to the progress, structural-review and reuse checks do not weaken any usage-count or per-record assertion.\n\nThe obligation text of `requirements.authoring.usage_storage` and `requirements.configuration.state_location` is unchanged for this review, as are the other attached tests. Those tests cover file location and run-id naming, identity fields, early-failure subject kind, and the stdout destination with usage kept outside the project. They also cover `evidence_output` and `evidence_written`, content-free records, and distinguishable failed, cancelled and unfinished runs. They cover refusal of unusable or in-project state as well. No premise the old rationale used is invalidated, so I retain the decision.",
   "references": "fb27d29d332ae6df81df2116904376252b1d018c4a507756cdf9fe0129922382",
   "inputs": [
     {
@@ -107,7 +107,7 @@
     {
       "file": "tests/authoring_batch.rs",
       "item": "fn[batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inputs]",
-      "hash": "f6b03fb9aee4638e9e7e135a7a1c099ff113acd7c2d5550cd9db249bdd55da0c"
+      "hash": "5a3e1ec20184b872584418d58a097259bd555b50b5243e123543cc88f088be4e"
     },
     {
       "file": "tests/authoring_batch.rs",
@@ -172,7 +172,7 @@
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[stdout_emits_only_evidence_json_without_changing_project_files]",
-      "hash": "55edd2c8758bbd91acfab2d92ea5e5d3129485e8749bd23a7db83d4c4fe88c03"
+      "hash": "e8890503fe5e250b15ff5157557a0124e6d64cea28cfecfd081df1a58a5b67f9"
     },
     {
       "file": "tests/authoring_cli.rs",
@@ -205,6 +205,320 @@
       "hash": "374e5f4185045b3e5527cf30cfad4b55a482532fe93a22f3ebd25e4355330309"
     }
   ],
+  "review_context": {
+    "attachments": [
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/usage.rs"
+            },
+            "selector": "struct[UsageRecord]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "mod[tests]/fn[failed_persistence_records_failure_or_cancellation_and_retains_the_cause]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "mod[tests]/fn[citation_reviews_are_confirmed_with_fresh_targeted_conversations]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "mod[tests]/fn[usage_subject_kind_is_known_before_sources_are_prepared]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/usage.rs"
+            },
+            "selector": "mod[tests]/fn[unfinished_runs_are_visible_before_the_backend_is_selected]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_batch.rs"
+            },
+            "selector": "fn[batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inputs]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_batch.rs"
+            },
+            "selector": "fn[failed_assessment_keeps_other_results_and_reports_failure]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_batch.rs"
+            },
+            "selector": "fn[interrupted_terminal_progress_keeps_unstarted_work_incomplete]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_batch.rs"
+            },
+            "selector": "fn[a_denied_read_returns_an_error_and_its_assessment_continues]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_batch.rs"
+            },
+            "selector": "fn[a_denied_mandatory_input_aborts_only_its_assessment]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_batch.rs"
+            },
+            "selector": "fn[confirm_runs_a_second_assessment_with_its_own_usage_record]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[explicit_ignored_reads_return_an_error_and_the_assessment_continues]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[false_is_a_completed_assessment]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[usage_record_identifies_its_run_and_unusable_state_is_reported]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[usage_record_of_an_early_failure_identifies_its_subject_kind]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[usage_state_inside_the_project_is_refused_before_creating_it]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[stdout_emits_only_evidence_json_without_changing_project_files]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[missing_duplicate_and_invalid_submissions_preserve_existing_evidence]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[failed_evidence_write_keeps_the_accepted_judgment_in_usage]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[openai_responses_replays_tool_calls_and_records_usage]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[adaptive_routes_fresh_assessments_and_records_each_model]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/live_bedrock.rs"
+            },
+            "selector": "fn[live_bedrock_authoring]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "behavioral": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "The previous judgment still holds. The only changed input is `tests/authoring_batch.rs#fn[batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inputs]`, and I read its current body. The old rationale used it for one premise: each assessment gets its own usage record. That premise still holds.\n\n- After the first `author --all` run, the test expects six assessments and asserts that `fixture.usage()` returns six records. Each record has outcome `completed` and `evidence_written` true. This shows a separate record per assessment and the written-evidence flag.\n- The no-op runs follow. They use an invalid config, a removed config, and a PTY run that reports `0 authored; 6 skipped as current; 0 failed`. The test asserts the usage count stays at six, so skipped assessments add no records.\n- After the implementation and test edits, the test asserts the usage count is eight. One structural-only reassessment and one re-authored behavioral assessment each add a record. The changes to the progress, structural-review and reuse checks do not weaken any usage-count or per-record assertion.\n\nThe obligation text of `requirements.authoring.usage_storage` and `requirements.configuration.state_location` is unchanged for this review, as are the other attached tests. Those tests cover file location and run-id naming, identity fields, early-failure subject kind, and the stdout destination with usage kept outside the project. They also cover `evidence_output` and `evidence_written`, content-free records, and distinguishable failed, cancelled and unfinished runs. They cover refusal of unusable or in-project state as well. No premise the old rationale used is invalidated, so I retain the decision."
+      }
+    },
+    "reused": [
+      "structural"
+    ]
+  },
   "dependencies": [
     {
       "Node": [
@@ -451,7 +765,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "f6b03fb9aee4638e9e7e135a7a1c099ff113acd7c2d5550cd9db249bdd55da0c"
+          "value": "5a3e1ec20184b872584418d58a097259bd555b50b5243e123543cc88f088be4e"
         }
       ]
     },
@@ -672,7 +986,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "55edd2c8758bbd91acfab2d92ea5e5d3129485e8749bd23a7db83d4c4fe88c03"
+          "value": "e8890503fe5e250b15ff5157557a0124e6d64cea28cfecfd081df1a58a5b67f9"
         }
       ]
     },
@@ -783,6 +1097,6 @@
   "review_version": "habeas-review-v1",
   "criterion_files": {
     "structural": "5f8aae427df2a1dfa8b97dea1cec6ac739ea0801380a65d396655787f2a2413a",
-    "behavioral": "be7333a4ebc1b970cfd0ff470395cc1b3106240305feb6c8853f59650c71eb91"
+    "behavioral": "8a9447f3d8e023602b25b8069d71e1562ba4f1ab5677a68bf54c377688a58bec"
   }
 }

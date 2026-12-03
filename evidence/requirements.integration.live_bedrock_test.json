@@ -1,7 +1,7 @@
 {
   "requirement": "The Habeas crate MUST have a Cargo integration test that exercises evidence\nauthoring against a real configured Bedrock model when AWS credentials can be\nloaded. It MUST skip before reading configuration or resolving credentials when\nthe `CI` environment variable is present. Outside CI, it MUST fail when no\nBedrock authoring configuration exists, and MUST skip with a visible warning when\nthe AWS SDK cannot load credentials. Skip warnings MUST be visible under ordinary\n`cargo test` output.\n\n`HABEAS_LIVE_CONFIG`, when set, MUST select a named authoring configuration for\nthe test. Otherwise the test MUST use the configuration that authoring would\nselect for the checkout under {cite}`requirements.authoring.configuration_precedence`\nwhen it is a Bedrock configuration, falling back to the first Bedrock\nconfiguration in name order among the user and workspace configurations. The\nfixture project MUST resolve the selected name against the same workspace\nauthoring configurations as the checkout. Malformed configuration and invalid explicit\nselections MUST fail the test. The selected profile, region, model, and options\nMUST come from that configuration; credential resolution MUST use the AWS SDK.\n\nOnce credentials load, model-request and authoring failures MUST fail the test\nrather than be treated as skips. The test MUST exercise an additional source read\nand judgment submission using a temporary project and stdout evidence output,\nwithout changing the checkout's evidence. It MUST retain ordinary usage history\nand check the returned evidence and recorded usage. Deterministic tests MUST\nverify the CI and missing-credential skip paths and the missing-configuration\nfailure without calling a model.\n{cite}`requirements.authoring.provider`\n{cite}`requirements.authoring.source_tools`\n{cite}`requirements.authoring.submission`\n{cite}`requirements.authoring.persistence`\n{cite}`requirements.authoring.usage_storage`",
   "determination": true,
-  "rationale": "structural: The structural obligations in `requirements.integration.live_bedrock_test` are covered by the supplied roots.\n\n**Structural clauses**\n- \"The Habeas crate MUST have a Cargo integration test\": the test lives in `tests/live_bedrock.rs` and is marked `#[test]`. `fn[live_bedrock_authoring]` is the root for it and carries `{impl}`. An alternative that put the same logic in a unit test under `src/` would still behave the same, but it would not be a Cargo integration test, so this clause is structural.\n- \"credential resolution MUST use the AWS SDK\": `fn[credentials_available]` builds `aws_config::defaults(...)` and applies the profile and region from the Bedrock configuration. It then calls `provider.provide_credentials()` on the SDK's credential provider. Hand-rolled credential or environment parsing would give the same results on the happy path but would violate this clause. The root carries `{impl}`.\n- \"The selected profile, region, model, and options MUST come from that configuration\": `live_bedrock_authoring` passes `--config <selected.name>` and checks the model against `backend.model`. `credentials_available` takes profile and region from `BedrockConfig`. The helpers `selected_config` and `select_config` are called from `live_bedrock_authoring`, so they are reached from a marked root and need no marker of their own.\n\n**Behavioral clauses, not structural**\nThese specify observable behavior only, so a different implementation could meet them. They include:\n- skipping when `CI` is set;\n- failing when no configuration exists;\n- the skip warning;\n- `HABEAS_LIVE_CONFIG` selection;\n- the stdout and temporary-project run;\n- the usage and evidence checks;\n- the deterministic skip-path tests.\n\nTest adequacy is left to the behavioral criterion.\n\n**Other items**\nThe remaining items in the file are helpers (`report`, `evidence_snapshot`, `skip_probe`) and deterministic tests, none of which is an unreached root. The cited requirements are context only.\n\nbehavioral: The reviewed tests cover every behavioral obligation of `requirements.integration.live_bedrock_test`. All three tests carry `{test}` markers, and the helpers are reached from marked tests.\n\n**CI skip before reading configuration or credentials.** In `tests/live_bedrock.rs#fn[live_test_prerequisites_are_checked_without_inference]`, the probe runs `live_bedrock_authoring` as a child process with `CI=true` and a malformed user config. It asserts the child succeeds and that stderr contains \"skipping live Bedrock test: CI is set\". Success despite the malformed config shows the config was not read first.\n\n**Missing Bedrock configuration outside CI must fail.** The same test removes `CI` and tries three setups: no config file, a file with no authoring section, and an Ollama-only config. Each must exit non-zero, print \"no Bedrock authoring configuration\", and not print a skip message.\n\n**Missing credentials must skip with a visible warning.** The test uses a Bedrock config whose profile has empty credential files. The child exits successfully, and its stderr contains \"AWS credentials unavailable\" and no \"Usage:\" line. The child runs under libtest capture without `--nocapture`, and the warning is still in stderr. That shows it is visible under ordinary `cargo test`, because `report` writes directly to stderr.\n\n**Model-request and authoring failures after credentials load must fail.** The test supplies fake AWS key environment variables and points the Bedrock endpoint at an unreachable port. It asserts a non-zero exit, a \"live Bedrock test: configuration\" line, a \"live Bedrock authoring failed\" message, and no skip message.\n\n**Malformed configuration and invalid explicit selections must fail.**\n- In the prerequisites test, the malformed config produces \"cannot select live Bedrock configuration\".\n- `HABEAS_LIVE_CONFIG=missing` also fails with that message. This shows the environment variable is wired through to selection.\n- In `fn[live_configuration_selection_follows_authoring_precedence]`, an explicit Ollama name fails with \"must select a Bedrock configuration\".\n- An unknown explicit name fails with \"unknown configuration\".\n- A malformed user config and a malformed workspace config both return errors.\n\n**Selection order.** The precedence test asserts each of the following:\n- With no selection, the first Bedrock config in name order is chosen, skipping the earlier Ollama config.\n- A Bedrock user default is used. An Ollama default falls back to the first Bedrock config.\n- The user's project selection wins over the defaults.\n- The workspace default sits between the project selection and the user default, and workspace configs are candidates.\n- Workspace-only configs work without a user file.\n- The fallback merges names across user and workspace configs.\n- An explicit name wins over everything else.\n- No Bedrock config at all gives `None`.\n\nThe cited `requirements.authoring.configuration_precedence` is therefore applied in this subject's setting. Same-name workspace overrides are resolved by the production `config::resolve_authoring_with_workspace_from`, whose own tests are out of scope here.\n\n**Selected profile, region, model, and options.** The test asserts `alpha`'s model, `aws_profile`, `region`, and option count. `credentials_available` applies the profile and region to the AWS SDK loader, and the credential tests exercise it.\n\n**Fixture project resolves against the same workspace authoring configs.** The test asserts the returned `workspace` text contains `authoring.configs.gamma` and drops the `evidence` section. It is `None` when there is no workspace config.\n\n**Live run.** `live_bedrock_authoring` does the following:\n- builds a temporary project with an unreferenced source file, so the model needs an additional read;\n- runs `author-evidence --stdout`;\n- asserts success and valid evidence JSON with the right requirement, a parsed determination, and a non-empty rationale;\n- asserts an input for `src/parity.rs` with a hash and no text;\n- asserts no `evidence` directory in the project and an unchanged checkout evidence snapshot;\n- reads the retained usage record named in stderr;\n- asserts backend, model, outcome, `evidence_output` of `stdout`, `evidence_written`, at least two attempts, a `submit_result` call, and at least one read or search tool call.\n\nThis live test runs only when credentials are present. That is the behavior the requirement specifies, and the deterministic skip and failure paths are covered separately.\n\nI found no gaps.",
+  "rationale": "structural: I kept the previous decision. Only the secondary context changed: `requirements.authoring.submission` and `requirements.authoring.persistence` were consulted, and neither has an attachment role here. The old rationale treated the cited requirements as context only, so these changes don't affect its premises.\n\nThe structural grounds still hold in the current roots.\n- **Cargo integration test:** `tests/live_bedrock.rs#fn[live_bedrock_authoring]` is a `#[test]` in the integration-test file and carries `{impl}`.\n- **AWS SDK credential resolution:** `tests/live_bedrock.rs#fn[credentials_available]` builds its loader from `aws_config::defaults`. It applies the configured profile and region, then calls `provider.provide_credentials()` on the SDK provider. It now also passes explicit configured credentials to the loader as an SDK `Credentials` value. That is still SDK resolution, with no hand-rolled parsing.\n- **Settings from the selected configuration:** `live_bedrock_authoring` runs the binary with `--config <selected.name>` and checks the usage model against `backend.model`. `credentials_available` takes profile, region and credentials from the `BedrockConfig` that `live_bedrock_authoring` selects.\n\nThe skip, failure, selection, temporary-project, evidence and usage clauses are behavioral. They stay with the behavioral criterion. The cited requirements remain context only.\n\nbehavioral: The earlier judgment still holds. The only changes are to `requirements.authoring.submission` and `requirements.authoring.persistence`, which are consulted context with no attachments. The obligations of `requirements.integration.live_bedrock_test` are unchanged. The old rationale used these two requirements only in the live-run description, so I checked those premises against the current bodies of the three tests.\n\n- **Live run.** `live_bedrock_authoring` still runs `author-evidence --stdout` in a temporary project. It asserts the following:\n  - The evidence JSON has the right requirement, a parsed determination and a non-empty rationale.\n  - The inputs include `src/parity.rs` with a hash and no text, so the model made an additional source read.\n  - There is no `evidence` directory in the project, and the checkout evidence snapshot is unchanged.\n  - The usage record has the right backend, model, `outcome` of `completed`, `evidence_output` of `stdout`, `evidence_written` set to true, at least two attempts, a `submit_result` call, and a read or search tool call.\n  \n  These checks match the submission and persistence requirements as the live-test requirement uses them. That requirement asks only that the returned evidence and recorded usage be checked, and it does not require the per-criterion record layout.\n- **Other obligations.** The CI skip, missing configuration, missing credentials, post-credential failure, malformed or invalid selection, and precedence obligations are covered by `live_test_prerequisites_are_checked_without_inference` and `live_configuration_selection_follows_authoring_precedence`. They do not depend on the two changed requirements, so those grounds are unchanged.\n\nI found no premise from the old rationale that the changed context invalidates.",
   "references": "9c98e705ad7f947f96b6d1c578fdbc4a0803e2be9d688ca8788896583559597c",
   "inputs": [
     {
@@ -108,7 +108,7 @@
         "- `Failed { corrections }` records `false` and MUST include a nonempty list under {cite}`requirements.authoring.corrections`.",
         "- `AcknowledgedGap { entries, rationale }` records `{\"FIXME\": entries}` when every real gap is acknowledged under {cite}`requirements.ci.outcomes`.",
         "",
-        "For each non-distributed requirement, Habeas MUST evaluate separate `structural` and `behavioral` criteria in independent conversations. Each submits its own assessment result. The structural criterion may propose `{impl}` markers and the behavioral criterion may propose `{test}` markers. If a submission proposes a marker belonging to the other criterion, request a corrected verdict within scope and reject a repeated violation. Habeas MUST persist each accepted criterion separately and report one overall requirement judgment: failure takes precedence over acknowledged gaps, and both criteria must succeed for success. `--stdout` emits one self-contained subject record with both criteria and writes no evidence files.",
+        "For each non-distributed requirement, Habeas MUST keep separate `structural` and `behavioral` results. Each criterion selected for assessment under {cite}`requirements.authoring.assessment_kind` MUST submit its result in an independent conversation. The structural criterion may propose `{impl}` markers and the behavioral criterion may propose `{test}` markers. If a submission proposes a marker belonging to the other criterion, request a corrected verdict within scope and reject a repeated violation. Habeas MUST persist each accepted criterion separately and report one overall requirement judgment. Failure takes precedence over acknowledged gaps, and both criteria must succeed for success. `--stdout` emits one self-contained subject record with both criteria and writes no evidence files.",
         "",
         "Each rationale MUST be nonempty Markdown. Citation reviews submit a boolean `determination` and a rationale. Site reviews submit `determination`, `rationale`, and `applies` under {cite}`requirements.authoring.site_prompt`. The SDK handles submission under {cite}`requirements.sdk.graph.agent-harness.submission.acceptance`. Failure before acceptance MUST preserve existing evidence.",
         ":::"
@@ -123,6 +123,11 @@
         ":::{req} persistence",
         "After policy selection in each round, the harness MUST write the subject text,",
         "mapped determination, rationale, and recorded inputs under {cite}`requirements.ci.schema`.",
+        "For a completed assessment using precedent the record MUST identify the previous",
+        "criterion judgment, whether it was retained or overturned, and the selected",
+        "explanation of which changes mattered and why. An uncheckable premise MUST",
+        "remain visible in that explanation. The renewed rationale MUST preserve the",
+        "grounds that still support the decision so a later assessor can check them.",
         "Each of the three outcomes counts as a completed assessment. Its validation",
         "status follows {cite}`requirements.ci.determination`.",
         ":::"
@@ -170,33 +175,84 @@
       "file": "tests/live_bedrock.rs",
       "item": "fn[live_configuration_selection_follows_authoring_precedence]",
       "hash": "ebc242940ea37a63bb243b366e300f2a58bc3fcbc12c69c23d3ef4f375370453"
-    },
-    {
-      "file": "tests/live_bedrock.rs",
-      "item": "",
-      "hash": "527af4d67c36ef69d125077ccb854bc75bbcfff0952895a150c6cc0b17022937"
-    },
-    {
-      "file": "tests/live_bedrock.rs",
-      "item": "fn[skip_probe]",
-      "hash": "7e6f75f88c16fa516c68950b99cb10bca1df3bfae0f737439241ce3e90200532"
-    },
-    {
-      "file": "tests/live_bedrock.rs",
-      "item": "fn[selected_config]",
-      "hash": "741f598266f20c82b51f5df06ebcfab4ce5fcc3f0f80a763c1c568a0542f52e6"
-    },
-    {
-      "file": "tests/live_bedrock.rs",
-      "item": "fn[select_config]",
-      "hash": "ebc03768315c3b195b11d48f9e44cef01fbb3be2e10dd12d86b5a82ae2608b4b"
-    },
-    {
-      "file": "tests/live_bedrock.rs",
-      "item": "fn[report]",
-      "hash": "4c67238fd503be78f8e83e6facbbb4eb7b4b4a8c213c1bed6a310d06fb05a501"
     }
   ],
+  "review_context": {
+    "attachments": [
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/live_bedrock.rs"
+            },
+            "selector": "fn[credentials_available]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/live_bedrock.rs"
+            },
+            "selector": "fn[live_bedrock_authoring]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/live_bedrock.rs"
+            },
+            "selector": "fn[live_bedrock_authoring]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/live_bedrock.rs"
+            },
+            "selector": "fn[live_test_prerequisites_are_checked_without_inference]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/live_bedrock.rs"
+            },
+            "selector": "fn[live_configuration_selection_follows_authoring_precedence]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "structural": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "I kept the previous decision. Only the secondary context changed: `requirements.authoring.submission` and `requirements.authoring.persistence` were consulted, and neither has an attachment role here. The old rationale treated the cited requirements as context only, so these changes don't affect its premises.\n\nThe structural grounds still hold in the current roots.\n- **Cargo integration test:** `tests/live_bedrock.rs#fn[live_bedrock_authoring]` is a `#[test]` in the integration-test file and carries `{impl}`.\n- **AWS SDK credential resolution:** `tests/live_bedrock.rs#fn[credentials_available]` builds its loader from `aws_config::defaults`. It applies the configured profile and region, then calls `provider.provide_credentials()` on the SDK provider. It now also passes explicit configured credentials to the loader as an SDK `Credentials` value. That is still SDK resolution, with no hand-rolled parsing.\n- **Settings from the selected configuration:** `live_bedrock_authoring` runs the binary with `--config <selected.name>` and checks the usage model against `backend.model`. `credentials_available` takes profile, region and credentials from the `BedrockConfig` that `live_bedrock_authoring` selects.\n\nThe skip, failure, selection, temporary-project, evidence and usage clauses are behavioral. They stay with the behavioral criterion. The cited requirements remain context only."
+      },
+      "behavioral": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "The earlier judgment still holds. The only changes are to `requirements.authoring.submission` and `requirements.authoring.persistence`, which are consulted context with no attachments. The obligations of `requirements.integration.live_bedrock_test` are unchanged. The old rationale used these two requirements only in the live-run description, so I checked those premises against the current bodies of the three tests.\n\n- **Live run.** `live_bedrock_authoring` still runs `author-evidence --stdout` in a temporary project. It asserts the following:\n  - The evidence JSON has the right requirement, a parsed determination and a non-empty rationale.\n  - The inputs include `src/parity.rs` with a hash and no text, so the model made an additional source read.\n  - There is no `evidence` directory in the project, and the checkout evidence snapshot is unchanged.\n  - The usage record has the right backend, model, `outcome` of `completed`, `evidence_output` of `stdout`, `evidence_written` set to true, at least two attempts, a `submit_result` call, and a read or search tool call.\n  \n  These checks match the submission and persistence requirements as the live-test requirement uses them. That requirement asks only that the returned evidence and recorded usage be checked, and it does not require the per-criterion record layout.\n- **Other obligations.** The CI skip, missing configuration, missing credentials, post-credential failure, malformed or invalid selection, and precedence obligations are covered by `live_test_prerequisites_are_checked_without_inference` and `live_configuration_selection_follows_authoring_precedence`. They do not depend on the two changed requirements, so those grounds are unchanged.\n\nI found no premise from the old rationale that the changed context invalidates."
+      }
+    }
+  },
   "dependencies": [
     {
       "Node": [
@@ -260,7 +316,7 @@
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "0d1153fefa628ac362acf081f4d741a6a2a1d4be6edf143e4cd2745f1aff544f"
+          "value": "d612a4908b2dfe81243437f7bb690972335297eccc48f6fb2ccb3ffdd9dd7eb3"
         }
       ]
     },
@@ -271,7 +327,7 @@
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "dcb0b12433a1f8844ea36103052b9022991ad9b63c2a3d9299c6c9716e4a4d51"
+          "value": "9b782eace29733892bb66f479a3aaf83ccf49003df0e52d9ed704d29d37d2db6"
         }
       ]
     },
@@ -353,97 +409,12 @@
           "value": "ebc242940ea37a63bb243b366e300f2a58bc3fcbc12c69c23d3ef4f375370453"
         }
       ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "tests/live_bedrock.rs"
-            },
-            "selector": ""
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "195eafe199e7841201ffe12b8b6e83b1f2862993575799c3b2822f0498fe9613"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "tests/live_bedrock.rs"
-            },
-            "selector": "fn[skip_probe]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "7e6f75f88c16fa516c68950b99cb10bca1df3bfae0f737439241ce3e90200532"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "tests/live_bedrock.rs"
-            },
-            "selector": "fn[selected_config]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "741f598266f20c82b51f5df06ebcfab4ce5fcc3f0f80a763c1c568a0542f52e6"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "tests/live_bedrock.rs"
-            },
-            "selector": "fn[select_config]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "ebc03768315c3b195b11d48f9e44cef01fbb3be2e10dd12d86b5a82ae2608b4b"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "tests/live_bedrock.rs"
-            },
-            "selector": "fn[report]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "4c67238fd503be78f8e83e6facbbb4eb7b4b4a8c213c1bed6a310d06fb05a501"
-        }
-      ]
     }
   ],
   "format_version": 3,
   "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "19e3b8c9f42914235cc526f91312825782b33236758b90c8f2d4915875a5cffd",
-    "behavioral": "2beeef1822a4bcd6919ea734317d4abf9a59b1527c3958ebe2ba28f2824f16fb"
+    "structural": "748ba881b7693b0fdbd38b1fb4295f8b95ee0753bdfc4357edaa9fa2f955def1",
+    "behavioral": "5e654288fc46086e9d2cbb7a9d20662d810fb8d619fba0632304133959eb1152"
   }
 }

@@ -38,7 +38,7 @@ impl AssessmentKind {
 #[derive(Default, serde::Serialize)]
 pub(crate) struct ReviewRoots {
     pub(super) implementation: Vec<crate::sdk::HabeasNode>,
-    tests: Vec<crate::sdk::HabeasNode>,
+    pub(super) tests: Vec<crate::sdk::HabeasNode>,
     #[serde(skip)]
     shared: Vec<crate::sdk::HabeasNode>,
 }
@@ -58,12 +58,14 @@ impl ReviewRoots {
 }
 
 pub(crate) struct AssessmentSources {
+    pub(super) previous: super::reassessment::History,
     pub(crate) domain: crate::sdk::HabeasDomain,
     pub(crate) root: PathBuf,
     pub(crate) access: std::sync::Arc<SourceAccess>,
     pub(crate) subject_name: String,
     pub(crate) subject_kind: AssessmentKind,
-    pub(crate) review_roots: Option<ReviewRoots>,
+    pub(super) roots: ReviewRoots,
+    pub(super) split_criteria: bool,
     pub(crate) subject_text: String,
     pub(crate) has_applicable_fixme: bool,
     /// Parsed outlines, cached for this assessment.
@@ -178,11 +180,11 @@ impl AssessmentSources {
             references,
             &sites,
         );
-        let mut review_roots =
-            crate::evidence::reviews_both_dimensions(subject).then(|| ReviewRoots {
-                shared: selectors.iter().map(crate::sdk::HabeasNode::from).collect(),
-                ..Default::default()
-            });
+        let split_criteria = crate::evidence::reviews_both_dimensions(subject);
+        let mut roots = ReviewRoots {
+            shared: selectors.iter().map(crate::sdk::HabeasNode::from).collect(),
+            ..Default::default()
+        };
         let subject_node = crate::sdk::HabeasNode::Requirement(id);
         let reference_set = crate::evidence::digest_definition_entries(subject, entries);
         for reference in references.iter().filter(|reference| {
@@ -190,10 +192,8 @@ impl AssessmentSources {
                 && matches!(reference.kind, ReferenceKind::Impl | ReferenceKind::Test)
         }) {
             let selector = reference_selector(&root, &definitions, &outlines, reference)?;
-            if let Some(roots) = &mut review_roots {
-                roots.add(reference.kind, &selector);
-            }
-            if review_roots.is_some()
+            roots.add(reference.kind, &selector);
+            if split_criteria
                 || reference.kind == ReferenceKind::Test
                 || matches!(selector, InputSelector::Requirements { .. })
             {
@@ -221,10 +221,8 @@ impl AssessmentSources {
                         ),
                     )
                 })?;
-            if let Some(roots) = &mut review_roots {
-                roots.add(anchor.kind, &selector);
-            }
-            if review_roots.is_some() || anchor.kind == ReferenceKind::Test {
+            roots.add(anchor.kind, &selector);
+            if split_criteria || anchor.kind == ReferenceKind::Test {
                 insert_selector(&mut selectors, selector);
             }
         }
@@ -242,8 +240,7 @@ impl AssessmentSources {
             access.file(&root, Path::new(acknowledgment["file"].as_str().unwrap()))?;
         }
 
-        // Existing evidence only decides whether to reassess; its inputs are
-        // not carried forward.
+        // Mandatory inputs come from current attachments.
         let mut mandatory = Vec::new();
         for selector in selectors {
             mandatory.push(source_input(
@@ -319,7 +316,8 @@ impl AssessmentSources {
             root,
             access,
             subject_name: subject_name.to_owned(),
-            review_roots,
+            roots,
+            split_criteria,
             has_applicable_fixme: !acknowledgments.is_empty(),
             subject_kind: AssessmentKind::Definition(
                 subject.kind,
@@ -332,6 +330,7 @@ impl AssessmentSources {
             mandatory,
             issue_states,
             github,
+            previous: super::reassessment::History::Fresh("Fresh assessment requested."),
             recorded: Vec::new(),
         })
     }
@@ -426,7 +425,8 @@ impl AssessmentSources {
             access,
             subject_name,
             subject_kind: AssessmentKind::Citation(citation),
-            review_roots: None,
+            roots: ReviewRoots::default(),
+            split_criteria: false,
             has_applicable_fixme: false,
             subject_text: String::new(),
             outlines,
@@ -435,6 +435,7 @@ impl AssessmentSources {
             mandatory,
             issue_states,
             github,
+            previous: super::reassessment::History::Fresh("Fresh assessment requested."),
             recorded: Vec::new(),
         })
     }
@@ -540,7 +541,8 @@ impl AssessmentSources {
             subject_name,
             has_applicable_fixme: !fixmes.is_empty(),
             subject_kind: AssessmentKind::Site(site, fixmes),
-            review_roots: None,
+            roots: ReviewRoots::default(),
+            split_criteria: false,
             subject_text: String::new(),
             outlines,
             reference_set: String::new(),
@@ -548,6 +550,7 @@ impl AssessmentSources {
             mandatory,
             issue_states,
             github,
+            previous: super::reassessment::History::Fresh("Fresh assessment requested."),
             recorded: Vec::new(),
         })
     }
@@ -572,9 +575,10 @@ impl AssessmentSources {
     }
     pub(super) fn inputs_for(&self, kind: super::ReviewKind) -> io::Result<Vec<Value>> {
         let mut inputs = self.model_mandatory_inputs();
-        let Some(roots) = &self.review_roots else {
+        if !self.split_criteria {
             return Ok(inputs);
-        };
+        }
+        let roots = &self.roots;
         let (terms, mut scoped): (Vec<_>, Vec<_>) = inputs
             .drain(..)
             .partition(|input| input.get("definition").is_some());
@@ -842,7 +846,7 @@ pub(crate) mod tests {
         let lines = ["Before the reference", &reference, "After the reference"];
         fs::write(root.path().join("notes.txt"), lines.join("\n")).unwrap();
         let sources = AssessmentSources::prepare(root.path(), "requirements.ready").unwrap();
-        assert!(sources.review_roots.is_some());
+        assert!(sources.split_criteria);
         let files: Vec<_> = sources
             .mandatory_inputs()
             .iter()

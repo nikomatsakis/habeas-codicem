@@ -16,6 +16,12 @@ fn fixture() -> TempDir {
         "[package]\nname = \"sample-project\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
     )
     .unwrap();
+    // Offline `cargo add` needs the dependency versions cached by the workspace build.
+    fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.lock"),
+        temp.path().join("Cargo.lock"),
+    )
+    .unwrap();
     fs::write(temp.path().join("src/main.rs"), "fn main() {}\n").unwrap();
     fs::write(
         temp.path().join("book.toml"),

@@ -1,7 +1,7 @@
 {
   "requirement": "HC MUST use one {term}`requirements.sdk.graph.running-criteria.validator` per assessment. Its usage record MUST report that validator’s attempt and token totals under {cite}`requirements.sdk.graph.running-criteria.Validator.usage` and its failure and retry counts under {cite}`requirements.authoring.usage_requests.failures`. The record MUST distinguish partial or unavailable token measurements from complete totals and preserve the available cache and reasoning breakdowns. The assessment MUST also report elapsed time.",
   "determination": true,
-  "rationale": "structural: Structural obligations in `requirements.authoring.usage_requests`:\n\n1. \"HC MUST use one validator per assessment.\" An implementation that built a fresh validator per review kind, or shared one across assessments, would break this. `src/authoring/sdk.rs#fn[run]` builds exactly one `trust_but_verify::graph::Validator::new(&graph)` per call. It wraps the validator in `AssessmentUsage` and uses that same validator for every `verify` call (structural, behavioral or standard) and for `review_tracking_issues`. The root carries `{impl}`.\n\n2. \"Its usage record MUST report that validator's attempt and token totals\" and \"failure and retry counts\". These counts live in the SDK `UsageStats`, which `Validator::usage()` returns. `AssessmentUsage` is reached from `run`. Its `Drop` calls `UsageLog::observe_usage(self.validator.usage())`, so the usage is published even on error or a dropped future. `observe_usage` stores the whole `UsageStats` in `UsageRecord.provider_usage`. That field is the typed slot the record needs, and the root `src/authoring/usage.rs#struct[UsageRecord]` carries `{impl}`. Reporting the SDK stats whole is what carries the attempt, token, failure and retry counts. It also carries the partial, unavailable, cache and reasoning distinctions. The counting itself belongs to the SDK `Validator.usage` requirement, which is only cited here. The terminal-failure obligation is met because `run` drops the assessment and calls `usage.save()` before it propagates the error.\n\n3. \"The assessment MUST also report elapsed time.\" `UsageRecord` has an `elapsed_ms` field, and `UsageLog::finish` sets it. Nothing in the text prescribes how elapsed time is measured, so that is observable behavior and not a structural obligation.\n\nThe helpers `AssessmentUsage`, its `Drop`, `UsageLog::observe_usage`, `UsageLog::finish` and `UsageLog::save` are all reached from the two marked roots, so they need no separate markers.\n\nbehavioral: I found no test-adequacy gap in the marked tests. I did not read the implementation or any other tests, and I did not search for further tests.\n\nObligations and the tests that cover them:\n\n- **One validator per assessment, with attempt and token totals.** `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]` runs one assessment with several tool turns. It asserts one usage record with `attempts` = 4, `input_tokens.reported` = 33, `output_tokens.reported` = 21 and `missing_attempts` = 0. `fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]` does the same for Bedrock: `attempts` = 3, 38 input tokens and 10 output tokens. `fn[openai_responses_replays_tool_calls_and_records_usage]` asserts `attempts` = 3 and the summed tokens (22 and 14). All three assert one accumulated total across the whole run.\n- **Failure and retry counts, including a failure recovered by a retry.** `fn[a_successful_retry_reports_partial_token_measurements]` has a 503 followed by a success. It asserts `failed_attempts` = 1, `retries` = 1 and `attempts` = 3.\n- **A terminal failure keeps the accumulated counts.** `fn[terminal_provider_failure_retains_the_retry_and_undelivered_inputs]` has a 503 followed by a 400. It asserts `outcome` = failed, `attempts` = 3, `failed_attempts` = 2 and `retries` = 1.\n- **Partial or unavailable token measurements are distinct from complete totals.** In the successful-retry test, `input_tokens` is `{reported:11, missing_attempts:1}` and `output_tokens` is `{reported:0, missing_attempts:2}`. In the terminal-failure test, `input_tokens.missing_attempts` = 2. The Ollama test asserts `missing_attempts` = 0 for a complete run.\n- **Available cache and reasoning breakdowns are preserved.** `fn[openai_responses_replays_tool_calls_and_records_usage]` asserts `cached_input_tokens.reported` = 6 and `reasoning_tokens.reported` = 4. `fn[claude_requests_carry_cache_checkpoints_and_record_cache_usage]` asserts `cached_input_tokens.reported` = 1000 and `cache_creation_input_tokens.reported` = 1200.\n- **Elapsed time is reported.** The successful-retry test and the terminal-failure test both assert `elapsed_ms` > 0, so it is covered for a success and for a failure.\n\nThe remaining marked tests, `fn[bedrock_sdk_retries_are_disabled]` and `fn[explicit_ignored_reads_return_an_error_and_the_assessment_continues]`, add consistent support. The second asserts `attempts` = 5 across a run with several tool errors.\n\nThe behaviour in the cited `Validator.usage` requirement, such as counting usage from calls that return an error, belongs to that requirement and is not reassessed here.",
+  "rationale": "structural: The change to `src/authoring/sdk.rs#fn[run]` does not invalidate the earlier judgment. The premises the old rationale relied on still hold in the current body.\n\n1. One validator per assessment. `run` still builds a single `trust_but_verify::graph::Validator::new(&graph)` inside `AssessmentUsage`. Every `verify` call in the kinds loop goes through `assessment.validator`. `review_tracking_issues` receives `&mut assessment.validator`. No second validator is created and none is shared across assessments.\n\n2. Attempt, token, failure and retry totals. `Drop for AssessmentUsage` still calls `self.log.observe_usage(self.validator.usage())`. `UsageLog::observe_usage` stores the whole `UsageStats` clone in `UsageRecord.provider_usage`. That carries the SDK counts, including failures and retries, and the partial, unavailable, cache and reasoning distinctions. The counting itself belongs to `requirements.sdk.graph.running-criteria.Validator.usage`. On the terminal-failure path, `run` still does `drop(assessment)` and `usage.save()?` before it maps and propagates the error. The accumulated counts are therefore retained on failure.\n\n3. Elapsed time. `UsageRecord.elapsed_ms` is set in `UsageLog::finish`. The text doesn't prescribe how it is measured, so this stays an observable behavior, not a structural obligation.\n\nThe `{impl}` markers on `run` and `src/authoring/usage.rs#struct[UsageRecord]` are still in place.\n\nbehavioral: I found no test-adequacy gap in the marked tests. I did not read the implementation or any other tests, and I did not search for further tests.\n\nObligations and the tests that cover them:\n\n- **One validator per assessment, with attempt and token totals.** `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]` runs one assessment with several tool turns. It asserts one usage record with `attempts` = 4, `input_tokens.reported` = 33, `output_tokens.reported` = 21 and `missing_attempts` = 0. `fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]` does the same for Bedrock: `attempts` = 3, 38 input tokens and 10 output tokens. `fn[openai_responses_replays_tool_calls_and_records_usage]` asserts `attempts` = 3 and the summed tokens (22 and 14). All three assert one accumulated total across the whole run.\n- **Failure and retry counts, including a failure recovered by a retry.** `fn[a_successful_retry_reports_partial_token_measurements]` has a 503 followed by a success. It asserts `failed_attempts` = 1, `retries` = 1 and `attempts` = 3.\n- **A terminal failure keeps the accumulated counts.** `fn[terminal_provider_failure_retains_the_retry_and_undelivered_inputs]` has a 503 followed by a 400. It asserts `outcome` = failed, `attempts` = 3, `failed_attempts` = 2 and `retries` = 1.\n- **Partial or unavailable token measurements are distinct from complete totals.** In the successful-retry test, `input_tokens` is `{reported:11, missing_attempts:1}` and `output_tokens` is `{reported:0, missing_attempts:2}`. In the terminal-failure test, `input_tokens.missing_attempts` = 2. The Ollama test asserts `missing_attempts` = 0 for a complete run.\n- **Available cache and reasoning breakdowns are preserved.** `fn[openai_responses_replays_tool_calls_and_records_usage]` asserts `cached_input_tokens.reported` = 6 and `reasoning_tokens.reported` = 4. `fn[claude_requests_carry_cache_checkpoints_and_record_cache_usage]` asserts `cached_input_tokens.reported` = 1000 and `cache_creation_input_tokens.reported` = 1200.\n- **Elapsed time is reported.** The successful-retry test and the terminal-failure test both assert `elapsed_ms` > 0, so it is covered for a success and for a failure.\n\nThe remaining marked tests, `fn[bedrock_sdk_retries_are_disabled]` and `fn[explicit_ignored_reads_return_an_error_and_the_assessment_continues]`, add consistent support. The second asserts `attempts` = 5 across a run with several tool errors.\n\nThe behaviour in the cited `Validator.usage` requirement, such as counting usage from calls that return an error, belongs to that requirement and is not reassessed here.",
   "references": "9d148a6f2fb73d322f41a0ea9829af9ed5f292544cb6ae5d5d49e924b748be31",
   "inputs": [
     {
@@ -49,7 +49,7 @@
     {
       "file": "src/authoring/sdk.rs",
       "item": "fn[run]",
-      "hash": "3dc06c6dba13aac42ec7add468b17ea903f8d0ef1d00660174374edb509cd75d"
+      "hash": "15265ffc2c83bf737f131e9c2de1613c3ef5dd6d74444cb72da5109216f886ff"
     },
     {
       "file": "src/authoring/usage.rs",
@@ -80,11 +80,6 @@
       "file": "src/authoring/sdk.rs",
       "item": "impl[AssessmentUsage<'_,%20'_>/Drop]/fn[drop]",
       "hash": "d3767f3479ee1c1f7457031c3bfb7ec9095bcc097794e4b1a63d44958c31cf46"
-    },
-    {
-      "file": "src/authoring/usage.rs",
-      "item": "impl[UsageLog]/fn[start]",
-      "hash": "698a8b962164f09267f7d86aeecadf9d098c5df944eeb71e145cef9fdc8842d2"
     },
     {
       "file": "src/authoring/usage.rs",
@@ -135,13 +130,142 @@
       "file": "tests/authoring_cli.rs",
       "item": "fn[openai_responses_replays_tool_calls_and_records_usage]",
       "hash": "eec0229912407844fab6244fd0268fc9a8554f246029eb2539c7548881e7c7d1"
-    },
-    {
-      "file": "src/authoring/usage.rs",
-      "item": "impl[UsageLog]",
-      "hash": "27ed5799eff94bf29c4f0f9effb273b513a3744e73520dddb3beebfed68dfde8"
     }
   ],
+  "review_context": {
+    "attachments": [
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "fn[run]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/usage.rs"
+            },
+            "selector": "struct[UsageRecord]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[bedrock_sdk_retries_are_disabled]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[explicit_ignored_reads_return_an_error_and_the_assessment_continues]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[a_successful_retry_reports_partial_token_measurements]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[terminal_provider_failure_retains_the_retry_and_undelivered_inputs]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[claude_requests_carry_cache_checkpoints_and_record_cache_usage]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[openai_responses_replays_tool_calls_and_records_usage]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "structural": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "The change to `src/authoring/sdk.rs#fn[run]` does not invalidate the earlier judgment. The premises the old rationale relied on still hold in the current body.\n\n1. One validator per assessment. `run` still builds a single `trust_but_verify::graph::Validator::new(&graph)` inside `AssessmentUsage`. Every `verify` call in the kinds loop goes through `assessment.validator`. `review_tracking_issues` receives `&mut assessment.validator`. No second validator is created and none is shared across assessments.\n\n2. Attempt, token, failure and retry totals. `Drop for AssessmentUsage` still calls `self.log.observe_usage(self.validator.usage())`. `UsageLog::observe_usage` stores the whole `UsageStats` clone in `UsageRecord.provider_usage`. That carries the SDK counts, including failures and retries, and the partial, unavailable, cache and reasoning distinctions. The counting itself belongs to `requirements.sdk.graph.running-criteria.Validator.usage`. On the terminal-failure path, `run` still does `drop(assessment)` and `usage.save()?` before it maps and propagates the error. The accumulated counts are therefore retained on failure.\n\n3. Elapsed time. `UsageRecord.elapsed_ms` is set in `UsageLog::finish`. The text doesn't prescribe how it is measured, so this stays an observable behavior, not a structural obligation.\n\nThe `{impl}` markers on `run` and `src/authoring/usage.rs#struct[UsageRecord]` are still in place."
+      }
+    },
+    "reused": [
+      "behavioral"
+    ]
+  },
   "dependencies": [
     {
       "Node": [
@@ -200,7 +324,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "3dc06c6dba13aac42ec7add468b17ea903f8d0ef1d00660174374edb509cd75d"
+          "value": "15265ffc2c83bf737f131e9c2de1613c3ef5dd6d74444cb72da5109216f886ff"
         }
       ]
     },
@@ -280,23 +404,6 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "d3767f3479ee1c1f7457031c3bfb7ec9095bcc097794e4b1a63d44958c31cf46"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/authoring/usage.rs"
-            },
-            "selector": "impl[UsageLog]/fn[start]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "698a8b962164f09267f7d86aeecadf9d098c5df944eeb71e145cef9fdc8842d2"
         }
       ]
     },
@@ -469,29 +576,12 @@
           "value": "f57589b2e5b4f8c6b27ed9a4b5eeef341b62db04398c059076185cee372271f3"
         }
       ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/authoring/usage.rs"
-            },
-            "selector": "impl[UsageLog]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "9842c6d92145a90ab810d015356b03082170ca01e1adc547f02715197094aaef"
-        }
-      ]
     }
   ],
   "format_version": 3,
   "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "108744d6bdb348c1a821c8ac400fac8090ecd5b4a1da866dcb7f053a505243f8",
+    "structural": "8404e2685faa6dc323eaaea707efa64b0e68bfcc604e074371d796a3b33bd909",
     "behavioral": "a82ce0d92c55e92ab4611d747ef76a3134542651133ed582bb1817bb5e4c4dd9"
   }
 }

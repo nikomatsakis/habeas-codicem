@@ -36,6 +36,7 @@ struct ReviewAnswer<T> {
 // {impl}`requirements.authoring.submission`
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+// {impl}`requirements.authoring.site_prompt`
 struct SiteAnswer {
     determination: Determination,
     #[schemars(length(min = 1))]
@@ -47,6 +48,7 @@ struct Review<'a> {
     node: NodeId<HabeasDomain>,
     kind: ReviewKind,
     inputs: Vec<Value>,
+    route: &'a reassessment::Route,
     criterion: CriterionPath,
 }
 
@@ -134,6 +136,18 @@ impl Review<'_> {
                 if !resubmitted {
                     if let Err(error) = validate(&value) {
                         return Ok(VetResult::CorrectAndTryAgain(error.to_string()));
+                    }
+                    let corrections = value["corrections"].as_array();
+                    if matches!(self.route, reassessment::Route::Prior { .. })
+                        && corrections.is_some_and(|items| {
+                            items.iter().any(|item| item["kind"] == "add_reference")
+                        })
+                    {
+                        if reminded_scope {
+                            return Err(io::Error::other("Reassessment using precedent cannot add reference markers"));
+                        }
+                        reminded_scope = true;
+                        return Ok(VetResult::CorrectAndTryAgain("Reassess the prior rationale. Submit only manual corrections for a demonstrated invalidation.".into()));
                     }
                     let other_role = match self.kind {
                         ReviewKind::Structural => Some("test"), ReviewKind::Behavioral => Some("impl"), ReviewKind::Standard => None,
@@ -251,8 +265,26 @@ impl Criterion<HabeasDomain> for Review<'_> {
             })
             .collect();
         let site = matches!(self.sources.subject_kind, AssessmentKind::Site(..));
-        let prompt = initial_prompt_with_inputs(self.sources, self.kind, &annotations)
-            .map_err(ValidationError::Graph)?;
+        let prompt = match self.route {
+            reassessment::Route::Prior {
+                record,
+                judgment,
+                rationale,
+                changes,
+            } => reassessment::prompt(
+                self.sources,
+                self.kind,
+                &annotations,
+                judgment,
+                rationale,
+                changes,
+                record.output["applies"].as_bool(),
+            ),
+            reassessment::Route::Fresh(_) => {
+                initial_prompt_with_inputs(self.sources, self.kind, &annotations)
+            }
+        }
+        .map_err(ValidationError::Graph)?;
         if site {
             self.ask::<SiteAnswer>(cx, prompt, |v| site_submission(v).map(drop))
                 .await
@@ -293,7 +325,12 @@ pub(super) async fn assess(
         for name in ["structural", "behavioral"] {
             let criterion: trust_but_verify::graph::Record<HabeasNode, HabeasEdgeLabel> =
                 serde_json::from_value(criteria[name].clone())?;
-            capture(&criterion.output, &criterion.dependencies)?;
+            if value["review_context"]["reused"]
+                .as_array()
+                .is_none_or(|names| !names.iter().any(|n| n == name))
+            {
+                capture(&criterion.output, &criterion.dependencies)?;
+            }
         }
     } else {
         capture(&value, &record.dependencies)?;
@@ -423,6 +460,9 @@ impl Drop for AssessmentUsage<'_, '_> {
 // {impl}`requirements.authoring.source_tools`
 // {impl}`requirements.authoring.finish_search.inputs`
 // {impl}`requirements.authoring.usage_requests`
+// {impl}`requirements.authoring.assessment_kind.current_criterion`
+// {impl}`requirements.authoring.assessment_kind.fresh`
+// {impl}`requirements.authoring.assessment_kind.stale`
 async fn run(
     backend: &config::BackendConfig,
     sources: &mut AssessmentSources,
@@ -442,29 +482,73 @@ async fn run(
             item: site.item.clone(),
         },
     };
-    let node = HabeasNode::review_subject(&subject);
-    let default_criterion = node.review_criterion();
+    let subject_node = HabeasNode::review_subject(&subject);
+    let default_criterion = subject_node.review_criterion();
     let mut graph = sources.domain.clone();
     domain_tools::configure(&mut graph, backend, sources.github.clone())?;
-    let node = graph.cache().intern_node(node);
+    let node = graph.cache().intern_node(subject_node.clone());
+    let roots = reassessment::attachments(sources)?;
+    let mut context = json!({"attachments":roots});
+    let mut reused = Vec::new();
     let mut assessment = AssessmentUsage {
         validator: trust_but_verify::graph::Validator::new(&graph),
         log: usage,
     };
     let result = async {
-        let kinds: &[ReviewKind] = if sources.review_roots.is_some() {
-            &[ReviewKind::Structural, ReviewKind::Behavioral]
-        } else {
-            &[ReviewKind::Standard]
-        };
+        let kinds = reassessment::kinds(sources);
         let mut criteria = serde_json::Map::new();
         let mut dependencies = Vec::new();
-        for &kind in kinds {
+        let routes = match &sources.previous {
+            reassessment::History::Saved { routes, .. } => routes.as_ref().clone(),
+            reassessment::History::Fresh(reason) => {
+                vec![reassessment::Route::Fresh(reason); kinds.len()]
+            }
+        };
+        let sibling_changed = routes.iter().any(|route| !route.current());
+        for (&kind, mut route) in kinds.iter().zip(routes) {
+            if kind != ReviewKind::Standard
+                && sibling_changed
+                && route.current()
+                && let reassessment::Route::Prior { record, .. } = route
+            {
+                for dep in &record.dependencies {
+                    if !dependencies.contains(dep) {
+                        dependencies.push(dep.clone());
+                    }
+                }
+                criteria.insert(
+                    kind.name().into(),
+                    serde_json::to_value(&record).map_err(ValidationError::Output)?,
+                );
+                reused.push(kind.name());
+                if let reassessment::History::Saved { decisions, .. } = &sources.previous
+                    && let Some(decision) = decisions.get(kind.name())
+                {
+                    context["decisions"][kind.name()] = decision.clone();
+                }
+                continue;
+            }
+            if let reassessment::Route::Prior {
+                judgment, changes, ..
+            } = &mut route
+            {
+                if *judgment == Judgment::False {
+                    route = reassessment::Route::Fresh("Previous judgment was false.");
+                } else if changes.is_empty() {
+                    changes.push(
+                        json!({"cause":"subject selected for review; specific change unknown"}),
+                    );
+                }
+            }
+            if let reassessment::Route::Fresh(reason) = &route {
+                context["fresh"][kind.name()] = json!(reason);
+            }
             let verified = assessment
                 .validator
                 .verify(Review {
                     sources,
                     kind,
+                    route: &route,
                     inputs: sources.inputs_for(kind).map_err(ValidationError::Graph)?,
                     criterion: if kind == ReviewKind::Standard {
                         default_criterion.clone()
@@ -484,6 +568,22 @@ async fn run(
                 &mut observed,
             )
             .await?;
+            if let reassessment::Route::Prior {
+                judgment, record, ..
+            } = &route
+            {
+                let (now, rationale) = review_outcome(&answer).map_err(ValidationError::Graph)?;
+                let retained = judgment == &now && record.output["applies"] == answer["applies"];
+                context["decisions"][kind.name()] = json!({
+                    "previous_judgment": judgment.to_value(),
+                    "decision": if retained {"retained"} else {"overturned"},
+                    "rationale": rationale,
+                });
+                if let Some(applies) = record.output.get("applies") {
+                    context["decisions"][kind.name()]["previous_applies"] = applies.clone();
+                }
+            }
+            let observed = stored_dependencies(&graph, &observed);
             for dep in &observed {
                 if !dependencies.contains(dep) {
                     dependencies.push(dep.clone());
@@ -492,11 +592,8 @@ async fn run(
             if kind == ReviewKind::Standard {
                 return Ok((answer, None, dependencies));
             }
-            let record = trust_but_verify::graph::Record::new(
-                verified.version().cloned(),
-                stored_dependencies(&graph, &observed),
-                answer,
-            );
+            let record =
+                trust_but_verify::graph::Record::new(verified.version().cloned(), observed, answer);
             criteria.insert(
                 kind.name().into(),
                 serde_json::to_value(record).map_err(ValidationError::Output)?,
@@ -522,11 +619,10 @@ async fn run(
     })?;
     // Project the SDK's observed nodes into the existing application evidence fields.
     for dependency in &dependencies {
-        if let Dependency::Node(id, observed) = dependency {
-            let data = graph.cache().node_data(*id).expect("observed node");
+        if let Dependency::Node(data, observed) = dependency {
             if let Ok(selector) = data.selector() {
                 let input = if let (HabeasNode::Source(_), InputSelector::Outline { file, item }) =
-                    (data.as_ref(), &selector)
+                    (data, &selector)
                 {
                     // A selected search excerpt or read pins the SDK file snapshot.
                     // Reopening the workspace here could record edits made in-flight.
@@ -549,20 +645,14 @@ async fn run(
             }
         }
     }
-    let (judgment, rationale) = if matches!(sources.subject_kind, AssessmentKind::Definition(..)) {
-        serde_json::from_value::<corrections::AssessmentResult>(answer.clone())?.evidence()?
-    } else {
-        (
-            Judgment::from_value(&answer["determination"]).map_err(io::Error::other)?,
-            answer["rationale"]
-                .as_str()
-                .expect("validated rationale")
-                .to_owned(),
-        )
-    };
+    let (judgment, rationale) = review_outcome(&answer)?;
+    if !reused.is_empty() {
+        context["reused"] = json!(reused);
+    }
     usage.record.determination = Some(judgment.kind().into());
     usage.save()?;
     let mut output = record(sources, &judgment, &rationale, answer["applies"].as_bool());
+    output["review_context"] = context;
     if let Some(criteria) = criteria {
         output["criteria"] = criteria;
     }
@@ -571,9 +661,23 @@ async fn run(
     }
     Ok(trust_but_verify::graph::Record::new(
         Some(crate::sdk::review_version()),
-        stored_dependencies(&graph, &dependencies),
+        dependencies,
         output,
     ))
+}
+
+fn review_outcome(answer: &Value) -> io::Result<(Judgment, String)> {
+    if answer.get("status").is_some() {
+        serde_json::from_value::<corrections::AssessmentResult>(answer.clone())?.evidence()
+    } else {
+        Ok((
+            Judgment::from_value(&answer["determination"]).map_err(io::Error::other)?,
+            answer["rationale"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("missing review rationale"))?
+                .to_owned(),
+        ))
+    }
 }
 
 fn stored_dependencies(

@@ -8,6 +8,7 @@ mod domain_tools;
 pub(crate) mod inputs;
 mod line_numbers;
 mod progress;
+mod reassessment;
 mod sdk;
 #[cfg(test)]
 pub(crate) mod test_backend;
@@ -285,7 +286,7 @@ pub async fn author_evidence_with_options(
     };
     usage.save()?;
     let result = tokio::select! {
-        result = configured_assessment(&root, subject, selection, output, options.policy, &mut usage) => result,
+        result = configured_assessment(&root, subject, selection, output, options, &mut usage) => result,
         signal = tokio::signal::ctrl_c() => {
             match signal {
                 Ok(()) => Err(io::Error::new(io::ErrorKind::Interrupted, "evidence authoring cancelled")),
@@ -388,6 +389,7 @@ pub(crate) async fn prepare_assessment(
     subject: &AuthoringSubject,
     config: &ResolvedAuthoringConfig,
     policy: AssessmentPolicy,
+    force: bool,
     mut cancellation: watch::Receiver<Option<&'static str>>,
     first_conversation_finished: Option<Box<dyn FnOnce() + Send>>,
 ) -> io::Result<PendingAssessment> {
@@ -412,7 +414,7 @@ pub(crate) async fn prepare_assessment(
                 cancellation.borrow().unwrap_or("evidence authoring cancelled"),
             ))
         }
-        result = configured_record(domain, subject, config, policy, &mut usage) => result,
+        result = configured_record(domain, subject, config, policy, force, &mut usage) => result,
         signal = tokio::signal::ctrl_c() => {
             match signal {
                 Ok(()) => Err(io::Error::new(io::ErrorKind::Interrupted, "evidence authoring cancelled")),
@@ -475,7 +477,7 @@ async fn configured_assessment(
     subject: &str,
     selection: Option<&str>,
     output: EvidenceOutput,
-    policy: Option<AssessmentPolicy>,
+    options: AuthoringOptions,
     usage: &mut UsageLog,
 ) -> io::Result<(
     AuthoringOutcome,
@@ -483,7 +485,7 @@ async fn configured_assessment(
     ResolvedAuthoringConfig,
 )> {
     let config = config::resolve_authoring(root, selection)?;
-    let policy = config.effective_policy(policy);
+    let policy = config.effective_policy(options.policy);
     let parsed = AuthoringSubject::parse(subject);
     let Assessment {
         determination,
@@ -494,6 +496,7 @@ async fn configured_assessment(
         &parsed,
         &config,
         policy,
+        options.force || matches!(output, EvidenceOutput::Stdout),
         usage,
     )
     .await?;
@@ -532,11 +535,13 @@ async fn configured_assessment(
     ))
 }
 
+// {impl}`requirements.authoring.assessment_kind.independent_attempts`
 async fn configured_record(
     domain: crate::sdk::HabeasDomain,
     subject: &AuthoringSubject,
     config: &ResolvedAuthoringConfig,
     policy: AssessmentPolicy,
+    force: bool,
     usage: &mut UsageLog,
 ) -> io::Result<Assessment> {
     let model = config.model_ref();
@@ -548,7 +553,10 @@ async fn configured_record(
     // connecting to the provider.
     let project_root = domain.root.clone();
     let root = project_root.as_ref();
-    let sources = subject.domain_sources(domain)?;
+    let mut sources = subject.domain_sources(domain)?;
+    if !force {
+        sources.previous = reassessment::load(&sources, subject)?;
+    }
     if matches!(&config.backend, config::BackendConfig::Openai(openai) if openai.model() == "adaptive")
     {
         return adaptive::assess(root, subject, config, sources, usage, policy).await;
@@ -596,7 +604,10 @@ async fn assess_subject(
     }
     let mut log = followup_log(state, root, subject, usage, "second assessment")?;
     let result = match followup_sources(&sources.domain, subject, &mut log) {
-        Ok(mut sources) => assess(provider, &mut sources, &mut log).await,
+        Ok(mut next) => {
+            next.previous = sources.previous.clone();
+            assess(provider, &mut next, &mut log).await
+        }
         Err(error) => Err(error),
     };
     let second = finish_followup(log, "second assessment", result)?;
@@ -854,7 +865,7 @@ impl ReviewKind {
 
 #[cfg(test)]
 fn initial_prompt(sources: &AssessmentSources) -> io::Result<Prompt> {
-    let kind = if sources.review_roots.is_some() {
+    let kind = if sources.split_criteria {
         ReviewKind::Structural
     } else {
         ReviewKind::Standard
@@ -893,13 +904,7 @@ fn initial_prompt_with_inputs(
                 ("acknowledgments", &acknowledgments),
             ]);
             if review == ReviewKind::Structural {
-                let roots = serde_json::to_string_pretty(
-                    &sources
-                        .review_roots
-                        .as_ref()
-                        .expect("requirement roots")
-                        .implementation,
-                )?;
+                let roots = serde_json::to_string_pretty(&sources.roots.implementation)?;
                 values.push(("review_roots", &roots));
                 Prompt::filled("structural_prompt", &values)
             } else {
@@ -952,6 +957,7 @@ fn submission(arguments: &Value) -> io::Result<(Judgment, String)> {
 
 /// A submitted site review: its judgment, rationale, and `applies`.
 /// `applies` false requires a `true` determination.
+// {impl}`requirements.authoring.site_prompt`
 fn site_submission(arguments: &Value) -> io::Result<(Judgment, String, bool)> {
     let object = arguments
         .as_object()
@@ -2457,6 +2463,27 @@ mod tests {
         ));
         text.push_str("\n// {test}`requirements.other`\nfn check_batch_size() {}\n// :::{fixme} requirements.other\n// Handle larger batches.\n// :::\nfn grow() {}\n");
         fs::write(&source, text).unwrap();
+        let behavioral = ["requirements.other", "requirements.second"].map(|name| {
+            let sources = AssessmentSources::prepare(project.path(), name).unwrap();
+            let prompt = criterion_prompt(&sources, ReviewKind::Behavioral).unwrap();
+            assert_opening(&prompt, "initial_prompt");
+            assert!(
+                prompt
+                    .system
+                    .contains(approved_text("behavioral_review", 0))
+            );
+            assert!(prompt.subject.contains(name) && !prompt.system.contains(name));
+            for detail in ["Handle larger batches.", "fn[check_batch_size]"] {
+                assert!(!prompt.system.contains(detail));
+                assert_eq!(
+                    prompt.subject.contains(detail),
+                    name == "requirements.other"
+                );
+            }
+            prompt
+        });
+        assert_eq!(behavioral[0].system, behavioral[1].system);
+        assert_ne!(behavioral[0].subject, behavioral[1].subject);
         let position = regex::Regex::new(r#"(?i)\.(?:rs|md|toml):\d+|\blines?\s+\d+|"(?:line|column|line_start|line_end|start_line|end_line)"\s*:"#).unwrap();
         for (first, second, template) in [
             (
@@ -2510,14 +2537,8 @@ mod tests {
                     assert!(!position.is_match(&metadata.to_string()), "{metadata}");
                 }
             }
-            assert_eq!(
-                first.review_roots.is_some(),
-                template == "structural_prompt"
-            );
-            assert_eq!(
-                second.review_roots.is_some(),
-                template == "structural_prompt"
-            );
+            assert_eq!(first.split_criteria, template == "structural_prompt");
+            assert_eq!(second.split_criteria, template == "structural_prompt");
             let (one, two) = (
                 initial_prompt(&first).unwrap(),
                 initial_prompt(&second).unwrap(),
@@ -2984,7 +3005,7 @@ no_match:
         fs::write(root.path().join("md/requirements.md"), declaration).unwrap();
         fs::write(root.path().join("src/lib.rs"), &implementation).unwrap();
         let sources = AssessmentSources::prepare(root.path(), "requirements.ready").unwrap();
-        assert!(sources.review_roots.is_some());
+        assert!(sources.split_criteria);
         let inputs = sources.mandatory_inputs();
         let roots = inputs
             .iter()
@@ -3005,7 +3026,7 @@ no_match:
         )
         .unwrap();
         let unanchored = AssessmentSources::prepare(root.path(), "requirements.ready").unwrap();
-        assert!(unanchored.review_roots.is_some());
+        assert!(unanchored.split_criteria);
         assert_eq!(unanchored.mandatory_inputs(), inputs);
         // A structural assessment also includes plain-text implementation roots
         // and complete refining declarations, without recursively reading helpers.
@@ -3013,7 +3034,7 @@ no_match:
         fs::write(root.path().join("src/details.txt"), &plain).unwrap();
         fs::write(root.path().join("md/requirements.md"), format!(":::{{req}} ready\nThe public api function delegates to helper.\n:::\n:::{{req}} refined\n{impl_role}\nComplete refinement.\nSecond paragraph.\n:::\n")).unwrap();
         let refined = AssessmentSources::prepare(root.path(), "requirements.ready").unwrap();
-        assert!(refined.review_roots.is_some());
+        assert!(refined.split_criteria);
         let refined_inputs = refined.mandatory_inputs();
         assert!(
             refined_inputs
@@ -3099,7 +3120,7 @@ no_match:
         )
         .unwrap();
         let tested = AssessmentSources::prepare(root.path(), "requirements.ready").unwrap();
-        assert!(tested.review_roots.is_some());
+        assert!(tested.split_criteria);
         assert!(
             tested
                 .mandatory_inputs()
@@ -3126,8 +3147,7 @@ no_match:
         assert!(
             AssessmentSources::prepare(root.path(), "requirements.ready")
                 .unwrap()
-                .review_roots
-                .is_some()
+                .split_criteria
         );
         // An implementation anchor alone is enough, without an in-source reference.
         fs::write(root.path().join("src/lib.rs"), "pub fn api() {}\n").unwrap();
@@ -3135,12 +3155,11 @@ no_match:
         assert!(
             AssessmentSources::prepare(root.path(), "requirements.ready")
                 .unwrap()
-                .review_roots
-                .is_some()
+                .split_criteria
         );
         let check_single_review = || {
             let sources = AssessmentSources::prepare(root.path(), "requirements.ready").unwrap();
-            assert!(sources.review_roots.is_none());
+            assert!(!sources.split_criteria);
             assert!(
                 !sources
                     .mandatory_inputs()
@@ -3171,7 +3190,7 @@ no_match:
         fs::write(root.path().join("md/requirements.md"), format!(":::{{req}} ready\nStructure.\n:::\n:::{{req}} refined\n{impl_role}\nRefinement.\n:::\n")).unwrap();
         fs::write(root.path().join("src/lib.rs"), "fn unreferenced() {}\n").unwrap();
         let refined = AssessmentSources::prepare(root.path(), "requirements.ready").unwrap();
-        assert!(refined.review_roots.is_some());
+        assert!(refined.split_criteria);
         let inputs = refined.mandatory_inputs();
         assert!(
             inputs
@@ -3290,7 +3309,7 @@ no_match:
         .unwrap();
         fs::write(root.path().join("src/lib.rs"), "fn unreferenced() {}\n").unwrap();
         let allowed = AssessmentSources::prepare(root.path(), "requirements.ready").unwrap();
-        assert!(allowed.review_roots.is_some());
+        assert!(allowed.split_criteria);
         assert!(
             allowed
                 .mandatory_inputs()
@@ -3398,6 +3417,7 @@ no_match:
         }
     }
 
+    // {test}`requirements.authoring.prompt_parts`
     // {test}`requirements.authoring.submission`
     // {test}`requirements.sdk.habeas.assessment_policy`
     // {test}`requirements.authoring.structural_prompt`

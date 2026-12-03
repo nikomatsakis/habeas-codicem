@@ -141,7 +141,7 @@ impl Server {
                 reader.read_exact(&mut bytes).unwrap();
                 let request: Value = serde_json::from_slice(&bytes).unwrap();
                 // These transport scripts drive the behavioral review. Answer its independent structural peer separately.
-                if !both && request.to_string().contains("Assess whether implementation roots support the requirement's stated structural obligations.") {
+                if !both && ["Assess whether implementation roots support the requirement's stated structural obligations.", "Reassess structural properties"].iter().any(|prefix| request.to_string().contains(prefix)) {
                     let args = json!({"result":{"status":"success","rationale":"Structural review complete."}});
                     let response = if request.get("system").is_some() {
                         json!({"output":{"message":{"role":"assistant","content":[{"toolUse":{"toolUseId":"structure","name":"submit_result","input":args}}]}},"stopReason":"tool_use","usage":{"inputTokens":0,"outputTokens":0,"totalTokens":0},"metrics":{"latencyMs":1}})
@@ -308,7 +308,7 @@ impl Fixture {
         )
         .unwrap();
         let original = json!({"requirement":REQUIREMENT,"determination":false,
-            "rationale":"OLD_RATIONALE_MUST_NOT_REACH_MODEL", "inputs":[]})
+            "rationale":"OLD_RATIONALE_MUST_NOT_REACH_MODEL", "references":"0".repeat(64), "inputs":[]})
         .to_string();
         let evidence = project.join(format!("evidence/{SUBJECT}.json"));
         fs::write(&evidence, &original).unwrap();
@@ -1996,6 +1996,7 @@ fn stdout_emits_only_evidence_json_without_changing_project_files() {
                 "rationale",
                 "references",
                 "requirement",
+                "review_context",
                 "review_version"
             ]
         );
@@ -7453,19 +7454,43 @@ fn adaptive_cancellation_does_not_escalate_or_replace_evidence() {
 
 // {test}`requirements.authoring.adaptive`
 #[test]
-fn adaptive_unsubmitted_conversation_escalates_once_with_fresh_input() {
+// {test}`requirements.authoring.assessment_kind.independent_attempts`
+fn adaptive_unsubmitted_conversation_escalates_with_the_same_precedent() {
     let empty = json!({"id":"resp","object":"response","status":"completed","model":"mock","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}});
     let good = json!({"id":"resp","object":"response","status":"completed","model":"mock","output":[{"type":"function_call","id":"fc","call_id":"call","name":"submit_result","arguments":json!({"result":{"status":"success","rationale":"Good."}}).to_string(),"status":"completed"}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}});
-    let server = Server::start(vec![empty.clone(), empty, good]);
+    let server = Server::start(vec![good.clone(), empty.clone(), empty, good]);
     let fixture = Fixture::new(&server.endpoint);
     configure_adaptive_fixture(&fixture, &server.endpoint);
-    let output = fixture.run(&["author", SUBJECT]);
+    assert!(
+        fixture
+            .run(&["author", SUBJECT, "--policy", "once"])
+            .status
+            .success()
+    );
+    let file = fixture.project.join("src/lib.rs");
+    fs::write(
+        &file,
+        fs::read_to_string(&file)
+            .unwrap()
+            .replace("fn ready_test() {}", "fn ready_test() { ready(); }"),
+    )
+    .unwrap();
+    let output = fixture.run(&["author", SUBJECT, "--policy", "once"]);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
     let requests = server.finish();
+    let requests = &requests[1..];
+    let (system, subject) = opening(&requests[0].body);
+    assert!(
+        system.contains("Trust the previous judgment") && !system.contains("Testing criteria:")
+    );
+    for detail in ["Good.", "fn[ready_test]", "primary input contents"] {
+        assert!(subject.contains(detail), "{subject}");
+    }
+    assert_eq!(opening(&requests[2].body), (system, subject));
     assert_eq!(
         requests
             .iter()
@@ -8493,4 +8518,361 @@ fn author_persists_a_manual_correction_and_the_tracking_inputs_for_an_unrelated_
             .any(|d| d["OutgoingEdges"][0]["Fixme"] == *fixme
                 && d["OutgoingEdges"][1] == "TrackingIssue")
     );
+}
+
+// {test}`requirements.authoring.prompt_parts`
+// {test}`requirements.authoring.assessment_kind.stale`
+// {test}`requirements.authoring.assessment_kind.fresh`
+// {test}`requirements.authoring.assessment_kind.current_criterion`
+// {test}`requirements.authoring.assessment_kind.independent_attempts`
+// {test}`requirements.authoring.stale_assertion`
+// {test}`requirements.authoring.persistence`
+// {test}`requirements.authoring.stale_inputs`
+// {test}`requirements.authoring.corrections.coverage`
+#[test]
+fn author_routes_changed_test_by_its_previous_criterion_judgment() {
+    let rationale = "The test compares the returned page ID to the requested ID.";
+    let renewed_reason = "The returned page ID still matches the requested ID. The prior claim about empty pages is too vague to verify.";
+    let invalidation =
+        "The paging test now checks only presence. Returning the wrong ID satisfies it.";
+    let verdict = |accepted, why| {
+        reply(vec![call(
+            "verdict",
+            "submit_result",
+            json!({"result":definition_result(json!(accepted),why)}),
+        )])
+    };
+    let server = Server::start(vec![
+        verdict(true, rationale),
+        verdict(true, renewed_reason),
+        verdict(true, renewed_reason),
+        reply(vec![call(
+            "add_marker",
+            "submit_result",
+            json!({"result":{"status":"failed","corrections":[{
+                "kind":"add_reference","role":"test","file":"src/lib.rs",
+                "selector":"fn[paging]","rationale":"Mark the paging test."
+            }]}}),
+        )]),
+        verdict(false, invalidation),
+        verdict(true, rationale),
+        verdict(true, rationale),
+        verdict(true, rationale),
+    ]);
+    let fixture = Fixture::new(&server.endpoint);
+    let source = fixture.project.join("src/lib.rs");
+    fs::write(
+        fixture.project.join("md/requirements.md"),
+        ":::{req} ready\nReturn the requested page ID.\n:::\n",
+    )
+    .unwrap();
+    let read_record = || common::subject_record(&fixture.evidence);
+    let run = |statements, options: &[&str]| {
+        fs::write(
+            &source,
+            format!("// {{test}}`requirements.ready`\nfn paging() {{ {statements} }}\n"),
+        )
+        .unwrap();
+        let mut args = vec!["author", SUBJECT];
+        args.extend_from_slice(options);
+        let output = fixture.run(&args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        read_record()
+    };
+    fs::remove_file(&fixture.evidence).unwrap();
+    let first = run("assert_eq!(page.id(), requested);", &[]);
+    assert_eq!(
+        first["review_context"]["fresh"]["behavioral"],
+        "Missing evidence."
+    );
+    let retained = run(
+        "log(); assert_eq!(page.id(), requested);",
+        &["--policy", "confirm"],
+    );
+    assert_eq!(
+        retained["criteria"]["structural"],
+        first["criteria"]["structural"]
+    );
+    assert_eq!(retained["review_context"]["reused"], json!(["structural"]));
+    assert_eq!(
+        retained["review_context"]["decisions"]["behavioral"]["decision"],
+        "retained"
+    );
+    assert_eq!(retained["determination"], true);
+    assert_eq!(
+        retained["review_context"]["decisions"]["behavioral"]["rationale"],
+        renewed_reason
+    );
+    assert!(
+        retained["rationale"]
+            .as_str()
+            .unwrap()
+            .contains(renewed_reason)
+    );
+    assert_eq!(
+        retained["review_context"]["decisions"]["behavioral"]["previous_judgment"],
+        true
+    );
+    let rejected = run("assert!(page.is_some());", &[]);
+    assert!(
+        rejected["review_context"]["decisions"]["behavioral"]["rationale"]
+            .as_str()
+            .unwrap()
+            .contains(invalidation)
+    );
+    assert_eq!(rejected["determination"], false);
+    assert_eq!(
+        rejected["review_context"]["decisions"]["behavioral"]["previous_judgment"],
+        true
+    );
+    assert_eq!(
+        rejected["review_context"]["decisions"]["behavioral"]["decision"],
+        "overturned"
+    );
+    let fresh = run("assert_eq!(page.id(), requested);", &[]);
+    assert_eq!(
+        fresh["review_context"]["fresh"]["behavioral"],
+        "Previous judgment was false."
+    );
+    let mut older = run("assert_eq!(page.id(), requested);", &["--force"]);
+    older["criteria"]["behavioral"]["revision"] = json!("previous-review-version");
+    fs::write(&fixture.evidence, serde_json::to_vec(&older).unwrap()).unwrap();
+    let upgraded = run("log(); assert_eq!(page.id(), requested);", &[]);
+    assert_eq!(
+        upgraded["review_context"]["fresh"]["behavioral"],
+        "The review version changed."
+    );
+    let requests = server.finish();
+    assert_eq!(opening(&requests[1].body), opening(&requests[2].body));
+    for (request, prior) in requests[1..4]
+        .iter()
+        .zip([rationale, rationale, renewed_reason])
+    {
+        let (system, subject) = opening(&request.body);
+        assert!(system.contains("Trust the previous judgment"));
+        assert!(!system.contains("Testing criteria:"));
+        assert!(!system.contains("Revisit the recorded acknowledged gaps"));
+        assert!(system.contains("Preserve the substantive grounds"));
+        assert!(system.contains("explicitly identifying any premise too vague to check"));
+        for expected in [prior, "primary input contents", "fn[paging]"] {
+            assert!(subject.contains(expected), "{subject}");
+        }
+    }
+    assert!(
+        requests[4]
+            .body
+            .to_string()
+            .contains("only manual corrections")
+    );
+    for request in &requests[5..] {
+        let (system, subject) = opening(&request.body);
+        assert!(system.contains("Testing criteria:"));
+        assert!(!subject.contains(rationale) && !subject.contains(invalidation));
+    }
+}
+
+// {test}`requirements.authoring.persistence`
+// {test}`requirements.authoring.prompt_parts`
+// {test}`requirements.authoring.stale_inputs`
+// {test}`requirements.authoring.stale_reassessment`
+// {test}`requirements.ci.authoring_inputs`
+// {test}`requirements.authoring.assessment_kind.stale`
+#[test]
+fn example_reassessment_distinguishes_context_roots_and_changed_obligations() {
+    const EXAMPLE: &str = "requirements.ready_case";
+    let read_helper = || {
+        reply(vec![call(
+            "helper",
+            "read_node",
+            json!({"path":"src/lib.rs","location":"fn[helper]"}),
+        )])
+    };
+    let server = Server::start(vec![
+        read_helper(),
+        successful_review(),
+        successful_review(),
+        successful_review(),
+        successful_review(),
+    ]);
+    let fixture = Fixture::new(&server.endpoint);
+    let book = fixture.project.join("md/requirements.md");
+    let source = fixture.project.join("src/lib.rs");
+    let declaration = format!(
+        ":::{{req}} ready\nReady.\n:::\n\n:::{{example}} ready_case\nReady returns one. {{cite}}`requirements.ready`\n:::\n"
+    );
+    let original = format!(
+        "// {{test}}`{EXAMPLE}`\nfn test_ready() {{ helper(); }}\nfn helper() {{ assert_eq!(ready(), 1); }}\nfn another() {{ assert_eq!(ready(), 2); }}\n"
+    );
+    let run = || {
+        let output = fixture.run(&["author", EXAMPLE]);
+        assert!(output.status.success(), "{output:?}");
+    };
+    fs::write(&book, &declaration).unwrap();
+    fs::write(&source, &original).unwrap();
+    run();
+    let context_change = original.replace("helper() { assert_eq!", "helper() { log(); assert_eq!");
+    fs::write(&source, &context_change).unwrap();
+    run();
+    let renewed = common::subject_record(
+        &fixture
+            .project
+            .join("evidence/requirements.ready_case.json"),
+    );
+    assert!(!renewed["inputs"].to_string().contains("fn[helper]"));
+    assert!(!renewed["dependencies"].to_string().contains("fn[helper]"));
+    let with_attachment = context_change.replace(
+        "fn another()",
+        &format!("// {{test}}`{EXAMPLE}`\nfn another()"),
+    );
+    fs::write(&source, &with_attachment).unwrap();
+    run();
+    fs::write(book, declaration.replace("returns one", "returns two")).unwrap();
+    fs::write(
+        source,
+        context_change.replace("helper();", "helper(); log();"),
+    )
+    .unwrap();
+    run();
+    let requests = server.finish();
+    let (_, only_context) = opening(&requests[2].body);
+    assert!(
+        only_context.contains("secondary inputs only") && only_context.contains("fn[helper]"),
+        "{only_context}"
+    );
+    let (system, relationships) = opening(&requests[3].body);
+    for instruction in [
+        "test coverage of the example",
+        "Trust the previous judgment",
+        "current bodies only",
+        "Do not infer edits",
+        "old rationale establishes",
+        "assumptions and assertions",
+        "changed secondary inputs or attachments, explain their bearing",
+        "concrete current evidence or changed obligation, and why it defeats",
+        "Otherwise retain the decision",
+        "explain which changes mattered",
+        "Mandatory-input errors and deterministic validation findings still apply",
+        "Do not audit for missed tests",
+        "fresh audit",
+        "hypothetical alternative",
+        "identify the old premise",
+        "any premise too vague",
+        "Read the current sources",
+    ] {
+        assert!(system.contains(instruction), "{system}");
+    }
+    let payload: Value = common::precedent(&relationships);
+    assert_eq!(payload["previous_judgment"], true);
+    assert_eq!(payload["previous_rationale"], "The criterion is satisfied.");
+    assert!(relationships.contains("Ready returns one"));
+    assert!(
+        !payload["mandatory_inputs"]
+            .to_string()
+            .contains("fn[helper]")
+    );
+    assert!(
+        relationships.contains("previous_rationale") && relationships.contains("added_attachment")
+    );
+    assert!(
+        relationships.contains("fn[another]") && !relationships.contains("primary input contents")
+    );
+    let (_, mixed) = opening(&requests[4].body);
+    for expected in [
+        "removed_attachment",
+        "fn[another]",
+        "criterion source",
+        "primary input contents",
+        "fn[test_ready]",
+    ] {
+        assert!(mixed.contains(expected), "{mixed}");
+    }
+    assert!(!mixed.contains("secondary inputs only"));
+}
+
+// {test}`requirements.authoring.assessment_kind.current_criterion`
+#[test]
+fn author_completes_an_independent_criterion_pair_using_its_current_member() {
+    let server = Server::script(vec![successful_review(); 3], true, || {});
+    let fixture = Fixture::new(&server.endpoint);
+    let author = || {
+        let output = fixture.run(&["author", SUBJECT]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&fs::read(&fixture.evidence).unwrap()).unwrap()
+    };
+    let first = author();
+    let accepted = &first["criterion_files"]["behavioral"];
+    assert!(accepted.is_string());
+    let partial = json!({"format_version":3,"criterion_files":{"behavioral":accepted}});
+    fs::write(&fixture.evidence, serde_json::to_vec(&partial).unwrap()).unwrap();
+    let completed = author();
+    assert_eq!(completed["criterion_files"]["behavioral"], *accepted);
+    assert_eq!(completed["review_context"]["reused"], json!(["behavioral"]));
+    assert!(completed["criterion_files"]["structural"].is_string());
+    let requests = server.finish();
+    let (system, _) = opening(&requests[2].body);
+    assert!(system.contains("implementation roots"));
+}
+
+// {test}`requirements.ci.authoring_inputs`
+#[test]
+fn a_renewed_criterion_records_current_reads_and_drops_precedent_only_inputs() {
+    let read = |name| {
+        reply(vec![call(
+            "helper",
+            "read_node",
+            json!({"path":"src/lib.rs","location":name}),
+        )])
+    };
+    let server = Server::start(vec![
+        read("fn[old_check]"),
+        successful_review(),
+        read("fn[current_check]"),
+        successful_review(),
+    ]);
+    let fixture = Fixture::new(&server.endpoint);
+    let source = fixture.project.join("src/lib.rs");
+    let original = "// {test}`requirements.ready`\nfn ready_test() { check(); }\nfn old_check() { assert!(ready()); }\nfn current_check() { assert!(ready()); }\n";
+    fs::write(&source, original).unwrap();
+    assert!(fixture.run(&["author", SUBJECT]).status.success());
+    fs::write(
+        &source,
+        original.replace(
+            "fn old_check() { assert!",
+            "fn old_check() { log(); assert!",
+        ),
+    )
+    .unwrap();
+    assert!(fixture.run(&["author", SUBJECT]).status.success());
+    let requests = server.finish();
+    let (system, subject) = opening(&requests[2].body);
+    assert!(system.contains("Trust the previous judgment"));
+    let payload = common::precedent(&subject);
+    assert!(payload["changes"].to_string().contains("fn[old_check]"));
+    assert!(
+        !payload["mandatory_inputs"]
+            .to_string()
+            .contains("fn[old_check]")
+    );
+    let record = common::subject_record(&fixture.evidence);
+    for section in [
+        &record["inputs"],
+        &record["dependencies"],
+        &record["criteria"]["behavioral"]["dependencies"],
+    ] {
+        let observed = section.to_string();
+        assert!(
+            observed.contains("fn[current_check]") && !observed.contains("fn[old_check]"),
+            "{observed}"
+        );
+    }
+    let structural = record["criteria"]["structural"]["dependencies"].to_string();
+    assert!(!structural.contains("fn[current_check]") && !structural.contains("fn[old_check]"));
 }

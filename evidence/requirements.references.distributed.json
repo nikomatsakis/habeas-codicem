@@ -1,7 +1,7 @@
 {
   "requirement": "A requirement MAY be distributed: it states obligations that each of many sites\nin the sources must uphold on its own, such as a convention every validation\nfunction follows, and MAY also state obligations that particular code carries\nout, which that code implements with `{impl}`. A `{req}` body declares a distributed requirement\nby containing one or more nested query directives: `:::{sites} <name>` for a\nsite query, which finds the places the obligation applies, or\n`:::{violations} <name>` for a violation query, which finds constructs likely to\nbreak it. A requirement with a violation query MUST also have a site query.\nQuery names MUST be single identifier segments under\n{cite}`requirements.ci.identifiers`, unique within the requirement. A query\ndirective outside a `{req}` body MUST be a validation error. Each query body\nMUST be one fenced `yaml` code block containing a mapping with only these keys:\n\n- `language`, required: the name of an outline profile with a grammar under\n  {cite}`requirements.references.outlines`: `rust`, `python`, `typescript`,\n  `tsx`, `css`, `markdown`, `toml`, or `yaml`.\n- `paths`, optional: project-relative files or directories. Only sources at or\n  under one of them are searched; without it, every source of the language is.\n- `exclude`, optional: project-relative files or directories whose sources are\n  not searched, even under `paths`.\n- `rule`, required, with optional `utils` and `constraints`: an ast-grep rule\n  core in the syntax of Habeas's pinned `ast-grep-config` version, matched\n  against the language's pinned grammar.\n- `within`, required for violation queries and not allowed for site queries:\n  the name of a site query in the same requirement.\n- `match` and `no_match`, required: nonempty lists of source snippets in the\n  query's language. Each `match` snippet MUST contain at least one match of the\n  query, and each `no_match` snippet none, where a violation query counts only matches inside a site of its `within` query in the same snippet.\n\nValidation MUST report a query whose body is not such a mapping, whose rule does\nnot compile, whose `within` names no site query of the requirement, a violation query without `within`, or one of whose snippets fails to parse or has the wrong match result, and a site query\nthat matches nothing in the project. Queries MUST search exactly the sources\nreference discovery considers under {cite}`requirements.references.discovery`, in\ntheir original text.\n\nA match's site MUST be the innermost outline node, under\n{cite}`requirements.references.outlines`, whose range contains the match; for a violation query, it MUST instead be the innermost site of its `within` query that contains the match, and a match inside none of that query's\nsites MUST be discarded. A requirement's sites MUST be the distinct sites of all\nits queries' matches. Each site MUST have a site review under\n{cite}`requirements.references.site_review`, and needs no reference to the\nrequirement.\nUpgrading `ast-grep-config` MAY change matches and MUST be treated as a\ndeliberate change. The book MUST render each query directive as a badge\nnaming its kind and name, followed by its code block.",
   "determination": true,
-  "rationale": "structural: The only structural obligation in `requirements.references.distributed` is the dependency on a specific, pinned ast-grep version. Quoted clauses: \"an ast-grep rule core in the syntax of Habeas's pinned `ast-grep-config` version\" and \"Upgrading `ast-grep-config` MAY change matches and MUST be treated as a deliberate change.\" An implementation could depend on a different rule engine, or on an unpinned range of `ast-grep-config`. Both would break these clauses while keeping other behavior the same. The root `crates/trust-but-verify/Cargo.toml#table[dependencies]/pair[ast-grep-config]` declares `ast-grep-config = \"=0.51.1\"`. That is an exact pin, so an upgrade can only happen by editing the manifest on purpose. The root carries the `{impl}` marker, and the declaration itself is the evidence, not just the comment.\n\nThe other clauses state behavior only, so a different implementation could meet them equally well. They are:\n- query directive validation;\n- the allowed keys and the snippet match and no_match checks;\n- reporting of validation errors;\n- the search scope matching reference discovery;\n- innermost-site selection;\n- violation sites being restricted to the `within` query's sites;\n- the site-review requirement;\n- badge rendering.\n\nHow the code is factored to produce these results is a free choice, and `requirements.references.outlines` and `requirements.references.site_review` are cited for context only. No further implementation roots are needed.\n\nbehavioral: I found no unacknowledged test-adequacy gap for `requirements.references.distributed`. All 14 reviewed tests are marked `{test}` for it. Each obligation I derived maps to a test with assertions:\n\n- **Query naming.** `src/sites.rs#mod[tests]/fn[malformed_queries_are_reported_each_on_its_own]` asserts these errors:\n  - A name with a dot (`bad.name`) must be a single identifier segment.\n  - A duplicate name (`twice`) is reported as declared more than once.\n  - A `{sites}` directive outside a `{req}` body is a validation error. The same test shows a literal query inside a code fence is ignored.\n- **Query body.** `src/structural.rs#mod[tests]/fn[query_bodies_require_exactly_one_yaml_fence_and_no_other_content]` covers body shape:\n  - Each missing required key (`language`, `rule`, `match`, `no_match`) is reported.\n  - Non-mapping YAML is rejected.\n  - Both backtick and `~~~` yaml fences are accepted.\n  - Wrong info strings, multiple fences, surrounding prose and bare YAML are rejected.\n  - Unknown keys are covered by the `fix` case in `malformed_queries_are_reported_each_on_its_own`.\n- **Violation and site queries.** Several tests cover the `within` rules:\n  - `malformed_queries_are_reported_each_on_its_own` covers a violation query with no `within`, a `within` naming a missing query, and `within` on a site query.\n  - `within_cannot_name_another_violation_query` covers `within` naming a violation query.\n  - `a_violation_query_needs_a_site_query` covers a violation query in a requirement with no site query.\n- **Rule and compilation.** `malformed_queries_are_reported_each_on_its_own` and `a_violation_query_needs_a_site_query` assert `invalid ast-grep rule`. `src/structural.rs#mod[tests]/fn[rules_compile_for_every_grammar_and_report_invalid_input]` compiles a rule for each of the eight grammars. It also checks that unknown languages, a missing `rule`, extra keys and invalid rules are rejected. `declared_queries_apply_their_utils_and_constraints` shows `utils` and `constraints` change the results.\n- **Snippets.** Several tests cover `match` and `no_match`:\n  - `malformed_queries_are_reported_each_on_its_own` covers an empty `no_match` list, an unparsable snippet, and a `match` snippet with no match.\n  - `snippets_must_have_the_expected_matches_counting_violations_within_sites` shows a violation outside a site does not count, and a `match` snippet with no match is reported.\n  - `a_violation_query_needs_a_site_query` asserts an empty `match` list is reported.\n- **Empty site query.** `malformed_queries_are_reported_each_on_its_own` asserts the error that a site query matches nothing in the project.\n- **Search scope.** Two tests cover which files are searched:\n  - `query_paths_include_named_files_and_directory_descendants_and_apply_exclude` covers `paths` with a directory and a file, plus `exclude`.\n  - `declared_queries_share_discovery_exclusions_and_filter_source_language` shows `target`, `book`, `evidence` and `.git` are skipped. It also shows other-language files are skipped and untracked files are included.\n- **Site ownership.** Several tests cover which outline node owns a match:\n  - `src/sites.rs#mod[tests]/fn[sites_are_the_innermost_nodes_of_site_matches_and_violations_within_them]` covers the innermost outline node, the merge of several queries into one site (`checkers` and `panics`), and a nested site. A panic outside every site produces no site.\n  - `violations_belong_to_the_innermost_containing_site` covers a violation's innermost containing site.\n  - `src/structural.rs#mod[tests]/fn[matches_belong_to_the_innermost_node_or_comment_owner]` and `src/outline_items.rs#mod[tests]/fn[search_ranges_resolve_to_comment_owners_or_the_common_enclosing_item]` cover the range-to-node mapping.\n- **Site review.** `sites_are_the_innermost_nodes_of_site_matches_and_violations_within_them` asserts a `missing site review` error for each site. The review's own checks belong to `requirements.references.site_review`.\n- **Book rendering.** `src/lib.rs#mod[tests]/fn[query_directives_render_as_badges_followed_by_their_code_blocks]` asserts a badge naming the kind and name, followed by the code block, with the raw directive markers removed. A literal directive in a code fence stays unchanged.\n\nTwo obligations have no direct test, and I treated neither as a gap:\n\n- **Upgrading `ast-grep-config` is a deliberate change.** This is a process obligation with no observable behaviour.\n- **A site needs no reference.** Reference coverage is judged elsewhere, and I found no deterministic check that would require one. I did not find a test asserting this directly, so it rests on that search.\n\nThe discovery, outline and site-review requirements are cited as context, so I did not reassess their tests.",
+  "rationale": "structural: The earlier judgment still holds. The only structural obligation in `requirements.references.distributed` is the pinned `ast-grep-config` dependency. The clauses are \"an ast-grep rule core in the syntax of Habeas's pinned `ast-grep-config` version\" and \"Upgrading `ast-grep-config` MAY change matches and MUST be treated as a deliberate change.\" The root `crates/trust-but-verify/Cargo.toml#table[dependencies]/pair[ast-grep-config]` still declares `ast-grep-config = \"=0.51.1\"`. That is an exact pin, so an upgrade needs a deliberate manifest edit. The root still carries the `{impl}` marker for `requirements.references.distributed`.\n\nThe only change is that `requirements.references.site_review` was consulted as context. The old rationale used it only as a behavioral cross-reference, and the current text of `requirements.references.distributed` states the same site-review obligation in the same way. Nothing in the site-review text adds a structural obligation for this requirement or weakens the pin. The other clauses stay behavioral and free of implementation constraints. These are query validation, search scope, innermost-site selection, violation restriction, the site-review requirement and badge rendering. No further implementation roots are needed.\n\nbehavioral: I kept the previous judgment. Only the consulted context changed: `requirements.references.site_review`. The old rationale used it for one premise. `requirements.references.distributed` requires each site to have a site review, and `src/sites.rs#mod[tests]/fn[sites_are_the_innermost_nodes_of_site_matches_and_violations_within_them]` asserts a `missing site review` error for each site. The current `requirements.references.site_review` text still requires validation to report missing reviews, so that premise holds. The test still has that assertion.\n\nThe old rationale left the review's own content (applicability, determinations, staleness) to `requirements.references.site_review`, so edits there don't affect it. The text of `requirements.references.distributed` is unchanged from what the old rationale covered. The tests marked `{test}` for it are also unchanged. They cover query naming and body shape, `within` rules, rule compilation, snippets, empty site queries, search scope, innermost-site ownership, and badge rendering. The old rationale treated the upgrade-process obligation and the \"site needs no reference\" obligation as not directly testable. Nothing in the changed input affects either point.",
   "references": "bd8cee43679e8c58f2e4880367a65bc7ce60cc54f328e320c10abd852d2d8c74",
   "inputs": [
     {
@@ -136,8 +136,10 @@
         "assessment of whether that site upholds the requirement, recorded at",
         "`evidence/sites/<full-name>/<file>/<selector>.json`, where `<file>` and",
         "`<selector>` are encoded as under",
-        "{cite}`requirements.references.citation_review`. The review MUST use the prompt",
-        "defined by {cite}`requirements.authoring.site_prompt`. Mandatory inputs, under",
+        "{cite}`requirements.references.citation_review`. A fresh review MUST use",
+        "{cite}`requirements.authoring.site_prompt`. A stale reassessment of a prior `true` MUST apply",
+        "{cite}`requirements.authoring.stale_reassessment` to the prior reasoning about",
+        "site applicability and compliance. Mandatory inputs, under",
         "{cite}`requirements.authoring.mandatory_inputs`, MUST be the site's outline",
         "node, the requirement's complete declaration, and each declaration the",
         "requirement cites. The record MUST contain the requirement's full name, the",
@@ -248,20 +250,204 @@
       "file": "src/structural.rs",
       "item": "mod[tests]/fn[query_bodies_require_exactly_one_yaml_fence_and_no_other_content]",
       "hash": "4cbb5229d554ff7d6083dc9cdfff7a92dcdea08efa95c3d39f1c9a1adff79f1f"
-    },
-    {
-      "file": "src/sites.rs",
-      "item": "mod[tests]/const[RULE]",
-      "hash": "8c62cdf96b56f5b848f934ae06c318941ffa1b6927e8a4f5ccfff45000085a62"
-    },
-    {
-      "file": "src/sites.rs",
-      "item": "mod[tests]/const[SOURCE]",
-      "hash": "294d97b4fdf0774e138ef651acebe1b1b3af91cd421597570d403332b0a5fcb9"
     }
   ],
-  "format_version": 3,
-  "review_version": "habeas-review-v1",
+  "review_context": {
+    "attachments": [
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/Cargo.toml"
+            },
+            "selector": "table[dependencies]/pair[ast-grep-config]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/structural.rs"
+            },
+            "selector": "mod[tests]/fn[rules_compile_for_every_grammar_and_report_invalid_input]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/structural.rs"
+            },
+            "selector": "mod[tests]/fn[matches_belong_to_the_innermost_node_or_comment_owner]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/lib.rs"
+            },
+            "selector": "mod[tests]/fn[query_directives_render_as_badges_followed_by_their_code_blocks]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/outline_items.rs"
+            },
+            "selector": "mod[tests]/fn[search_ranges_resolve_to_comment_owners_or_the_common_enclosing_item]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "mod[tests]/fn[declared_queries_share_discovery_exclusions_and_filter_source_language]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "mod[tests]/fn[sites_are_the_innermost_nodes_of_site_matches_and_violations_within_them]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "mod[tests]/fn[query_paths_include_named_files_and_directory_descendants_and_apply_exclude]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "mod[tests]/fn[violations_belong_to_the_innermost_containing_site]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "mod[tests]/fn[declared_queries_apply_their_utils_and_constraints]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "mod[tests]/fn[malformed_queries_are_reported_each_on_its_own]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "mod[tests]/fn[snippets_must_have_the_expected_matches_counting_violations_within_sites]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "mod[tests]/fn[a_violation_query_needs_a_site_query]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sites.rs"
+            },
+            "selector": "mod[tests]/fn[within_cannot_name_another_violation_query]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/structural.rs"
+            },
+            "selector": "mod[tests]/fn[query_bodies_require_exactly_one_yaml_fence_and_no_other_content]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "structural": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "The earlier judgment still holds. The only structural obligation in `requirements.references.distributed` is the pinned `ast-grep-config` dependency. The clauses are \"an ast-grep rule core in the syntax of Habeas's pinned `ast-grep-config` version\" and \"Upgrading `ast-grep-config` MAY change matches and MUST be treated as a deliberate change.\" The root `crates/trust-but-verify/Cargo.toml#table[dependencies]/pair[ast-grep-config]` still declares `ast-grep-config = \"=0.51.1\"`. That is an exact pin, so an upgrade needs a deliberate manifest edit. The root still carries the `{impl}` marker for `requirements.references.distributed`.\n\nThe only change is that `requirements.references.site_review` was consulted as context. The old rationale used it only as a behavioral cross-reference, and the current text of `requirements.references.distributed` states the same site-review obligation in the same way. Nothing in the site-review text adds a structural obligation for this requirement or weakens the pin. The other clauses stay behavioral and free of implementation constraints. These are query validation, search scope, innermost-site selection, violation restriction, the site-review requirement and badge rendering. No further implementation roots are needed."
+      },
+      "behavioral": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "I kept the previous judgment. Only the consulted context changed: `requirements.references.site_review`. The old rationale used it for one premise. `requirements.references.distributed` requires each site to have a site review, and `src/sites.rs#mod[tests]/fn[sites_are_the_innermost_nodes_of_site_matches_and_violations_within_them]` asserts a `missing site review` error for each site. The current `requirements.references.site_review` text still requires validation to report missing reviews, so that premise holds. The test still has that assertion.\n\nThe old rationale left the review's own content (applicability, determinations, staleness) to `requirements.references.site_review`, so edits there don't affect it. The text of `requirements.references.distributed` is unchanged from what the old rationale covered. The tests marked `{test}` for it are also unchanged. They cover query naming and body shape, `within` rules, rule compilation, snippets, empty site queries, search scope, innermost-site ownership, and badge rendering. The old rationale treated the upgrade-process obligation and the \"site needs no reference\" obligation as not directly testable. Nothing in the changed input affects either point."
+      }
+    }
+  },
   "dependencies": [
     {
       "Node": [
@@ -325,7 +511,7 @@
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "8e253e14f78364c3341484355084a506b5b53d731c542b8a235d92649ba6f26f"
+          "value": "a50ff9b5778e3a1a5fd9bfd63a35363f6aa2aaafc5af995a5da906bd5e2fdee6"
         }
       ]
     },
@@ -343,18 +529,6 @@
         {
           "scheme": "toml-structural-v1:own-v1",
           "value": "3e3990bf5deef9d8fe686ad7c01c7f48987f4a98d91453fd08f26050b63269ae"
-        }
-      ]
-    },
-    {
-      "OutgoingEdges": [
-        {
-          "Requirement": "requirements.references.distributed"
-        },
-        "Implements",
-        {
-          "scheme": "node-path-set-sha256-v1",
-          "value": "3be3e9a3339c78f7f3b592c290642aa4da0ff40379ce6d62c99b1ebf6ff2bb31"
         }
       ]
     },
@@ -595,56 +769,12 @@
           "value": "4cbb5229d554ff7d6083dc9cdfff7a92dcdea08efa95c3d39f1c9a1adff79f1f"
         }
       ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/sites.rs"
-            },
-            "selector": "mod[tests]/const[RULE]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "8c62cdf96b56f5b848f934ae06c318941ffa1b6927e8a4f5ccfff45000085a62"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/sites.rs"
-            },
-            "selector": "mod[tests]/const[SOURCE]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "294d97b4fdf0774e138ef651acebe1b1b3af91cd421597570d403332b0a5fcb9"
-        }
-      ]
-    },
-    {
-      "OutgoingEdges": [
-        {
-          "Requirement": "requirements.references.distributed"
-        },
-        "Tests",
-        {
-          "scheme": "node-path-set-sha256-v1",
-          "value": "91746ffe3d693408a7695076ba60863352856b5629d1719790276c90818cb4fc"
-        }
-      ]
     }
   ],
+  "format_version": 3,
+  "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "d84ecd0571df9d6bb16fec78e1a9ebd167b1f249dcfaef340ff4ceae1c92ce44",
-    "behavioral": "5f1104799883c9293edfc1364a04cae44657f32fa571918289d6735682707d79"
+    "structural": "69bc04603390b108c2472b59cd8c963d26a21e0b5dcb164fbbcce2edf5cea919",
+    "behavioral": "faaae76da7b4c6c622ecc6b9c1b171fb335edcf746b585c6d30e158121337e9c"
   }
 }

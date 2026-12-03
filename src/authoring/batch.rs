@@ -134,6 +134,7 @@ async fn run_batch(
         &root,
         &inspection,
         subjects,
+        options.force,
         &config,
         policy,
         &mut progress,
@@ -250,7 +251,17 @@ pub(super) async fn finish_corrections(
             _ = &mut interrupt => { outcome.cancelled = true; break; }
             _ = tokio::task::yield_now() => {}
         }
-        round = assess_round(root, &inspection, retry, config, policy, progress, outcome).await?;
+        round = assess_round(
+            root,
+            &inspection,
+            retry,
+            false,
+            config,
+            policy,
+            progress,
+            outcome,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -260,6 +271,7 @@ async fn assess_round(
     root: &Path,
     inspection: &RepositoryInspection,
     subjects: Vec<AuthoringSubject>,
+    force: bool,
     config: &config::ResolvedAuthoringConfig,
     policy: AssessmentPolicy,
     progress: &mut BatchProgress,
@@ -310,6 +322,7 @@ async fn assess_round(
                     &subject,
                     &config,
                     policy,
+                    force,
                     cancellation,
                     first_conversation_finished,
                 )

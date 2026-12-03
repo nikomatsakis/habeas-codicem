@@ -12,6 +12,7 @@ pub(super) async fn assess(
     policy: AssessmentPolicy,
 ) -> io::Result<Assessment> {
     let domain = sources.domain.clone();
+    let previous = sources.previous.clone();
     let first = route(root, subject, config, sources, usage).await?;
     if policy == AssessmentPolicy::Once || first.determination == Judgment::False {
         return Ok(first);
@@ -21,7 +22,10 @@ pub(super) async fn assess(
     usage.record.attempts.push(log.path.clone());
     usage.save()?;
     let result = match subject.domain_sources(domain.clone()) {
-        Ok(sources) => route(root, subject, config, sources, &mut log).await,
+        Ok(mut sources) => {
+            sources.previous = previous;
+            route(root, subject, config, sources, &mut log).await
+        }
         Err(error) => Err(error),
     };
     let second = finish_followup(log, "adaptive confirmation", result)?;
@@ -45,6 +49,7 @@ async fn route(
         return attempt(root, subject, config, sources, usage, &state, "gpt-6.1-sol").await?;
     }
     let domain = sources.domain.clone();
+    let previous = sources.previous.clone();
     let first = attempt(
         root,
         subject,
@@ -77,7 +82,8 @@ async fn route(
     };
     usage.record.routing_reason = Some(reason);
     usage.save()?;
-    let sources = subject.domain_sources(domain.clone())?;
+    let mut sources = subject.domain_sources(domain.clone())?;
+    sources.previous = previous;
     attempt(root, subject, config, sources, usage, &state, "gpt-6.1-sol").await?
 }
 

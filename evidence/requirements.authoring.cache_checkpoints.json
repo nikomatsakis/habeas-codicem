@@ -1,7 +1,7 @@
 {
   "requirement": "For backends that accept explicit cache checkpoints, when the backend and model\nsupport prompt caching, every provider request MUST place one cache checkpoint\nafter the system prompt of {cite}`requirements.authoring.prompt_parts` and\nanother at the end of its last message, so each request reuses the tool\ndefinitions and system prompt that earlier assessments of its kind sent, and\nthe conversation its own earlier requests sent. Cache checkpoints MUST NOT\nchange the content of a request.\n\nFor OpenAI, which caches matching prompt prefixes automatically, the harness\nMUST keep the system prompt and tool definitions unchanged across requests in\none conversation and replay prior conversation content in its original order.\nIt MUST NOT insert checkpoint blocks.",
   "determination": true,
-  "rationale": "structural: I found no structural obligation in `requirements.authoring.cache_checkpoints`, so it needs no implementation evidence. It has no `Implements` edges and no review roots were supplied.\n\nEach clause constrains only what a provider request contains, not how the code is built:\n- \"every provider request MUST place one cache checkpoint after the system prompt ... and another at the end of its last message\": a different builder, a post-processing pass over the request, or a different library would send the same request, so the construction is discretionary.\n- \"Cache checkpoints MUST NOT change the content of a request\": this is a property of the request content.\n- For OpenAI, \"MUST keep the system prompt and tool definitions unchanged across requests\", \"replay prior conversation content in its original order\" and \"MUST NOT insert checkpoint blocks\": these are also properties of the request. They do not prescribe a type, signature, field, library or named interface.\n\nThe requirement cites `requirements.authoring.prompt_parts` only for context. The text names no required library, algorithm, signature or delegation. Whether the requests behave as described is a behavioral question, so I left it to the behavioral criterion.\n\nbehavioral: The reviewed tests cover every behavioral obligation of `requirements.authoring.cache_checkpoints`.\n\n**Explicit-checkpoint backends (Bedrock)**\n- `tests/authoring_cli.rs#fn[claude_requests_carry_cache_checkpoints_and_record_cache_usage]` runs a two-request conversation against a caching Claude model. The second request follows a reasoning turn.\n- For every request it asserts that the system array is `[text, cachePoint]`. The system text starts with `# Task`, so the checkpoint comes right after the system prompt.\n- It asserts that the last message's final block is the checkpoint, and that the body contains exactly two `cachePoint` occurrences. That rules out extra or stale checkpoints.\n- \"Checkpoints MUST NOT change the content of a request\" is checked by comparing each cached body, with the checkpoints stripped by `without_cache_points`, against the body from a non-caching model (`fixture-uncached-model`). It also asserts that the non-caching model's body has no `cachePoint`.\n- `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[cache_checkpoints_are_requested_for_caching_models]` covers the \"backend and model support\" condition. `bedrock_caches` is true for Claude and Nova, including an ARN, and false for Llama and an unknown model. It also checks that `place_cache_checkpoints` only sets the cache option and leaves the rest of the request unchanged, including after a reasoning turn.\n- `tests/authoring_cli.rs#fn[bedrock_continues_when_the_model_refuses_a_checkpoint_after_reasoning]` covers the case where a model rejects a checkpoint after a reasoning turn. The conversation continues, and the follow-up keeps the system checkpoint but has no message checkpoint. I read this as the model not supporting a checkpoint in that situation. The requirement's conditional wording allows that reading.\n\n**OpenAI**\n- `tests/authoring_cli.rs#fn[openai_responses_replays_tool_calls_and_records_usage]` covers the unchanged-prefix obligations. Both requests have identical `instructions` and `tools`.\n- The second request's input starts with exactly the first request's input, followed by the function call and then its output, in the original order.\n- `assert_no_checkpoints` recursively rejects `cachePoint`, `cache_control` and checkpoint-typed blocks in every request.\n\nThe requirement's reference to the system prompt being the same across assessments of a kind comes from the cited `requirements.authoring.prompt_parts`. That requirement is not reassessed here. I found no unmarked relevant tests and no unresolved gaps.",
+  "rationale": "structural: I retain the earlier judgment. `requirements.authoring.cache_checkpoints` still has no `Implements` edges, and I found no structural obligation in its text. Every clause constrains the content of a provider request:\n- one checkpoint after the system prompt and another at the end of the last message;\n- checkpoints must not change request content;\n- for OpenAI, an unchanged system prompt and tool definitions, prior content replayed in its original order, and no inserted checkpoint blocks.\n\nNone of these clauses requires a particular type, signature, library, algorithm or delegation. They are behavioral properties of the requests, so the behavioral criterion covers them.\n\nThe only change is to the consulted context `requirements.authoring.prompt_parts`. I read its current text. It says each conversation sends a system prompt followed by one subject message. The system prompt must be stable across subjects within each combination of assessment kind and criterion. The old rationale cited it only to identify which system prompt the checkpoint follows. That use still holds. The current text adds no named interface or construction rule, so it creates no structural obligation here.\n\nbehavioral: I kept the previous judgment. The only change is to the consulted context `requirements.authoring.prompt_parts`. The old rationale used it for one premise: a request is a system prompt followed by a subject message, and the system prompt is stable across assessments of a kind. The current `requirements.authoring.prompt_parts` still says this. Each conversation sends a system prompt followed by one subject message, and the system prompt is stable across subjects within a kind and criterion. The old rationale also noted that this stability comes from that cited requirement and is not reassessed here.\n\nThe test assertions the old rationale relied on are unchanged. `tests/authoring_cli.rs#fn[claude_requests_carry_cache_checkpoints_and_record_cache_usage]` still checks four things:\n- The system array is `[text, cachePoint]`, and the system text starts with `# Task`.\n- The last message ends with a checkpoint.\n- The body has exactly two `cachePoint` occurrences.\n- Each cached body, with the checkpoints stripped, equals the body from the non-caching model.\n\nThe checkpoint placement still comes right after the system prompt and at the end of the last message. The other tests the old rationale covered are also unchanged:\n- `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[cache_checkpoints_are_requested_for_caching_models]`\n- `tests/authoring_cli.rs#fn[bedrock_continues_when_the_model_refuses_a_checkpoint_after_reasoning]`\n- `tests/authoring_cli.rs#fn[openai_responses_replays_tool_calls_and_records_usage]`\n\nI found nothing in the changed context that invalidates a premise or conclusion in the old rationale.",
   "references": "dd49806d441f3c03a990ecd209769a47f10d3564ff33e830b2791a44eeade05f",
   "inputs": [
     {
@@ -34,12 +34,15 @@
       "text": [
         ":::{req} prompt_parts",
         "Each assessment conversation MUST send its prompt as a system prompt followed by",
-        "one user message, the subject message, filled from the first and second text",
-        "blocks of the prompt requirement for the assessment's kind. The kinds are",
-        "structural requirement review, behavioral requirement review, distributed",
-        "requirement review, example, citation review, and site review. A system prompt MUST be the same for",
-        "every assessment of its kind, so every placeholder whose value depends on the",
-        "subject MUST be in the subject message.",
+        "one user message, the subject message. For fresh assessments the two messages",
+        "MUST use the corresponding blocks of the structural, behavioral, distributed,",
+        "example, citation, or site review template. For an assessment using precedent",
+        "the system prompt MUST give the task under {cite}`requirements.authoring.stale_reassessment`,",
+        "the acknowledgment checks under {cite}`requirements.authoring.assessment_kind.fixme`",
+        "when applicable, and the submission instructions for that criterion. The harness",
+        "MUST omit the fresh assessment task from all messages in that conversation. Within each",
+        "combination of assessment kind and criterion, the system prompt MUST be stable",
+        "across subjects. Subject-specific information belongs in the subject message.",
         ":::"
       ]
     },
@@ -62,30 +65,72 @@
       "file": "tests/authoring_cli.rs",
       "item": "fn[openai_responses_replays_tool_calls_and_records_usage]",
       "hash": "eec0229912407844fab6244fd0268fc9a8554f246029eb2539c7548881e7c7d1"
-    },
-    {
-      "file": "tests/authoring_cli.rs",
-      "item": "fn[bedrock_run]",
-      "hash": "da7d4cbb28e1fafc479c9556b2c960870889a88e668f77f32eb0a97a91b87bc4"
-    },
-    {
-      "file": "tests/authoring_cli.rs",
-      "item": "fn[without_cache_points]",
-      "hash": "b0e3d7fe938ab29f5d6db894480f7fa86aff7baebbfc8da9e77fd6d41498b576"
-    },
-    {
-      "file": "tests/authoring_cli.rs",
-      "item": "fn[openai_responses_replays_tool_calls_and_records_usage]/fn[assert_no_checkpoints]",
-      "hash": "102ef203f460d3cdf20cc04e01a2f772d5d9e6f156fc3d76d2be5f03d1ebfc62"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/providers.rs",
-      "item": "fn[place_cache_checkpoints]",
-      "hash": "1bd374236f1d2d044db29487bd189021b26258577e99329fb425c0a8ff8b397a"
     }
   ],
-  "format_version": 3,
-  "review_version": "habeas-review-v1",
+  "review_context": {
+    "attachments": [
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[cache_checkpoints_are_requested_for_caching_models]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[claude_requests_carry_cache_checkpoints_and_record_cache_usage]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[bedrock_continues_when_the_model_refuses_a_checkpoint_after_reasoning]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[openai_responses_replays_tool_calls_and_records_usage]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "structural": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "I retain the earlier judgment. `requirements.authoring.cache_checkpoints` still has no `Implements` edges, and I found no structural obligation in its text. Every clause constrains the content of a provider request:\n- one checkpoint after the system prompt and another at the end of the last message;\n- checkpoints must not change request content;\n- for OpenAI, an unchanged system prompt and tool definitions, prior content replayed in its original order, and no inserted checkpoint blocks.\n\nNone of these clauses requires a particular type, signature, library, algorithm or delegation. They are behavioral properties of the requests, so the behavioral criterion covers them.\n\nThe only change is to the consulted context `requirements.authoring.prompt_parts`. I read its current text. It says each conversation sends a system prompt followed by one subject message. The system prompt must be stable across subjects within each combination of assessment kind and criterion. The old rationale cited it only to identify which system prompt the checkpoint follows. That use still holds. The current text adds no named interface or construction rule, so it creates no structural obligation here."
+      },
+      "behavioral": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "I kept the previous judgment. The only change is to the consulted context `requirements.authoring.prompt_parts`. The old rationale used it for one premise: a request is a system prompt followed by a subject message, and the system prompt is stable across assessments of a kind. The current `requirements.authoring.prompt_parts` still says this. Each conversation sends a system prompt followed by one subject message, and the system prompt is stable across subjects within a kind and criterion. The old rationale also noted that this stability comes from that cited requirement and is not reassessed here.\n\nThe test assertions the old rationale relied on are unchanged. `tests/authoring_cli.rs#fn[claude_requests_carry_cache_checkpoints_and_record_cache_usage]` still checks four things:\n- The system array is `[text, cachePoint]`, and the system text starts with `# Task`.\n- The last message ends with a checkpoint.\n- The body has exactly two `cachePoint` occurrences.\n- Each cached body, with the checkpoints stripped, equals the body from the non-caching model.\n\nThe checkpoint placement still comes right after the system prompt and at the end of the last message. The other tests the old rationale covered are also unchanged:\n- `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[cache_checkpoints_are_requested_for_caching_models]`\n- `tests/authoring_cli.rs#fn[bedrock_continues_when_the_model_refuses_a_checkpoint_after_reasoning]`\n- `tests/authoring_cli.rs#fn[openai_responses_replays_tool_calls_and_records_usage]`\n\nI found nothing in the changed context that invalidates a premise or conclusion in the old rationale."
+      }
+    }
+  },
   "dependencies": [
     {
       "Node": [
@@ -116,7 +161,7 @@
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "f439e7250b0f9d9a21459c0f722aca493f4a02f34cf7b32261965f50ec973448"
+          "value": "10b0a15487bc0851011276f1d4e54ba12e7fd36b096b5e5bda5bb3a78546ce8b"
         }
       ]
     },
@@ -199,78 +244,12 @@
           "value": "f57589b2e5b4f8c6b27ed9a4b5eeef341b62db04398c059076185cee372271f3"
         }
       ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "tests/authoring_cli.rs"
-            },
-            "selector": "fn[bedrock_run]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "da7d4cbb28e1fafc479c9556b2c960870889a88e668f77f32eb0a97a91b87bc4"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "tests/authoring_cli.rs"
-            },
-            "selector": "fn[without_cache_points]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "b0e3d7fe938ab29f5d6db894480f7fa86aff7baebbfc8da9e77fd6d41498b576"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "tests/authoring_cli.rs"
-            },
-            "selector": "fn[openai_responses_replays_tool_calls_and_records_usage]/fn[assert_no_checkpoints]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "102ef203f460d3cdf20cc04e01a2f772d5d9e6f156fc3d76d2be5f03d1ebfc62"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/providers.rs"
-            },
-            "selector": "fn[place_cache_checkpoints]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "1bd374236f1d2d044db29487bd189021b26258577e99329fb425c0a8ff8b397a"
-        }
-      ]
     }
   ],
+  "format_version": 3,
+  "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "1768169bc50244eb263ced8350bde6a4dbb25974769b9aace18795a5e6e162cc",
-    "behavioral": "c8ef444003d2eb692f74ffabcaaba3eb655e748ac2344873fa07960392248be8"
+    "structural": "32fa7b79657e9ec1e07f458031b3b6d193003d92739339c2c738836f126d9cea",
+    "behavioral": "f0772cd9741ccbd1da4d95209a66881cc621d7190379cd120cb3c7eba8455662"
   }
 }

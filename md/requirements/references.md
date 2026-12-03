@@ -178,8 +178,10 @@ other than a citation of `habeas:util` under {cite}`requirements.references.util
 MUST have a citation review: an assessment of that item's citations, recorded at
 `evidence/citations/<file>/<selector>.json`, where `<file>` is the item's
 project-relative path, `<selector>` is its outline selector with every `/` and
-`%` percent-encoded, and the root node uses `_root`. The review MUST use the
-prompt defined by {cite}`requirements.authoring.citation_prompt`. For citations
+`%` percent-encoded, and the root node uses `_root`. A fresh review MUST use
+{cite}`requirements.authoring.citation_prompt`. A stale reassessment of a prior `true` MUST apply
+{cite}`requirements.authoring.stale_reassessment` to the prior rationale for
+the item's citations. For citations
 of project requirements and examples, the reviewer MUST assess whether the item
 should be re-checked or kept in sync when the cited definition changes, and
 whether the reference procedure of
@@ -584,8 +586,10 @@ Every site of a distributed requirement under
 assessment of whether that site upholds the requirement, recorded at
 `evidence/sites/<full-name>/<file>/<selector>.json`, where `<file>` and
 `<selector>` are encoded as under
-{cite}`requirements.references.citation_review`. The review MUST use the prompt
-defined by {cite}`requirements.authoring.site_prompt`. Mandatory inputs, under
+{cite}`requirements.references.citation_review`. A fresh review MUST use
+{cite}`requirements.authoring.site_prompt`. A stale reassessment of a prior `true` MUST apply
+{cite}`requirements.authoring.stale_reassessment` to the prior reasoning about
+site applicability and compliance. Mandatory inputs, under
 {cite}`requirements.authoring.mandatory_inputs`, MUST be the site's outline
 node, the requirement's complete declaration, and each declaration the
 requirement cites. The record MUST contain the requirement's full name, the

@@ -112,6 +112,27 @@ pub(crate) fn criterion(path: &Path, subject: Value, name: &str) -> io::Result<O
     })
 }
 
+/// Authoring can use an accepted independent criterion before its sibling exists.
+pub(crate) fn review_history(path: &Path, value: Value, node: &HabeasNode) -> io::Result<Review> {
+    read_snapshot(path, value, |subject| {
+        let Some(members) = files(subject)?.filter(|members| members.len() == 1) else {
+            return decode(&expand(path, subject.clone())?, node);
+        };
+        let mut history = if subject.get("determination").is_some() {
+            decode(&expand(path, subject.clone())?, node)?
+        } else {
+            Record::new(None, Vec::new(), json!({}))
+        };
+        for (name, hash) in members {
+            let member = load(path, name, hash)?;
+            let record: Review = serde_json::from_value(member.clone())?;
+            serde_json::from_value::<AssessmentResult>(record.output)?.evidence()?;
+            history.output["criteria"][name] = member;
+        }
+        Ok(history)
+    })
+}
+
 /// Restore the portable subject representation consumed by validators and stdout.
 pub(crate) fn expand(path: &Path, value: Value) -> io::Result<Value> {
     if files(&value)?.is_none() {
@@ -363,6 +384,17 @@ pub(crate) fn store(
     aggregate.output["determination"] = judgment.to_value();
     aggregate.output["rationale"] = json!(rationale);
     aggregate.output["criteria"] = criteria;
+    if let Some(context) = aggregate.output.get_mut("review_context") {
+        // An independent SDK write supplies its own result without an authoring decision.
+        for field in ["decisions", "fresh"] {
+            if let Some(entries) = context.get_mut(field).and_then(Value::as_object_mut) {
+                entries.remove(name);
+            }
+        }
+        if let Some(reused) = context.get_mut("reused").and_then(Value::as_array_mut) {
+            reused.retain(|entry| entry != name);
+        }
+    }
     aggregate
         .output
         .as_object_mut()
@@ -470,7 +502,11 @@ mod tests {
 
         // A bundled predecessor keeps its precise observations on the first
         // independent write, even though its historical fingerprint is stale.
-        let bundle = expand(&path, load_subject()).unwrap();
+        let mut bundle = expand(&path, load_subject()).unwrap();
+        bundle["review_context"] = json!({
+            "decisions":{"structural":{"decision":"retained"},"behavioral":{"decision":"overturned"}},
+            "reused":["structural","behavioral"]
+        });
         write_atomic(&path, &bundle).unwrap();
         fs::remove_dir_all(directory(&path)).unwrap();
         graph
@@ -479,6 +515,12 @@ mod tests {
             .unwrap();
         assert_eq!(fs::read(file).unwrap(), bytes);
         assert_eq!(load_subject()["determination"], json!({"FIXME":["#12"]}));
+        let context = &load_subject()["review_context"];
+        assert_eq!(
+            context["decisions"],
+            json!({"structural":{"decision":"retained"}})
+        );
+        assert_eq!(context["reused"], json!(["structural"]));
     }
 
     // {test}`requirements.sdk.habeas.evidence_conversion.atomic`

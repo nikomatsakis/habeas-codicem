@@ -188,13 +188,14 @@ information needed for requirement, example, citation, and site reviews.
 | Information retained | Purpose |
 | --- | --- |
 | Recorded subject identity and text, determination, and rationale | Identify the review and its answer. |
+| Previous criterion judgment, retained or overturned decision, and explanation for a completed assessment using precedent | Trace how changed evidence bears on the previous reasoning under {cite}`requirements.authoring.persistence`. |
 | Corrections from a failed requirement or example assessment | Preserve actionable findings under {cite}`requirements.authoring.corrections`. |
 | Reference-set digests | Detect changes to the references supporting it. |
 | Citation roles and commentary | Preserve the citation's reviewed meaning. |
 | Site queries and applicability | Preserve the scope and outcome of a site review. |
 | Recorded input information | Check the inputs applicable to that review kind. |
 
-Older negative records without a correction list MUST remain readable.
+Older records without a reassessment decision and older negative records without a correction list MUST remain readable.
 Correction lists describe findings from the recorded assessment. Loading a record
 MUST NOT execute its corrections.
 

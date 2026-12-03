@@ -18,6 +18,7 @@ use tempfile::TempDir;
 struct Requests {
     subjects: Vec<String>,
     conversations: Vec<(String, Value)>,
+    structural_requests: Vec<Value>,
     active: usize,
     peak: usize,
     first_pair_overlapped: bool,
@@ -176,8 +177,27 @@ fn serve(
         .and_then(|message| message["content"].as_str())
         .unwrap();
     // These batch scenarios script one behavioral outcome per ordinary requirement.
-    if prompt.contains("# Review roots") {
-        let body = json!({"model":"fixture-model","created_at":"2026-01-01T00:00:00Z","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"submit_result","arguments":{"result":{"status":"success","rationale":"Structural review complete."}}}}]},"done":true,"done_reason":"stop","prompt_eval_count":0,"eval_count":0}).to_string();
+    let system = request["messages"][0]["content"]
+        .as_str()
+        .unwrap_or_default();
+    if system.starts_with("Does each tracking issue")
+        || prompt.contains("# Review roots")
+        || request["messages"][0]["content"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("Reassess structural properties"))
+    {
+        let result = if system.starts_with("Does each tracking issue") {
+            json!([{"issue":"example/queue#125","related":true,"rationale":"Tracks the zero-capacity gap."}])
+        } else {
+            requests
+                .0
+                .lock()
+                .unwrap()
+                .structural_requests
+                .push(request.clone());
+            json!({"status":"success","rationale":"Structural review complete."})
+        };
+        let body = json!({"model":"fixture-model","created_at":"2026-01-01T00:00:00Z","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"submit_result","arguments":{"result":result}}}]},"done":true,"done_reason":"stop","prompt_eval_count":0,"eval_count":0}).to_string();
         write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         return;
     }
@@ -291,6 +311,11 @@ fn serve(
         (Behavior::MixedJudgments, "requirement requirements.beta") => json!({"FIXME": ["#123"]}),
         (Behavior::ClosedIssueIsFalse, _) if prompt.contains("\"state\": \"closed\"") => {
             json!(false)
+        }
+        (Behavior::ClosedIssueIsFalse, _)
+            if system.contains("Revisit the recorded acknowledged gaps") =>
+        {
+            json!({"FIXME":["example/queue#125"]})
         }
         _ => json!(true),
     };
@@ -595,6 +620,7 @@ raise SystemExit(process.returncode if process.returncode >= 0 else 128 - proces
     }
 }
 
+// {test}`requirements.authoring.assessment_kind.current_criterion`
 // {test}`requirements.authoring.batch`
 // {test}`requirements.authoring.concurrency`
 // {test}`requirements.authoring.usage_storage`
@@ -605,6 +631,7 @@ raise SystemExit(process.returncode if process.returncode >= 0 else 128 - proces
 // {test}`requirements.authoring.refresh`
 // {test}`requirements.authoring.persistence`
 #[test]
+// {test}`requirements.authoring.prompt_parts`
 fn batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inputs() {
     let server = Server::start(true, None);
     let fixture = Fixture::new(&server.endpoint, Some(2));
@@ -712,7 +739,26 @@ fn batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inp
         implementation_change.status.success(),
         "{implementation_change:?}"
     );
-    assert_eq!(server.subjects().len(), 7);
+    let requests = server.requests.0.lock().unwrap();
+    let structural = requests.structural_requests.last().unwrap();
+    let system = structural["messages"][0]["content"].as_str().unwrap();
+    let subject = structural["messages"][1]["content"].as_str().unwrap();
+    assert!(system.contains("Reassess structural properties") && system.contains("submit_result"));
+    assert!(
+        !system.contains("Assess whether implementation roots")
+            && !system.contains("requirements.alpha")
+    );
+    assert!(
+        subject.contains("requirements.alpha") && subject.contains("Structural review complete.")
+    );
+    drop(requests);
+    // Only the structural criterion used the edited implementation. The fixture
+    // counts behavioral conversations and answers structural requests separately.
+    assert_eq!(server.subjects().len(), 6);
+    assert_eq!(
+        fixture.evidence("requirements.alpha")["review_context"]["reused"],
+        json!(["behavioral"])
+    );
     fs::write(
         &source,
         fs::read_to_string(&source).unwrap().replace(
@@ -738,7 +784,7 @@ fn batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inp
         "{}",
         String::from_utf8_lossy(&updated.stderr)
     );
-    assert_eq!(server.subjects().len(), 8);
+    assert_eq!(server.subjects().len(), 7);
     assert_eq!(
         server.subjects().last().unwrap(),
         "requirement requirements.alpha"
@@ -1269,12 +1315,17 @@ fn assert_interruption_stops_the_batch(overlap: bool, concurrency: usize) {
             .count(),
         1
     );
-    let finished = fs::read_dir(fixture.project.join("evidence"))
+    let written: Vec<_> = fs::read_dir(fixture.project.join("evidence"))
         .unwrap()
-        .next()
-        .unwrap()
-        .unwrap();
-    let record: Value = serde_json::from_slice(&fs::read(finished.path()).unwrap()).unwrap();
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_type().unwrap().is_file())
+        .collect();
+    assert_eq!(
+        written.len(),
+        1,
+        "only the finished assessment wrote evidence"
+    );
+    let record: Value = serde_json::from_slice(&fs::read(written[0].path()).unwrap()).unwrap();
     assert_eq!(record["corrections"][0]["kind"], "add_reference");
     // The assessment running at the interruption is cancelled without writing.
     assert!(
@@ -1302,11 +1353,6 @@ fn assert_interruption_stops_the_batch(overlap: bool, concurrency: usize) {
         assert!(screen.contains(&expected), "missing {expected}: {screen}");
     }
     assert!(!screen.contains("100%"), "{screen}");
-    let written = fs::read_dir(fixture.project.join("evidence"))
-        .unwrap()
-        .filter(|entry| entry.as_ref().unwrap().file_type().unwrap().is_file())
-        .count();
-    assert_eq!(written, 1, "only the finished assessment wrote evidence");
 }
 
 // {test}`requirements.authoring.batch`
@@ -1759,6 +1805,75 @@ fn site_reviews_are_authored_by_requirement_and_orphans_deleted_by_all() {
     assert!(review.exists());
 }
 
+// {test}`requirements.authoring.stale_inputs`
+// {test}`requirements.authoring.prompt_parts`
+// {test}`requirements.references.site_review`
+#[test]
+fn stale_site_and_citation_reviews_identify_their_inputs_and_prior_judgment() {
+    let server = Server::start(false, None);
+    let fixture = Fixture::new(&server.endpoint, None);
+    let book = fixture.project.join("md/requirements.md");
+    let chapter = fs::read_to_string(&book).unwrap();
+    let declarations = format!(
+        "{chapter}\n:::::{{req}} spread\nEvery public function must return a constant.\n::::{{sites}} public\n```yaml\nlanguage: rust\nrule: {{ kind: function_item, regex: '^pub fn (left|right)' }}\nmatch: ['pub fn left() {{}}']\nno_match: ['fn left() {{}}']\n```\n::::\n:::::\n"
+    );
+    fs::write(&book, &declarations).unwrap();
+    let file = fixture.project.join("src/lib.rs");
+    let code = "// {cite}`requirements.spread`\npub fn left() {}\npub fn right() {}\n";
+    fs::write(&file, code).unwrap();
+    let run = || {
+        for id in ["sites:requirements.spread", "citations:src/lib.rs#fn[left]"] {
+            let out = fixture.run(&["author", id]);
+            assert!(out.status.success(), "{out:?}");
+        }
+    };
+    run();
+    fs::write(&file, code.replace("{}", "{ inspect(); }")).unwrap();
+    fs::write(
+        &book,
+        declarations.replace("return a constant", "return the same constant"),
+    )
+    .unwrap();
+    run();
+    let state = server.requests.0.lock().unwrap();
+    assert_eq!(state.conversations.len(), 6);
+    let mut site_prompts = Vec::new();
+    for (name, request) in &state.conversations[3..] {
+        let system = request["messages"][0]["content"].as_str().unwrap();
+        let subject = request["messages"][1]["content"].as_str().unwrap();
+        let payload: Value = common::precedent(&subject);
+        assert!(system.contains("Trust the previous judgment") && !system.contains(name));
+        assert_eq!(payload["previous_judgment"], true);
+        assert!(
+            payload["previous_rationale"]
+                .as_str()
+                .unwrap()
+                .contains(name)
+        );
+        for expected in [
+            "reviewed item",
+            "cited or governing declaration",
+            "requirements.spread",
+        ] {
+            assert!(
+                payload["changes"].to_string().contains(expected),
+                "{payload}"
+            );
+        }
+        assert!(subject.contains("same constant"));
+        if system.contains("site applicability") {
+            assert_eq!(payload["previous_applies"], true);
+            site_prompts.push(system);
+        }
+    }
+    assert_eq!(site_prompts.len(), 2);
+    assert_eq!(site_prompts[0], site_prompts[1]);
+    let record = fixture.evidence("sites/requirements.spread/src/lib.rs/fn[left]");
+    assert_eq!(record["applies"], true);
+    assert_eq!(record["queries"], json!(["public"]));
+    assert!(!record["inputs"].as_array().unwrap().is_empty());
+}
+
 // {test}`requirements.authoring.batch`
 #[test]
 // {test}`requirements.authoring.batch`
@@ -2186,6 +2301,7 @@ fn a_single_missing_or_stale_subject_is_assessed_under_default_or_explicit_missi
 // {test}`requirements.authoring.refresh`
 // {test}`requirements.authoring.invocation`
 // {test}`requirements.authoring.batch`
+// {test}`requirements.authoring.assessment_kind.invalid_evidence`
 #[test]
 fn missing_keeps_current_records_and_force_reassesses_every_selected_subject() {
     let server = Server::start(false, None);
@@ -2274,6 +2390,10 @@ fn missing_keeps_current_records_and_force_reassesses_every_selected_subject() {
         "requirement requirements.alpha"
     );
     assert_eq!(server.subjects().len(), 7);
+    let context = &fixture.evidence("requirements.alpha")["review_context"];
+    for criterion in ["structural", "behavioral"] {
+        assert_eq!(context["fresh"][criterion], "Fresh assessment requested.");
+    }
     let stdout = fixture.run(&["author", "requirements.alpha", "--stdout"]);
     assert!(
         stdout.status.success(),
@@ -2301,6 +2421,7 @@ fn missing_keeps_current_records_and_force_reassesses_every_selected_subject() {
     .unwrap();
     let repaired = fixture.run(&["author", "--all", "--missing"]);
     assert!(repaired.status.success(), "{repaired:?}");
+    assert!(String::from_utf8_lossy(&repaired.stderr).contains("invalid evidence"));
     assert_eq!(server.subjects().len(), 15);
     assert_eq!(
         fixture.evidence("requirements.alpha")["determination"],
@@ -2309,6 +2430,25 @@ fn missing_keeps_current_records_and_force_reassesses_every_selected_subject() {
 
     let report = habeas::validate_repository(&fixture.project).unwrap();
     assert!(report.errors.is_empty(), "{:?}", report.errors);
+}
+
+// {test}`requirements.authoring.assessment_kind.invalid_evidence`
+#[test]
+fn unreadable_subject_evidence_is_reported_in_named_and_batch_authoring() {
+    let server = Server::start(false, None);
+    let fixture = Fixture::new(&server.endpoint, None);
+    let path = fixture.project.join("evidence/requirements.alpha.json");
+    fs::create_dir_all(&path).unwrap();
+    for selection in ["requirements.alpha", "--all"] {
+        let output = fixture.run(&["author", selection, "--missing"]);
+        let report = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            report.contains("requirements.alpha.json")
+                && report.to_lowercase().contains("directory"),
+            "{report}"
+        );
+        assert!(path.is_dir());
+    }
 }
 
 /// The policy comes from `--policy`, then the configuration's `policy`,
@@ -2544,6 +2684,10 @@ fn initial_acknowledgments_supply_closed_and_missing_issue_states_without_source
     assert!(!user.contains("pub fn beta()"), "{user}");
 }
 
+// {test}`requirements.authoring.persistence`
+// {test}`requirements.authoring.assessment_kind.fixme`
+// {test}`requirements.authoring.prompt_parts`
+// {test}`requirements.authoring.stale_inputs`
 // {test}`requirements.ci.fixme_closed_issue`
 // {test}`requirements.cli.fixme_issues`
 // {test}`requirements.authoring.github_reads`
@@ -2607,6 +2751,86 @@ fn closing_an_acknowledged_issue_makes_the_fixme_record_stale_and_reassessed() {
     );
     let status = run(&["status"]);
     assert!(!status.contains("stale"), "{status}");
+    let chapter = fixture.project.join("md/requirements.md");
+    let before = fs::read_to_string(&chapter).unwrap();
+    fs::write(
+        &chapter,
+        before.replace(
+            ":::{req} beta\n",
+            ":::{req} beta\nPreserve the zero-capacity check.\n",
+        ),
+    )
+    .unwrap();
+    run(&["author", "requirements.beta"]);
+    let retained = fixture.evidence("requirements.beta");
+    let decision = &retained["review_context"]["decisions"]["behavioral"];
+    assert_eq!(decision["decision"], "retained");
+    assert_eq!(retained["determination"], beta["determination"]);
+    let previous_reason = decision["rationale"].as_str().unwrap();
+    let open_request = server
+        .requests
+        .0
+        .lock()
+        .unwrap()
+        .conversations
+        .last()
+        .unwrap()
+        .1
+        .clone();
+    let open_system = open_request["messages"][0]["content"].as_str().unwrap();
+    for text in [
+        "Trust the previous judgment",
+        "Revisit the recorded acknowledged gaps",
+        "Use only manual corrections",
+    ] {
+        assert!(open_system.contains(text));
+    }
+    let open_payload = common::precedent(open_request["messages"][1]["content"].as_str().unwrap());
+    assert!(
+        open_payload["changes"]
+            .to_string()
+            .contains("criterion standard")
+    );
+    let source_text = fs::read_to_string(&source).unwrap();
+    fs::write(
+        &source,
+        source_text.replace(
+            "Zero capacity is untested.",
+            "Zero capacity is untested for empty queues.",
+        ),
+    )
+    .unwrap();
+    run(&["author", "requirements.beta"]);
+    let reference_review = fixture.evidence("requirements.beta");
+    assert_eq!(
+        reference_review["review_context"]["decisions"]["behavioral"]["decision"],
+        "retained"
+    );
+    let request = server
+        .requests
+        .0
+        .lock()
+        .unwrap()
+        .conversations
+        .last()
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(request["messages"][0]["content"], open_system);
+    let payload = common::precedent(request["messages"][1]["content"].as_str().unwrap());
+    assert!(
+        payload["changes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"changed":"reference set"}))
+    );
+    assert_eq!(payload["previous_judgment"], beta["determination"]);
+    assert_eq!(payload["previous_rationale"], previous_reason);
+    assert!(
+        payload["acknowledgments"]
+            .to_string()
+            .contains("empty queues")
+    );
     let reads = github.requests();
 
     *github.state.lock().unwrap() = "closed";
@@ -2635,10 +2859,60 @@ fn closing_an_acknowledged_issue_makes_the_fixme_record_stale_and_reassessed() {
 
     run(&["author", "--all"]);
     let subjects = server.subjects();
-    assert_eq!(subjects.len(), 7, "{subjects:?}");
-    assert_eq!(subjects[6], "requirement requirements.beta");
+    assert_eq!(subjects.len(), 9, "{subjects:?}");
+    assert_eq!(subjects[8], "requirement requirements.beta");
     let beta = fixture.evidence("requirements.beta");
     assert_eq!(beta["determination"], json!(false), "{beta}");
+    assert_eq!(
+        beta["review_context"]["decisions"]["behavioral"]["previous_judgment"],
+        json!({"FIXME":["example/queue#125"]})
+    );
+    assert_eq!(
+        beta["review_context"]["decisions"]["behavioral"]["decision"],
+        "overturned"
+    );
+    let request = server
+        .requests
+        .0
+        .lock()
+        .unwrap()
+        .conversations
+        .last()
+        .unwrap()
+        .1
+        .clone();
+    let messages = &request["messages"];
+    assert!(messages[0]["content"].as_str().unwrap().contains(
+        "Revisit the recorded acknowledged gaps and the validity of each acknowledgment"
+    ));
+    let subject = messages[1]["content"].as_str().unwrap();
+    let payload: Value = common::precedent(&subject);
+    assert_eq!(
+        payload["previous_judgment"],
+        json!({"FIXME":["example/queue#125"]})
+    );
+    assert_eq!(payload["previous_rationale"], previous_reason);
+    assert!(
+        payload["changes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"tracking_issue":"example/queue#125","state":"closed"}))
+    );
+    assert!(
+        payload["changes"]
+            .to_string()
+            .contains("acknowledgment or issue state")
+    );
+    assert!(
+        payload["acknowledgments"]
+            .to_string()
+            .contains("Zero capacity is untested")
+    );
+    let system = messages[0]["content"].as_str().unwrap();
+    assert!(system.contains("submit_result") && system.contains("Reassess test adequacy"));
+    assert!(
+        !system.contains("example/queue#125") && !request.to_string().contains("Testing criteria:")
+    );
     // Issue states are supplied with inputs but never recorded.
     assert!(!beta.to_string().contains("github_issues"), "{beta}");
     for run in fixture.usage() {
@@ -2897,7 +3171,7 @@ no_match: ['// unrelated']
     assert!(first.status.success(), "{first:?}");
     let site = fixture.run(&["author", "sites:requirements.beta"]);
     assert!(site.status.success(), "{site:?}");
-    let output = fixture.run(&["author", "requirements.alpha"]);
+    let output = fixture.run(&["author", "requirements.alpha", "--force"]);
     assert!(output.status.success(), "{output:?}");
     let seen = server.subjects();
     assert_eq!(seen.len(), 6, "{seen:?} {output:?}");
@@ -2910,6 +3184,26 @@ no_match: ['// unrelated']
             "requirement requirements.alpha"
         ]
     );
+    let state = server.requests.0.lock().unwrap();
+    for (name, request) in &state.conversations[4..] {
+        let messages = &request["messages"];
+        let prior_true = name == "src/lib.rs fn[shared]";
+        assert_eq!(
+            messages[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Trust the previous judgment"),
+            prior_true
+        );
+        assert_eq!(
+            messages[1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("previous_rationale"),
+            prior_true
+        );
+    }
+    drop(state);
     assert!(seen[4..].contains(&"src/lib.rs fn[shared]".into()));
     assert!(seen[4..].contains(&"requirement requirements.alpha".into()));
     assert_eq!(
@@ -3053,6 +3347,7 @@ fn a_changed_shared_input_does_not_resume_a_paused_subject() {
 
 // {test}`requirements.authoring.reassessment`
 #[test]
+// {test}`requirements.authoring.assessment_kind.current_criterion`
 fn a_named_reference_edit_refreshes_a_definition_and_a_citation_that_read_the_same_text() {
     let server = Server::start_with(
         false,
@@ -3064,15 +3359,16 @@ fn a_named_reference_edit_refreshes_a_definition_and_a_citation_that_read_the_sa
     let fixture = Fixture::new(&server.endpoint, Some(2));
     fs::write(
         fixture.project.join("md/requirements.md"),
-        ":::{req} alpha\nCheck alpha.\n:::\n\n:::{req} beta\nCheck beta.\n:::\n",
+        ":::{req} alpha\nCheck alpha.\n:::\n\n:::{req} beta\n:test: notes.txt\nCheck beta.\n:::\n",
     )
     .unwrap();
     fs::write(fixture.project.join("src/lib.rs"), "").unwrap();
     fs::write(
         fixture.project.join("notes.txt"),
-        "Check both outcomes. {test}`requirements.beta` {cite}`requirements.beta`\n",
+        "Check both outcomes. {cite}`requirements.beta`\n",
     )
     .unwrap();
+    let mut prior_structural = Value::Null;
     for subject in [
         "requirements.beta",
         "citations:notes.txt",
@@ -3080,7 +3376,19 @@ fn a_named_reference_edit_refreshes_a_definition_and_a_citation_that_read_the_sa
     ] {
         let output = fixture.run(&["author", subject]);
         assert!(output.status.success(), "{subject}: {output:?}");
+        if subject == "requirements.beta" {
+            prior_structural = fixture.evidence(subject)["criteria"]["structural"].clone();
+        }
     }
+    let beta = fixture.evidence("requirements.beta");
+    assert!(prior_structural.is_object());
+    assert_eq!(beta["criteria"]["structural"], prior_structural);
+    assert_eq!(
+        beta["review_context"]["reused"],
+        json!(["structural"]),
+        "{}",
+        beta["review_context"]
+    );
     let seen = server.subjects();
     assert_eq!(
         &seen[..4],
