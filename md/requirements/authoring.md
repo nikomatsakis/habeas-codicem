@@ -961,8 +961,10 @@ The SDK handles submission under {cite}`requirements.sdk.graph.agent-harness.sub
 Each correction in a `Failed` submission MUST be either
 `AddReference { role, file, selector, rationale }` or `Manual { instruction, rationale }`.
 An `AddReference` proposes a missing `test` or `impl` reference from an existing
-item to the assessed definition. Its file MUST be project-relative and its
-selector MUST identify that item under {cite}`requirements.references.outline_selectors`.
+item to the assessed definition. The assessment prompt MUST instruct the model
+to propose a project-relative file and an outline selector identifying the existing
+item under {cite}`requirements.references.outline_selectors`. Applicability is
+checked before insertion under {cite}`requirements.authoring.corrections.apply.observed_item`.
 The empty selector identifies the file root. A `Manual` instruction MUST be nonempty.
 The assessment prompt MUST instruct the model to state what remains to be done.
 :::
@@ -1278,6 +1280,8 @@ unacknowledged gap. A manual instruction does not acknowledge a gap.
 Call submit_result with the chosen variant inside result until it is accepted.
 Set result.status to "success", "acknowledged_gap", or "failed".
 For a failed result, set each correction's kind to "add_reference" or "manual".
+For AddReference, use a project-relative file and an outline selector identifying
+the existing item; the empty selector names the file root.
 A rejected submission does not complete the assessment. A judgment written in your
 reply text is not accepted.
 ```
@@ -1381,6 +1385,8 @@ unacknowledged gap. A manual instruction does not acknowledge a gap.
 Call submit_result with the chosen variant inside result until it is accepted.
 Set result.status to "success", "acknowledged_gap", or "failed".
 For a failed result, set each correction's kind to "add_reference" or "manual".
+For AddReference, use a project-relative file and an outline selector identifying
+the existing item; the empty selector names the file root.
 A rejected submission does not complete the assessment. A judgment written in your
 reply text is not accepted.
 ```
