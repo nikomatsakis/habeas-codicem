@@ -1916,6 +1916,139 @@ Each assessment’s usage record MUST include its total failed provider attempts
 HC MUST use one {term}`requirements.sdk.graph.running-criteria.validator` per assessment. Its usage record MUST report that validator’s attempt and token totals under {cite}`requirements.sdk.graph.running-criteria.Validator.usage` and its failure and retry counts under {cite}`requirements.authoring.usage_requests.failures`. The record MUST distinguish partial or unavailable token measurements from complete totals and preserve the available cache and reasoning breakdowns. The assessment MUST also report elapsed time.
 :::
 
+### Authoring history
+
+:::{req} history
+Every `habeas author` invocation MUST leave versioned, ordered history in the
+per-user state directory under {cite}`requirements.configuration.state_location`.
+It MUST record the project, effective selection and invocation options, and
+stable identifiers linking the request, subject, correction round, assessment,
+criterion, provider attempt, and usage record wherever each exists. A request
+that skips every subject or fails before contacting a provider MUST retain its
+selection or failure and its actual provider-attempt count.
+
+Offline inspection MUST work after the project and temporary logs have been
+removed. It MUST distinguish completion, a completed negative judgment,
+failure, cancellation, and an interrupted or incomplete recording. A capture
+failure MUST be reported. A reader MUST be able to recognize an unfinished
+history using the last durably recorded event.
+:::
+
+:::{req} history.selection
+At each authoring inspection, including inspections on either side of an
+automatic correction, Habeas MUST record the evidence identity, prior judgment,
+observed validity, criterion class, and selection decision for each subject it
+examined. This includes subjects kept, filtered, or deferred. It MUST preserve
+all observed causes, including missing evidence, force, changes to the
+requirement, attachments, primary or discovered inputs, incompatible versions,
+and automatic corrections. Scheduling a fresh review after a false judgment
+MUST preserve the judgment and the independent reason the subject was selected.
+
+For each changed dependency the history MUST identify the dependency, its
+expected and observed fingerprints or resolution failure, and its role at the
+prior assessment. Unknown historical roles MUST remain identifiable. The
+observations MUST distinguish a previously observed current `true` becoming
+stale, another inspection of that stale record, and a stale `true` first seen
+with unknown history. They MUST preserve repeated transitions after a record
+becomes current again.
+:::
+
+:::{req} history.execution
+Habeas MUST record queue entry, start, and finish times as they occur, effective
+concurrency, and the correction-round barriers that constrain later work. It
+MUST link structural and behavioral checks, confirmations, escalations, and
+retries to their initiating events. Usage MUST identify the attempt it measures
+and the attempts included in any aggregate under
+{cite}`requirements.authoring.usage_requests`. These relationships MUST allow
+offline inspection to count independent attempts and measure overlapping
+intervals once when computing elapsed time.
+:::
+
+:::{req} history.transcript
+For each check, Habeas MUST retain its initial inventory of declarations,
+attachments, and supplied inputs with the reason for each inclusion. It MUST
+retain its effective policy, provider, model and non-secret options, harness
+and review versions, prompt and schema identities, and the actual observable
+messages, tool definitions, requests, and responses in order. Each tool call
+MUST preserve its identifier, arguments, result or error, and attempt. For
+each source observation it MUST distinguish the accessible value resolved from
+the excerpt or page actually delivered, with dependency identity, fingerprint,
+and any pagination, truncation, search selection, denial, or redaction. Each
+different observed value MUST remain retrievable after further uncommitted
+edits, subject to {cite}`requirements.authoring.history.storage`.
+
+The transcript MUST retain each submission, rejection, accepted determination,
+rationale, finding, proposed correction, and final evidence and dependencies.
+For harness-applied edits it MUST retain the originating finding, actual change
+with before and after values, and the resulting selection. Stable finding and
+request identifiers MUST be available in command output so a supervising
+agent's transcript can refer to them.
+:::
+
+:::{req} history.storage
+Habeas MUST store source-bearing transcripts separately from the metadata-only
+usage records under {cite}`requirements.authoring.usage_storage`. By default
+capture MUST stay local, outside the repository, with access restricted to the
+user. History MUST persist until explicitly removed. Its format, location, and
+procedure for inspecting, exporting a selected request with its referenced
+content, and deleting history MUST be documented. Export MUST require explicit
+user action.
+
+Capture MUST honor {cite}`requirements.authoring.read_denial`,
+{cite}`requirements.authoring.redaction`, and {cite}`requirements.authoring.credentials`.
+Only permitted, post-redaction content may be retained. Authentication headers,
+provider credentials, and hidden model reasoning MUST be excluded. Omitted,
+redacted, and unavailable portions MUST be identifiable without revealing
+their contents.
+:::
+
+:::{example} shared_helper_invalidation
+Two behavioral checks have current `true` evidence. Both discovered and read
+the same helper. An authoring inspection observes both records current. An
+uncommitted edit to the helper makes both stale. The next batch queues both,
+but is interrupted after one completes and before the other starts. Another
+inspection sees the deferred record still stale. Offline history shows two
+transitions, the shared helper and its earlier role in each, two queue entries,
+one completed reassessment, and that assessment's usage. A record already stale
+at the first observation has unknown transition history.
+{cite}`requirements.authoring.history.selection`
+{cite}`requirements.authoring.history.execution`
+:::
+
+:::{example} promoted_helper_history
+A check discovers a helper through search. A later edit changes its body and
+attaches it as a primary input. History identifies both causes and preserves
+the helper's discovered role in the earlier check. During reassessment the
+model receives one page of the helper, then a second read after another edit.
+After the checkout is removed, both reads can still be inspected with the
+source version, page, and truncation the model saw on each occasion.
+{cite}`requirements.authoring.history.selection`
+{cite}`requirements.authoring.history.transcript`
+:::
+
+:::{example} correction_history
+A completed negative judgment requests a missing reference on a test that
+already has another reference. The retained edit shows the original annotation
+and the one actually added. A second round observes the new reference set and
+queues a reassessment. The history links both rounds to the same request,
+identifies the finding that produced the edit, and preserves the first
+judgment after the reassessment replaces the evidence file.
+{cite}`requirements.authoring.history.selection`
+{cite}`requirements.authoring.history.transcript`
+:::
+
+:::{example} interrupted_history
+A check receives a redacted source excerpt and a denial for a second file.
+Its next provider call fails and the process exits during a retry. Offline
+inspection recovers the delivered excerpt, denial, failed attempt, and open
+retry. It identifies the incomplete conversation. The captured content and an
+export both omit the redacted value, denied file contents, and authentication
+header.
+{cite}`requirements.authoring.history`
+{cite}`requirements.authoring.history.execution`
+{cite}`requirements.authoring.history.storage`
+:::
+
 ### CI without inference
 
 :::{req} deterministic_validation
