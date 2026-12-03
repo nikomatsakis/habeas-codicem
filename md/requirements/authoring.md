@@ -1965,7 +1965,7 @@ intervals once when computing elapsed time.
 :::
 
 :::{req} history.transcript
-For each check, Habeas MUST retain its initial inventory of declarations,
+With full capture enabled, for each check Habeas MUST retain its initial inventory of declarations,
 attachments, and supplied inputs with the reason for each inclusion. It MUST
 retain its effective policy, provider, model and non-secret options, harness
 and review versions, prompt and schema identities, and the actual observable
@@ -1975,7 +1975,10 @@ each source observation it MUST distinguish the accessible value resolved from
 the excerpt or page actually delivered, with dependency identity, fingerprint,
 and any pagination, truncation, search selection, denial, or redaction. Each
 different observed value MUST remain retrievable after further uncommitted
-edits, subject to {cite}`requirements.authoring.history.storage`.
+edits, subject to {cite}`requirements.authoring.history.storage`. This includes
+the text of a requirement and the contents of a source node when supplied or
+read during authoring. A reference to an unread node records its identity and
+role. Capture MUST NOT read additional source solely to populate the transcript.
 
 The transcript MUST retain each submission, rejection, accepted determination,
 rationale, finding, proposed correction, and final evidence and dependencies.
@@ -1987,8 +1990,18 @@ agent's transcript can refer to them.
 
 :::{req} history.storage
 Habeas MUST store source-bearing transcripts separately from the metadata-only
-usage records under {cite}`requirements.authoring.usage_storage`. By default
-capture MUST stay local, outside the repository, with access restricted to the
+usage records under {cite}`requirements.authoring.usage_storage`. Full capture
+MUST be enabled by default. Users MUST be able to disable it through a
+documented preference that takes effect before the first content is recorded
+and applies to all attempts and correction rounds of that invocation. History
+MUST identify the effective capture mode. With full capture disabled, history
+MUST retain selection causes, dependency identities and fingerprints,
+execution relationships, timings, usage, and outcome kinds. It MUST omit
+source-bearing payloads, including prompts, source snapshots, tool arguments
+and results, responses, rationales, evidence bodies, and patches, even from
+temporary transcript storage.
+
+Capture MUST stay local, outside the repository, with access restricted to the
 user. History MUST persist until explicitly removed. Its format, location, and
 procedure for inspecting, exporting a selected request with its referenced
 content, and deleting history MUST be documented. Export MUST require explicit
