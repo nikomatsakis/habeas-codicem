@@ -702,7 +702,8 @@ validation, or exit-status rules.
 
 :::{req} provider_backoff
 When a provider reports a transient failure, the harness MUST wait and retry
-the same completion request. Transient failures are throttling, reported
+the same completion request, subject to the permanent-error precedence in
+{cite}`requirements.authoring.provider_backoff.permanent`. Transient failures are throttling, reported
 through HTTP 429 or a Bedrock `ThrottlingException`; temporary unavailability,
 reported through HTTP 500, 502, 503, or 504 or a Bedrock
 `ServiceUnavailableException`, `InternalServerException`, or
@@ -719,8 +720,9 @@ restart the assessment or repeat already completed tool calls.
 :::{req} provider_backoff.permanent
 For provider requests, a permanent
 input/context-length error, authentication failure, or invalid request MUST
-remain an error; mentioning tokens in an error message alone MUST NOT trigger
-retries.
+remain an error. An explicit provider code identifying one of these permanent
+errors MUST take precedence over a transient HTTP status. Mentioning tokens in
+an error message alone MUST NOT trigger retries.
 :::
 
 :::{req} provider_backoff.delay
@@ -880,7 +882,10 @@ When the mandatory inputs contain a `{fixme}` reference under
 {cite}`requirements.authoring.fixme_inputs`, the harness MUST look up the state of
 each issue its `:github:` lines name under {cite}`requirements.authoring.github_reads` and MUST supply each state
 with the corresponding source input or acknowledgment as `open` or `closed`;
-when GitHub cannot be reached, the issue MUST be assumed open. These issue states MUST NOT be recorded as evidence inputs.
+an issue GitHub reports as nonexistent MUST be represented as `closed`, making
+its acknowledgment invalid. When GitHub cannot be reached, the issue MUST be
+assumed open. The `github` lookup tool MUST still report a nonexistent issue as
+not found. These issue states MUST NOT be recorded as evidence inputs.
 :::
 
 :::{req} github_reads.staleness
