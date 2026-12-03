@@ -849,7 +849,12 @@ fn definition_glob_lists_a_requirement_and_an_example_in_info_and_status() {
 fn status_retains_repository_findings_without_indexing_unreferenced_functions() {
     let temp = fixture();
     fs::write(temp.path().join("src/extra.rs"), "fn unread() {}\n").unwrap();
-    for flags in [vec!["--all"], vec!["--verbose"], vec!["--all", "--verbose"]] {
+    for flags in [
+        vec![],
+        vec!["--all"],
+        vec!["--verbose"],
+        vec!["--all", "--verbose"],
+    ] {
         for selection in [None, Some("requirements.ready")] {
             let mut args = vec!["status"];
             args.extend_from_slice(&flags);
@@ -859,10 +864,14 @@ fn status_retains_repository_findings_without_indexing_unreferenced_functions() 
             let text = String::from_utf8(output.stdout).unwrap();
             assert!(!text.contains("has no recent coverage"), "{text}");
             assert!(!text.contains("coverage warnings"), "{text}");
-            assert!(
-                text.contains("evidence/requirements.malformed.json: invalid JSON"),
-                "{text}"
-            );
+            if flags.is_empty() {
+                assert!(text.contains("evidence files are stale"), "{text}");
+            } else {
+                assert!(
+                    text.contains("evidence/requirements.malformed.json: invalid JSON"),
+                    "{text}"
+                );
+            }
         }
     }
 }
