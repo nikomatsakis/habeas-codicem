@@ -61,8 +61,9 @@ and behavioral checks. A judgment is one of three outcomes:
 
 - `true`: every applicable structural and behavioral obligation is supported.
   Examples and distributed requirements follow their own review tasks.
-- `false`: there is a gap that no `{fixme}` reference acknowledges; the
-  rationale names it.
+- `false`: supporting information is missing, sources do not support the subject,
+  or there is a gap that no `{fixme}` reference acknowledges; the rationale names
+  the problem.
 - FIXME: `{fixme}` references acknowledge every remaining gap; validation
   accepts it while each named issue is open.
 

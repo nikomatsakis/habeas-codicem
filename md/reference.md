@@ -116,7 +116,7 @@ show each node's kind, current line range, and current source text.
 model. The supervising agent fixes reported gaps and reruns the command; it does
 not write evidence by hand. A changed input leaves its determination false until
 the authoring harness reassesses it.
-{cite}`requirements.authoring.batch` {cite}`requirements.ci.schema`
+[Batch authoring](requirements/authoring.md#batch-authoring) {cite}`requirements.ci.schema`
 
 A requirements input takes a definition selection, either a full name or a glob where `*` matches any characters including dots. It includes requirements and named examples, records every matched name, and stores the full raw fenced declarations in sorted name order. Changes to a matched declaration or the match set invalidate the input. {cite}`requirements.ci.requirements_inputs`
 
@@ -127,14 +127,16 @@ Habeas checks that every requirement and example has evidence, that every eviden
 `habeas author --all` fills in missing, stale, or invalid evidence for
 requirements and named examples, their citation reviews, and site reviews, and
 deletes orphaned citation and site reviews. Every `habeas author` form works this
-way by default (`--missing`): it preserves current records without contacting a
+way by default: it preserves current records without contacting a
 model, including FIXME judgments and current false judgments, and reports how
 many selected subjects it skipped as current. When nothing needs assessment, it
 succeeds without reading model configuration or credentials. A false judgment is
 reassessed when its subject or inputs change. Add `--force` to reassess every
 selected subject, current or not; `--stdout` implies `--force`, and
-`--missing` and `--force` cannot be combined.
-{cite}`requirements.authoring.refresh`
+`--stale` selects existing records needing reassessment and `--missing` selects
+absent records. These two filters can be combined and work without a subject
+or `--all`. Neither can be combined with `--force` or `--stdout`.
+[Selecting evidence to refresh](requirements/authoring.md#selecting-evidence-to-refresh) [Batch authoring](requirements/authoring.md#batch-authoring)
 
 ```sh
 habeas author --all --force
@@ -150,13 +152,13 @@ previously current reviews outside the initial selection. Further additions can
 trigger further rounds. An existing marker or a stale selector alone ends the
 round without another assessment. Use `--stdout` to inspect a single review and
 its proposed corrections before making edits.
-{cite}`requirements.authoring.corrections.apply` {cite}`requirements.authoring.reassessment`
+[Applying corrections and reassessing subjects](requirements/authoring.md#applying-corrections-and-reassessing-subjects)
 
 Each assessment
 gets its own conversation and usage record. Successful results are kept if
 another assessment fails; the command reports failures and exits unsuccessfully.
 A completed false judgment is saved and remains a validation failure.
-{cite}`requirements.authoring.batch`
+[Batch authoring](requirements/authoring.md#batch-authoring)
 
 In a terminal, inspection shows a progress bar for each phase once its amount of
 work is known, with a phase label and completed/total checks. Discovery uses a
@@ -165,7 +167,7 @@ active and queued assessments, and separate `true`, `false`, `FIXME`, and error
 counts. Progress measures work finished; a false judgment still fails validation.
 The bar appears on stderr, leaving the stdout summary unchanged. Redirected
 stderr keeps the plain reports; `TERM=dumb` also uses plain output. `NO_COLOR`
-keeps the progress display without color. {cite}`requirements.authoring.progress`
+keeps the progress display without color. [Progress displays](requirements/authoring.md#progress-displays)
 
 Completed `true` assessments do not print individual completion lines. Each
 `false` judgment prints its subject and outcome on stderr so it can be followed
@@ -179,13 +181,13 @@ habeas author requirements.ci.outline_inputs --verbose
 ```
 
 This also works with `--stdout`: stdout remains evidence JSON and the verbose
-rationale goes to stderr. {cite}`requirements.authoring.reporting`
+rationale goes to stderr. [Completion reports](requirements/authoring.md#completion-reports)
 
 Transient provider token/request throttling is retried automatically with
 exponential backoff and jitter, honoring `Retry-After` when the provider exposes
 it. Each assessment’s usage record counts provider attempts, retries, and failed attempts, and summarizes reported token usage. Retrying gives up once a request has been failing for a minute, and
 the error names the last failure; Ctrl-C interrupts waiting. Requests that exceed a model's input/context limit still fail
-because waiting cannot make that request fit. {cite}`requirements.authoring.provider_backoff`
+because waiting cannot make that request fit. [Retrying provider requests](requirements/authoring.md#retrying-provider-requests)
 
 `habeas author <full-name>` assesses one requirement or example, records the
 source inputs delivered to the model, and writes its judgment to the usual
@@ -205,7 +207,7 @@ rationale cites code. {cite}`requirements.authoring.no_line_numbers`
 
 Choose a model that supports tool calls, on Amazon Bedrock, OpenAI, or an accessible
 Ollama server. The server can run on another machine; Habeas does not need a GPU.
-{cite}`requirements.authoring.invocation` {cite}`requirements.authoring.provider`
+[Selecting subjects](requirements/authoring.md#selecting-subjects) {cite}`requirements.authoring.provider`
 {cite}`requirements.sdk.graph.search.search_text.mcp`
 {cite}`requirements.sdk.graph.validation-context.outline_source.behavior`
 {cite}`requirements.authoring.reference_index`
@@ -279,7 +281,7 @@ merged. Selection order is `--config`, the user's per-project selection, workspa
 default, then user default.
 {cite}`requirements.configuration.workspace_location`
 {cite}`requirements.configuration.evidence_paths`
-{cite}`requirements.authoring.configuration_precedence`
+[Authoring configuration](requirements/authoring.md#configuration)
 
 Habeas can validate saved evidence that names an existing Cargo build-script
 output, including a discoverable external build directory. For new authoring,
@@ -343,7 +345,7 @@ that the built-in credential rules do not recognize. Validation reports a worksp
 contains literal credentials, naming the file and its credential settings,
 because committed credentials leak; keep such a file untracked or use credential
 sources instead.
-{cite}`requirements.authoring.configuration_precedence`
+[Authoring configuration](requirements/authoring.md#configuration)
 {impl}`requirements.authoring.credentials`
 
 Run from the project:
@@ -464,7 +466,7 @@ metadata is kept under `$XDG_STATE_HOME/habeas/authoring/usage`, falling back to
 `$HOME/.local/state/habeas/authoring/usage`; Windows uses
 `%LOCALAPPDATA%/habeas/state/authoring/usage`. Ordinary CI validation, status, and
 book rendering remain deterministic and do not require model configuration or
-credentials. {cite}`requirements.authoring.usage_storage`
+credentials. [Usage history](requirements/authoring.md#usage-history)
 {cite}`requirements.authoring.deterministic_validation` {impl}`requirements.configuration.state_location`
 
 `habeas author` and `habeas status` read GitHub issues, authenticating with
@@ -479,7 +481,7 @@ read from, the Unix time it was `fetched` in seconds, and its `state` (`open`,
 Deleting the directory only forces fresh reads. When the state root cannot be
 determined or lies inside the project repository, issues are read without a
 cache, so nothing is written there.
-{cite}`requirements.authoring.github_reads` {impl}`requirements.configuration.state_location`
+[Model tools](requirements/authoring.md#model-tools) {impl}`requirements.configuration.state_location`
 
 {impl}`requirements.configuration.state_location`
 
@@ -506,7 +508,7 @@ FIXME gets an independent second assessment. Habeas records `false` over FIXME
 and FIXME over `true`, together with the selected assessment's explanation.
 A tie selects the first assessment, except that a site review selects `applies`
 true when applicability differs. When the judgments or site applicability differ,
-the recorded rationale explains the disagreement and `habeas status` lists it
+the recorded rationale explains the disagreement and `habeas status --verbose` lists it
 under “Disagreements”. Each assessment has its own usage record.
 
 Under `once`, each subject gets a single assessment per round, which uses fewer tokens and
@@ -761,7 +763,6 @@ can remain unmarked. Recorded source reads still make an assessment stale when
 those inputs change, but neither current reads nor older evidence versions
 supply an item-coverage score or warnings.
 {cite}`requirements.references.procedure`
-{cite}`requirements.references.rust_item_coverage`
 {cite}`requirements.ci.outline_inputs`
 
 Rust selectors use syntactic ancestry within one repository-relative file, under the Rust outline profile below. Examples include `mod[local]/fn[run]`, `impl[Thing]/fn[run]`, `impl[Thing/Trait]/fn[run]`, `trait[Trait]/fn[read]`, `extern[C]/fn[puts]`, and `fn[outer]/fn[inner]`. An impl is named by its self type and optional trait as written, so `impl<T> Trait for Wrapper<T>` is `impl[Wrapper<T>/Trait]`. `use` declarations and item-position macro invocations are anonymous, such as `use@3f2a9c01b7de`. Modules are never resolved across files. {cite}`requirements.references.rust_item_selectors`
@@ -858,9 +859,15 @@ in one step leaves its evidence stale, so commit the move first.
 
 The test created by `habeas setup` calls `habeas::validate()`. Run `habeas coverage` to find missing evidence, false determinations, changed lines, changed reference sets, uncovered `{test}` references, misplaced or malformed `{fixme}` references, and missing or stale citation reviews. Validation accepts true and FIXME judgments when all other evidence checks pass. FIXME remains visible in status and the book with its recorded references and rationale. These checks are deterministic: they verify the saved evidence without inference or reassessing the reviewer's judgment about documented gaps. The check reports all the errors it finds, with diffs for changed text. Run `mdbook build` to render the book. {cite}`requirements.ci.determination`
 
-Run `habeas status [<selection>]` from within the project to list requirements and named
-examples needing attention and their validation findings. FIXME judgments are
-summarized by issue, for example:
+Run `habeas status [<selection>]` from within the project for counts of false,
+stale, and missing evidence files, plus commands for inspecting or reassessing
+them. Combine `--false`, `--stale`, and `--missing` to list only those categories,
+with one brief line per file. Stale lines name changed requirements, primary
+implementation/test inputs, secondary assessment inputs, or other causes.
+
+Without category filters, `--verbose` and `--all` show the detailed report.
+That report includes validation findings and summarizes FIXME judgments by issue,
+for example:
 
 ```text
 - rust-lang/rust#123 — affects 22 judgments
@@ -876,7 +883,7 @@ issue, compared exactly; any other string, such as a gap description, a bare
 affected judgments come first.
 {cite}`requirements.cli.fixme_summary`
 
-Every form also lists, in a "Disagreements" section, each selected
+The detailed report also lists, in a "Disagreements" section, each selected
 definition, citation review, and site review whose recorded rationale states
 that its assessments disagreed under the `confirm` policy. The section includes both failed and accepted judgments. With a
 selection, a citation review is listed when one of its citations names a

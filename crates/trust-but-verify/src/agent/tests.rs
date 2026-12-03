@@ -1078,6 +1078,7 @@ async fn string_answers_preserve_json_text() {
     assert_eq!(ctx.ask::<String>().await.unwrap(), text);
 }
 
+// {test}`requirements.sdk.graph.agent-harness.submission.acceptance`
 // {test}`requirements.sdk.graph.agent-calls.vet_answer`
 // {test}`requirements.sdk.graph.agent-calls.vet_answer.ok`
 // {test}`requirements.sdk.graph.agent-calls.vet_answer.corrections`
@@ -1387,6 +1388,7 @@ async fn one_submission_accepts_only_its_value_and_skips_other_calls_and_prose()
         vec![
             ("read_node", json!({"node":1})),
             ("submit_result", json!({"result":false})),
+            ("read_node", json!({"node":2})),
         ],
     );
     let mut choice = vec![AssistantContent::text("The answer is true.")];
@@ -1594,6 +1596,8 @@ fn throttled() -> io::Error {
     )
 }
 
+// {test}`requirements.authoring.provider_backoff.preservation`
+// {test}`requirements.authoring.provider_backoff.accounting`
 // {test}`requirements.sdk.graph.running-criteria.Validator.usage`
 // {test}`requirements.sdk.graph.running-criteria.UsageStats`
 // {test}`requirements.sdk.graph.running-criteria.TokenCount`
@@ -1693,6 +1697,7 @@ async fn validators_keep_measured_tokens_after_failed_attempts_and_evidence_reus
     assert_eq!(before_failure.failed_attempts, 1);
 }
 
+// {test}`requirements.authoring.provider_backoff.accounting`
 // {test}`requirements.sdk.validation-cache.cache`
 // {test}`requirements.sdk.validation-cache.shared_usage`
 // {test}`requirements.sdk.validation-cache.usage`
@@ -1766,10 +1771,21 @@ async fn cache_retains_usage_across_validators_and_sums_each_token_category() {
     }
 }
 
+// {test}`requirements.authoring.provider_backoff.preservation`
+// {test}`requirements.authoring.provider_backoff.delay`
 // {test}`requirements.authoring.provider_backoff`
 #[tokio::test(start_paused = true)]
 async fn a_timed_out_request_retries_and_each_success_resets_the_backoff_window() {
-    struct Provider(Mutex<Vec<(tokio::time::Instant, CompletionRequest)>>);
+    struct Provider(
+        Mutex<Vec<(tokio::time::Instant, CompletionRequest)>>,
+        Mutex<Option<tokio::time::Instant>>,
+    );
+    struct Cancelled<'a>(&'a Mutex<Option<tokio::time::Instant>>);
+    impl Drop for Cancelled<'_> {
+        fn drop(&mut self) {
+            *self.0.lock().unwrap() = Some(tokio::time::Instant::now());
+        }
+    }
     impl CompletionProvider for Provider {
         async fn complete(&self, request: CompletionRequest) -> io::Result<CompletionResponse> {
             let attempt = {
@@ -1778,7 +1794,10 @@ async fn a_timed_out_request_retries_and_each_success_resets_the_backoff_window(
                 seen.len()
             };
             match attempt {
-                1 => std::future::pending().await,
+                1 => {
+                    let _cancelled = Cancelled(&self.1);
+                    std::future::pending().await
+                }
                 2 | 3 | 5 => Err(throttled()),
                 4 => Ok(tool_turn(
                     FinishReason::ToolCalls,
@@ -1792,7 +1811,7 @@ async fn a_timed_out_request_retries_and_each_success_resets_the_backoff_window(
             }
         }
     }
-    let provider = Provider(Mutex::default());
+    let provider = Provider(Mutex::default(), Mutex::default());
     let graph = Memory::new(String::new());
     let ctx = ValidationContext::new(&graph, graph.cache().intern_node(Node(0)));
     let mut session = MinimalConversation::default();
@@ -1809,6 +1828,10 @@ async fn a_timed_out_request_retries_and_each_success_resets_the_backoff_window(
     .unwrap();
     assert!(accepted);
     let requests = provider.0.lock().unwrap();
+    assert_eq!(
+        provider.1.lock().unwrap().unwrap() - requests[0].0,
+        std::time::Duration::from_secs(600)
+    );
     let delay = |n: usize| (requests[n].0 - requests[n - 1].0).as_millis();
     assert!((600_500..=601_001).contains(&delay(1)));
     assert!((1000..=2001).contains(&delay(2)));
@@ -1823,6 +1846,9 @@ async fn a_timed_out_request_retries_and_each_success_resets_the_backoff_window(
     assert_eq!(session.dispatched, 1);
 }
 
+// {test}`requirements.authoring.provider_backoff.inputs`
+// {test}`requirements.authoring.provider_backoff.interruption`
+// {test}`requirements.authoring.provider_backoff.pending`
 // {test}`requirements.authoring.provider_backoff`
 #[tokio::test(start_paused = true)]
 async fn cancelling_during_backoff_leaves_prepared_inputs_undelivered() {
@@ -1851,6 +1877,10 @@ async fn cancelling_during_backoff_leaves_prepared_inputs_undelivered() {
     );
     assert!(stats.prepared_inputs > 0);
     assert_eq!(stats.delivered_inputs, 0);
+    assert!(
+        graph.records.lock().unwrap().is_empty(),
+        "cancelled request persisted evidence"
+    );
 }
 
 // {test}`requirements.sdk.validation-cache.usage`
@@ -1942,6 +1972,8 @@ async fn node_preparation_tool_errors_allow_recovery_without_recording_undeliver
     );
 }
 
+// {test}`requirements.authoring.provider_backoff.inputs`
+// {test}`requirements.authoring.provider_backoff.preservation`
 // {test}`requirements.authoring.output_limit`
 // {test}`requirements.authoring.provider_backoff`
 // {test}`requirements.sdk.graph.agent-harness.submission_count`
@@ -2040,6 +2072,7 @@ impl Conversation for MinimalConversation {
     }
 }
 
+// {test}`requirements.authoring.provider_backoff.preservation`
 // {test}`requirements.sdk.validation-cache.usage`
 // {test}`requirements.sdk.graph.running-criteria.ToolUsage.calls`
 // {test}`requirements.sdk.graph.running-criteria.ToolUsage.result_bytes`
@@ -2122,6 +2155,7 @@ async fn truncation_without_a_provider_output_limit_fails_before_dispatch() {
     assert_eq!(session.dispatched, 0);
 }
 
+// {test}`requirements.authoring.provider_backoff.preservation`
 // {test}`requirements.sdk.graph.agent-calls.author_procedure`
 // {test}`requirements.authoring.provider_backoff`
 // {test}`requirements.authoring.output_limit`
@@ -2717,4 +2751,44 @@ async fn graph_page_ids_from_a_populated_peer_conversation_are_rejected() {
     assert!(ctx.ask::<bool>().await.unwrap());
     assert_eq!(*graph.reads.lock().unwrap(), [1, 1]);
     assert_eq!(agent.provider.state.lock().unwrap().0, 5);
+}
+
+// {test}`requirements.authoring.provider_backoff`
+// {test}`requirements.authoring.provider_backoff.limit`
+#[tokio::test]
+async fn retry_limit_fails_the_assessment_with_attempt_count_and_last_failure() {
+    let mut headers = rig_core::error::ProviderError::from_provider_body("unavailable")
+        .provider_response_headers()
+        .cloned()
+        .unwrap_or_default();
+    headers.insert("retry-after", "90".parse().unwrap());
+    let error = rig_core::error::ProviderError::from_provider_body("unavailable")
+        .with_provider_status(Some(503.try_into().unwrap()))
+        .with_provider_code(Some("ServiceUnavailableException".into()))
+        .with_response_headers(Some(headers));
+    let agent = ToolAgent::new(Scenario::new(vec![Err(io::Error::other(error))]));
+    let graph = Memory::new("source".into());
+    let question = Question {
+        subject: graph.cache().intern_node(Node(1)),
+        name: "check".into(),
+        successors: false,
+    };
+    let mut validator = Validator::new(&graph);
+    let error = verify_with_agent(&mut validator, &agent, question)
+        .await
+        .err()
+        .expect("assessment must fail");
+    let diagnostic = error.to_string();
+    for expected in [
+        "after 1 attempts",
+        "last failure",
+        "HTTP 503",
+        "ServiceUnavailableException",
+    ] {
+        assert!(diagnostic.contains(expected), "{diagnostic}");
+    }
+    let usage = graph.cache().usage();
+    assert_eq!(usage.attempts, 1);
+    assert_eq!(usage.failed_attempts, 1);
+    assert_eq!(usage.retries, 0);
 }

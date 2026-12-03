@@ -113,6 +113,7 @@ impl Review<'_> {
     // {impl}`requirements.authoring.prompt_parts`
     // {impl}`requirements.authoring.source_tools`
     // {impl}`requirements.authoring.submission`
+    // {impl}`requirements.authoring.submission.correction_roles`
     async fn ask<R>(
         &self,
         cx: &ValidationContext<'_, HabeasDomain>,
@@ -219,6 +220,8 @@ impl Review<'_> {
     }
 }
 
+// {impl}`requirements.ci.review_criteria`
+// {impl}`requirements.authoring.prompt_parts`
 impl Criterion<HabeasDomain> for Review<'_> {
     type Ok = Value;
     fn source_node_id(&self) -> NodeId<HabeasDomain> {
@@ -230,6 +233,8 @@ impl Criterion<HabeasDomain> for Review<'_> {
     fn version(&self) -> CriterionVersion {
         crate::sdk::review_version()
     }
+    // {impl}`requirements.authoring.initial_prompt`
+    // {impl}`requirements.authoring.submission.citation`
     // {impl}`requirements.authoring.citation_prompt`
     async fn execute(
         self,
@@ -455,6 +460,10 @@ impl Drop for AssessmentUsage<'_, '_> {
     }
 }
 
+// {impl}`requirements.authoring.initial_prompt`
+// {impl}`requirements.authoring.fixme_inputs`
+// {impl}`requirements.authoring.submission.criteria`
+// {impl}`requirements.authoring.submission.site`
 // {impl}`requirements.authoring.submission`
 // {impl}`requirements.authoring.citation_prompt`
 // {impl}`requirements.authoring.source_tools`
@@ -787,6 +796,7 @@ mod tests {
         assert_eq!(inspection.dependencies().len(), 1);
     }
 
+    // {test}`requirements.authoring.refresh.no_work`
     // {test}`requirements.sdk.habeas.evidence_conversion.writes`
     // {test}`requirements.sdk.habeas.evidence_conversion.provenance`
     // {test}`requirements.sdk.habeas.evidence_conversion.legacy_freshness`
@@ -828,6 +838,7 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), before);
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     }
+    // {test}`requirements.references.citation_review`
     // {test}`requirements.sdk.habeas.evidence_format`
     // {test}`requirements.sdk.habeas.evidence_format.errors`
     // {test}`requirements.sdk.habeas.evidence_format.loading`

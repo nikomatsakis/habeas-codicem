@@ -1,7 +1,7 @@
 {
   "requirement": "The workspace `[evidence]` table MUST serialize EvidenceConfig. `allow` and\n`disallow` MUST be arrays of nonempty literal paths, each naming a file or a\ndirectory subtree. Relative paths MUST resolve from the selected `habeas.toml`\ndirectory; absolute paths MUST be supported. These paths are not glob patterns.\nAn omitted `allow` or `disallow` MUST mean an empty array, and an absent\n`[evidence]` table MUST mean both are empty, so only the default source-access\nrules apply. No operation requires the section. The table has no user-file\ncounterpart, and these rules have no invocation options. This section refines\n{impl}`requirements.configuration.feature_sections` for the evidence feature.\n\nAuthoring source visibility follows {cite}`requirements.sdk.sources.local_provider`.\nFor validation of recorded inputs, a matching disallow MUST reject the requested\npath or its resolved symlink target. A matching allow MUST authorize an external\ninput when neither path matches a disallow rule. Validation checks the recorded inputs' existence and contents. Loading path policy MUST NOT\nresolve credentials or validate unused authoring settings.",
   "determination": true,
-  "rationale": "structural: The structural obligations in `requirements.configuration.evidence_paths` are covered by the supplied roots.\n\n- **\"The workspace `[evidence]` table MUST serialize EvidenceConfig\"; `allow` and `disallow` are arrays.** This prescribes a type and its fields. An alternative could keep the same TOML behavior but use a different or ad hoc type for the table, and that would violate the clause.\n  - `src/config.rs#struct[EvidenceConfig]` declares `allow: Vec<PathBuf>` and `disallow: Vec<PathBuf>`.\n  - Both fields use `serde(default)`, so an omitted array means empty.\n  - The struct has `deny_unknown_fields` and derives `Default`.\n  - `src/config.rs#struct[WorkspaceConfig]` carries `evidence: Option<EvidenceConfig>` with `serde(default)`, so an absent table gives the default. It does not require the section.\n  - `src/config.rs#fn[load_workspace_evidence]` decodes the `evidence` table into `EvidenceConfig` and falls back to `unwrap_or_default()`. Its credential check only detects whether credentials are present. It does not resolve them or validate other authoring settings.\n- **\"arrays of nonempty literal paths\".** `src/config.rs#impl[EvidenceConfig]/fn[validate]` rejects empty entries and entries containing NUL. `load_workspace_evidence` calls it.\n- **The remaining clauses are observable behavior, not structure.**\n  - Relative paths resolve from the `habeas.toml` directory, absolute paths are supported, and the paths are not globs.\n  - A disallow rejects a requested path or its resolved symlink target. An allow authorizes an external input. Validation checks existence and contents.\n  - Loading path policy does not resolve credentials.\n  - Any implementation with the same results would satisfy these clauses, so they need tests, not implementation roots.\n- **Context-only references.** `requirements.sdk.sources.local_provider` is cited for context only. The statement that the section refines `requirements.configuration.feature_sections` is context and adds no separate structural obligation.\n\nbehavioral: Each behavioral obligation in `requirements.configuration.evidence_paths` maps to at least one marked test with real assertions.\n\n**Table shape and path validity**\n- `tests/configuration.rs#fn[evidence_configuration_ignores_unused_authoring_settings_and_detects_credentials]` rejects an empty path (`allow = ['']`), a non-string element (`disallow = [42]`) and an unknown key in `[evidence]`. It also checks that the parsed `allow` and `disallow` values are the literal paths, including `../shared`.\n- `tests/configuration.rs#fn[workspace_discovery_uses_nearest_file_without_merging_or_rewriting_it]` checks the parsed and re-serialized `disallow` values and the empty `allow` default.\n\n**Defaults and no required section**\n- `tests/configuration.rs#fn[feature_sections_are_scoped_and_absent_sections_use_defaults]` covers an absent `[evidence]` table and an empty one. Both give empty `allow` and `disallow`.\n- The same test checks that a parsed config with no `[evidence]` table has `evidence` set to `None`.\n- That test also asserts that `UserConfig::parse` rejects `[evidence]`, so the table has no user-file counterpart.\n\n**Relative and absolute paths**\n- `src/authoring/access.rs#mod[tests]/fn[evidence_rules_are_relative_to_the_selected_workspace_file]` puts `habeas.toml` in a parent directory. Rules resolve from that directory: `allowed.txt` allows `../allowed.txt`, and `project/denied.txt` is disallowed.\n- `tests/evidence_boundaries.rs#fn[configured_external_inputs_validate_and_remain_subject_to_freshness_and_disallow]` uses an absolute allow and an absolute disallow.\n- `tests/evidence_boundaries.rs#fn[discovered_external_cargo_outputs_validate_freshness_and_obey_disallow]` uses a relative disallow, `../external-build`, and an absolute disallow.\n- `tests/commands.rs#fn[status_applies_workspace_disallow_to_existing_evidence]` covers a directory allow with a file disallow inside it.\n\n**Not globs**\n- `src/authoring/access.rs#mod[tests]/fn[evidence_rules_are_literal_paths_not_globs]` shows `src/*` and `../*.txt` do not act as patterns. They match only the literal-named files, so `src/lib.rs` is not disallowed and `../notes.txt` is not allowed.\n\n**Directory subtrees**\n- Allowing a directory covers files under it in `tests/evidence_boundaries.rs#fn[configured_external_inputs_validate_and_remain_subject_to_freshness_and_disallow]`.\n- Disallowing a directory covers its descendants in `tests/references.rs#fn[disallowed_paths_are_skipped_and_projects_outside_git_scan_every_file]` and `tests/evidence_boundaries.rs#fn[evidence_rejects_disallowed_ancestors_even_when_symlinks_target_allowed_sources]`.\n\n**Validation of recorded inputs**\n- A disallow matching the requested path is rejected. `tests/evidence_boundaries.rs#fn[evidence_rejects_disallowed_ancestors_even_when_symlinks_target_allowed_sources]` rejects both `private/link/source.rs` and `sub/../private/link/source.rs`, even though the symlink target is allowed.\n- A disallow matching only the resolved symlink target is rejected. `tests/evidence_boundaries.rs#fn[validation_checks_alias_targets_for_external_allow_and_disallow]` allows the alias, disallows the target, and expects `disallowed`.\n- An allow authorizes an external input when no disallow matches. The same test checks that an external input is rejected without an allow and passes with one.\n- Existence and content are checked. `tests/evidence_boundaries.rs#fn[unreadable_and_missing_inputs_are_reported]` covers a missing and an unreadable file. The freshness checks in `tests/evidence_boundaries.rs#fn[configured_external_inputs_validate_and_remain_subject_to_freshness_and_disallow]` and `tests/evidence_boundaries.rs#fn[validation_of_recorded_inputs_is_independent_of_the_git_index]` cover changed content.\n\n**Loading must not resolve credentials or validate unused authoring settings**\n- `tests/configuration.rs#fn[evidence_configuration_ignores_unused_authoring_settings_and_detects_credentials]` loads the evidence policy despite an invalid authoring section. It reports `contains_credentials` without exposing the credential value.\n- `tests/evidence_boundaries.rs#fn[validation_checks_workspace_common_config_without_loading_unused_authoring_settings]` passes validation with an invalid but unused authoring section.\n\n**Citation of `requirements.sdk.sources.local_provider`**\n- This is a cited requirement, so I did not reassess it. `src/authoring/inputs.rs#mod[tests]/fn[disallowed_mandatory_inputs_abort_preparation]` and the `src/execution_coverage/book.rs` diagnostics test cover applying source visibility together with disallow rules.\n\n**Out of scope for tests here**\n- The refinement of `requirements.configuration.feature_sections` is carried by the {impl} reference.\n- \"No invocation options\" states an absence. It has no behavior to test beyond the absence of options.\n\nI found no requirement-violating behavior that these tests would accept.",
+  "rationale": "structural: The structural obligations in `requirements.configuration.evidence_paths` are covered by the supplied roots.\n\n- **\"The workspace `[evidence]` table MUST serialize EvidenceConfig\"; `allow` and `disallow` are arrays.** This prescribes a type and its fields. An alternative could keep the same TOML behavior but use a different or ad hoc type for the table, and that would violate the clause.\n  - `src/config.rs#struct[EvidenceConfig]` declares `allow: Vec<PathBuf>` and `disallow: Vec<PathBuf>`.\n  - Both fields use `serde(default)`, so an omitted array means empty.\n  - The struct has `deny_unknown_fields` and derives `Default`.\n  - `src/config.rs#struct[WorkspaceConfig]` carries `evidence: Option<EvidenceConfig>` with `serde(default)`, so an absent table gives the default. It does not require the section.\n  - `src/config.rs#fn[load_workspace_evidence]` decodes the `evidence` table into `EvidenceConfig` and falls back to `unwrap_or_default()`. Its credential check only detects whether credentials are present. It does not resolve them or validate other authoring settings.\n- **\"arrays of nonempty literal paths\".** `src/config.rs#impl[EvidenceConfig]/fn[validate]` rejects empty entries and entries containing NUL. `load_workspace_evidence` calls it.\n- **The remaining clauses are observable behavior, not structure.**\n  - Relative paths resolve from the `habeas.toml` directory, absolute paths are supported, and the paths are not globs.\n  - A disallow rejects a requested path or its resolved symlink target. An allow authorizes an external input. Validation checks existence and contents.\n  - Loading path policy does not resolve credentials.\n  - Any implementation with the same results would satisfy these clauses, so they need tests, not implementation roots.\n- **Context-only references.** `requirements.sdk.sources.local_provider` is cited for context only. The statement that the section refines `requirements.configuration.feature_sections` is context and adds no separate structural obligation.\n\nbehavioral: I retain the prior successful adequacy judgment for `requirements.configuration.evidence_paths`. The changed inputs are test bodies, not changed obligations. Their current contents do not defeat the earlier evidence-to-obligation mappings.\n\n- `tests/commands.rs#fn[status_loads_nearest_workspace_file_without_validating_authoring]` currently checks nearest-file selection and command behavior with invalid authoring settings, but neither workspace file includes `[evidence]`. It is not the basis for the evidence-policy loading premise. That premise is still directly supported by `tests/configuration.rs#fn[evidence_configuration_ignores_unused_authoring_settings_and_detects_credentials]` and `tests/evidence_boundaries.rs#fn[validation_checks_workspace_common_config_without_loading_unused_authoring_settings]`, which exercise evidence loading or validation alongside unused invalid authoring settings; the configuration test also checks credentials are detected without printing their value. Thus this attachment neither adds that evidence nor undermines it.\n- `tests/commands.rs#fn[status_applies_workspace_disallow_to_existing_evidence]` currently configures `allow = ['src']` and `disallow = ['src/main.rs']`, then asserts that status reports an invalid, disallowed `src/main.rs`. Its assertions continue to support the prior claim that status applies the workspace disallow to recorded evidence. The more specific path-policy cases remain covered by the other tests cited below.\n- `tests/references.rs#fn[disallowed_paths_are_skipped_and_projects_outside_git_scan_every_file]` currently disallows `private` and verifies `private/hidden.rs` is skipped, while separately checking exact-file disallow behavior for `src/secret.rs`. The directory-subtree premise therefore remains supported. Its checks of other scanned files do not conflict with that premise.\n\nThe other behavioral grounds remain established by the current cited tests: table parsing, invalid empty/non-string paths, defaults and the absent section are checked in `tests/configuration.rs#fn[evidence_configuration_ignores_unused_authoring_settings_and_detects_credentials]` and `tests/configuration.rs#fn[feature_sections_are_scoped_and_absent_sections_use_defaults]`; selected-file-relative resolution and literal-not-glob behavior are checked in `src/authoring/access.rs#mod[tests]/fn[evidence_rules_are_relative_to_the_selected_workspace_file]` and `src/authoring/access.rs#mod[tests]/fn[evidence_rules_are_literal_paths_not_globs]`; nearest-file evidence configuration and serialization are checked in `tests/configuration.rs#fn[workspace_discovery_uses_nearest_file_without_merging_or_rewriting_it]`. Absolute external allows, freshness, and disallow precedence are covered by `tests/evidence_boundaries.rs#fn[configured_external_inputs_validate_and_remain_subject_to_freshness_and_disallow]` and `tests/evidence_boundaries.rs#fn[discovered_external_cargo_outputs_validate_freshness_and_obey_disallow]`; requested-path and symlink-target disallows are covered by `tests/evidence_boundaries.rs#fn[evidence_rejects_disallowed_ancestors_even_when_symlinks_target_allowed_sources]` and `tests/evidence_boundaries.rs#fn[validation_checks_alias_targets_for_external_allow_and_disallow]`. Existence, readability, and content freshness are checked by `tests/evidence_boundaries.rs#fn[unreadable_and_missing_inputs_are_reported]`, `tests/evidence_boundaries.rs#fn[configured_external_inputs_validate_and_remain_subject_to_freshness_and_disallow]`, and `tests/evidence_boundaries.rs#fn[validation_of_recorded_inputs_is_independent_of_the_git_index]`.\n\nI retain the prior treatment of cited `requirements.sdk.sources.local_provider`; these changes do not alter that cited obligation. The requirement refinement carried by `requirements.configuration.feature_sections` remains outside this test reassessment. The rationale's only non-behavioral premise is that there are no invocation options; as before, that absence is not an observable behavioral obligation, and none of these current test bodies bears on it. No premise used for the behavioral adequacy conclusion is too vague to check.",
   "references": "4706516b3569bb8ff52c6cff5953fda3a09c731ae0f219cb3bfd53e3e9107f52",
   "inputs": [
     {
@@ -90,12 +90,12 @@
     {
       "file": "tests/commands.rs",
       "item": "fn[status_loads_nearest_workspace_file_without_validating_authoring]",
-      "hash": "6fdea34aa32cce85dde294c79c50ba924c6478ed6812d2d0e04c90d806ff46ec"
+      "hash": "c4fb808909704c587d8bdf86a39e442318efeab363c50d9f3161bf07beffd522"
     },
     {
       "file": "tests/commands.rs",
       "item": "fn[status_applies_workspace_disallow_to_existing_evidence]",
-      "hash": "49a37589f20de14d662421cdc3a473dc73813bfc2f4df71ab09846154d6d62d5"
+      "hash": "ffb23b322d8b1f08c89bb335fa4da4f19ec278c17aba5e231eef22e32c27df93"
     },
     {
       "file": "tests/configuration.rs",
@@ -150,21 +150,315 @@
     {
       "file": "tests/references.rs",
       "item": "fn[disallowed_paths_are_skipped_and_projects_outside_git_scan_every_file]",
-      "hash": "b0fa3d771f14bac51eb57abcff99648dfa82cd4990ac72b8561249a6ab9123be"
+      "hash": "2e58b1f1c8162f723af23f2d9de654f6c7772ee51fbed8f9962a0b013e9d3086"
     },
     {
-      "file": "src/config.rs",
-      "item": "struct[WorkspaceEvidenceConfig]",
-      "hash": "6ef8de3f201aaf71b6e3a15d9166541b8fe0d1f660887a80b27c5672f87db379"
+      "file": "tests/commands.rs",
+      "item": "fn[fixture]",
+      "hash": "1d1daa850ff044d3744a916bbfd1de30055753dce8038914415d389da1849499"
     },
     {
-      "file": "src/config.rs",
-      "item": "impl[EvidenceConfig]",
-      "hash": "9d9a20fc5bf46f4dd4df1bd3ec079246bd73834ca09664e5b6037bd0fb73803f"
+      "file": "tests/commands.rs",
+      "item": "fn[habeas]",
+      "hash": "ea0aa067bb38bd88bb0b03b531906ff4321a539333a78fde2189dc90f794241f"
+    },
+    {
+      "file": "tests/references.rs",
+      "item": "fn[project]",
+      "hash": "ab61927173cc666b40f9bc211764e732f8839204f5556641d4a768411064dbc0"
+    },
+    {
+      "file": "tests/references.rs",
+      "item": "fn[errors]",
+      "hash": "3620023f40015c3cb72f6e4a7c809da3cde7f46738533b07aaaf3e4749e19622"
+    },
+    {
+      "file": "tests/references.rs",
+      "item": "fn[has]",
+      "hash": "b164cc55495f939f9354c30779946b2b644fdd5738452b94b7b35b0dc7d06dce"
+    },
+    {
+      "file": "tests/evidence_boundaries.rs",
+      "item": "fn[fixture]",
+      "hash": "495984b285de70580a3a11145b578e3391d4daf20820e6eda1b6583fd22e75f0"
+    },
+    {
+      "file": "tests/evidence_boundaries.rs",
+      "item": "fn[outline]",
+      "hash": "5fae86b6144ef7e3dbb5f4d0776f252754a649428999e2200400e85f117d26ad"
+    },
+    {
+      "file": "src/authoring/access.rs",
+      "item": "fn[resolve_evidence_file]",
+      "hash": "3aae732db53590c875dbe84b199e33bdaaed4327bffadef49cc1b63ed6445ad9"
     }
   ],
-  "format_version": 3,
-  "review_version": "habeas-review-v1",
+  "review_context": {
+    "attachments": [
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[WorkspaceConfig]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[EvidenceConfig]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "impl[EvidenceConfig]/fn[validate]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "fn[load_workspace_evidence]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/access.rs"
+            },
+            "selector": "mod[tests]/fn[evidence_rules_are_relative_to_the_selected_workspace_file]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/access.rs"
+            },
+            "selector": "mod[tests]/fn[evidence_rules_are_literal_paths_not_globs]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/inputs.rs"
+            },
+            "selector": "mod[tests]/fn[disallowed_mandatory_inputs_abort_preparation]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/execution_coverage/book.rs"
+            },
+            "selector": "mod[tests]/fn[missing_and_unreadable_sources_produce_overview_diagnostics]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/commands.rs"
+            },
+            "selector": "fn[status_loads_nearest_workspace_file_without_validating_authoring]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/commands.rs"
+            },
+            "selector": "fn[status_applies_workspace_disallow_to_existing_evidence]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[workspace_discovery_uses_nearest_file_without_merging_or_rewriting_it]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[evidence_configuration_ignores_unused_authoring_settings_and_detects_credentials]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[feature_sections_are_scoped_and_absent_sections_use_defaults]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/evidence_boundaries.rs"
+            },
+            "selector": "fn[unreadable_and_missing_inputs_are_reported]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/evidence_boundaries.rs"
+            },
+            "selector": "fn[configured_external_inputs_validate_and_remain_subject_to_freshness_and_disallow]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/evidence_boundaries.rs"
+            },
+            "selector": "fn[evidence_rejects_disallowed_ancestors_even_when_symlinks_target_allowed_sources]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/evidence_boundaries.rs"
+            },
+            "selector": "fn[validation_checks_alias_targets_for_external_allow_and_disallow]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/evidence_boundaries.rs"
+            },
+            "selector": "fn[validation_checks_workspace_common_config_without_loading_unused_authoring_settings]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/evidence_boundaries.rs"
+            },
+            "selector": "fn[discovered_external_cargo_outputs_validate_freshness_and_obey_disallow]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/evidence_boundaries.rs"
+            },
+            "selector": "fn[validation_of_recorded_inputs_is_independent_of_the_git_index]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/references.rs"
+            },
+            "selector": "fn[disallowed_paths_are_skipped_and_projects_outside_git_scan_every_file]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "behavioral": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "I retain the prior successful adequacy judgment for `requirements.configuration.evidence_paths`. The changed inputs are test bodies, not changed obligations. Their current contents do not defeat the earlier evidence-to-obligation mappings.\n\n- `tests/commands.rs#fn[status_loads_nearest_workspace_file_without_validating_authoring]` currently checks nearest-file selection and command behavior with invalid authoring settings, but neither workspace file includes `[evidence]`. It is not the basis for the evidence-policy loading premise. That premise is still directly supported by `tests/configuration.rs#fn[evidence_configuration_ignores_unused_authoring_settings_and_detects_credentials]` and `tests/evidence_boundaries.rs#fn[validation_checks_workspace_common_config_without_loading_unused_authoring_settings]`, which exercise evidence loading or validation alongside unused invalid authoring settings; the configuration test also checks credentials are detected without printing their value. Thus this attachment neither adds that evidence nor undermines it.\n- `tests/commands.rs#fn[status_applies_workspace_disallow_to_existing_evidence]` currently configures `allow = ['src']` and `disallow = ['src/main.rs']`, then asserts that status reports an invalid, disallowed `src/main.rs`. Its assertions continue to support the prior claim that status applies the workspace disallow to recorded evidence. The more specific path-policy cases remain covered by the other tests cited below.\n- `tests/references.rs#fn[disallowed_paths_are_skipped_and_projects_outside_git_scan_every_file]` currently disallows `private` and verifies `private/hidden.rs` is skipped, while separately checking exact-file disallow behavior for `src/secret.rs`. The directory-subtree premise therefore remains supported. Its checks of other scanned files do not conflict with that premise.\n\nThe other behavioral grounds remain established by the current cited tests: table parsing, invalid empty/non-string paths, defaults and the absent section are checked in `tests/configuration.rs#fn[evidence_configuration_ignores_unused_authoring_settings_and_detects_credentials]` and `tests/configuration.rs#fn[feature_sections_are_scoped_and_absent_sections_use_defaults]`; selected-file-relative resolution and literal-not-glob behavior are checked in `src/authoring/access.rs#mod[tests]/fn[evidence_rules_are_relative_to_the_selected_workspace_file]` and `src/authoring/access.rs#mod[tests]/fn[evidence_rules_are_literal_paths_not_globs]`; nearest-file evidence configuration and serialization are checked in `tests/configuration.rs#fn[workspace_discovery_uses_nearest_file_without_merging_or_rewriting_it]`. Absolute external allows, freshness, and disallow precedence are covered by `tests/evidence_boundaries.rs#fn[configured_external_inputs_validate_and_remain_subject_to_freshness_and_disallow]` and `tests/evidence_boundaries.rs#fn[discovered_external_cargo_outputs_validate_freshness_and_obey_disallow]`; requested-path and symlink-target disallows are covered by `tests/evidence_boundaries.rs#fn[evidence_rejects_disallowed_ancestors_even_when_symlinks_target_allowed_sources]` and `tests/evidence_boundaries.rs#fn[validation_checks_alias_targets_for_external_allow_and_disallow]`. Existence, readability, and content freshness are checked by `tests/evidence_boundaries.rs#fn[unreadable_and_missing_inputs_are_reported]`, `tests/evidence_boundaries.rs#fn[configured_external_inputs_validate_and_remain_subject_to_freshness_and_disallow]`, and `tests/evidence_boundaries.rs#fn[validation_of_recorded_inputs_is_independent_of_the_git_index]`.\n\nI retain the prior treatment of cited `requirements.sdk.sources.local_provider`; these changes do not alter that cited obligation. The requirement refinement carried by `requirements.configuration.feature_sections` remains outside this test reassessment. The rationale's only non-behavioral premise is that there are no invocation options; as before, that absence is not an observable behavioral obligation, and none of these current test bodies bears on it. No premise used for the behavioral adequacy conclusion is too vague to check."
+      }
+    },
+    "reused": [
+      "structural"
+    ]
+  },
   "dependencies": [
     {
       "Node": [
@@ -348,7 +642,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "6fdea34aa32cce85dde294c79c50ba924c6478ed6812d2d0e04c90d806ff46ec"
+          "value": "c4fb808909704c587d8bdf86a39e442318efeab363c50d9f3161bf07beffd522"
         }
       ]
     },
@@ -365,7 +659,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "49a37589f20de14d662421cdc3a473dc73813bfc2f4df71ab09846154d6d62d5"
+          "value": "ffb23b322d8b1f08c89bb335fa4da4f19ec278c17aba5e231eef22e32c27df93"
         }
       ]
     },
@@ -552,7 +846,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "b0fa3d771f14bac51eb57abcff99648dfa82cd4990ac72b8561249a6ab9123be"
+          "value": "2e58b1f1c8162f723af23f2d9de654f6c7772ee51fbed8f9962a0b013e9d3086"
         }
       ]
     },
@@ -562,14 +856,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "src/config.rs"
+              "location": "tests/commands.rs"
             },
-            "selector": "struct[WorkspaceEvidenceConfig]"
+            "selector": "fn[fixture]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "6ef8de3f201aaf71b6e3a15d9166541b8fe0d1f660887a80b27c5672f87db379"
+          "value": "1d1daa850ff044d3744a916bbfd1de30055753dce8038914415d389da1849499"
         }
       ]
     },
@@ -579,20 +873,124 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "src/config.rs"
+              "location": "tests/commands.rs"
             },
-            "selector": "impl[EvidenceConfig]"
+            "selector": "fn[habeas]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "c845ac5b2ad595434cc630a5520a39690ab2634220d91942a08af2f53db2ebab"
+          "value": "ea0aa067bb38bd88bb0b03b531906ff4321a539333a78fde2189dc90f794241f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/references.rs"
+            },
+            "selector": "fn[project]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ab61927173cc666b40f9bc211764e732f8839204f5556641d4a768411064dbc0"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/references.rs"
+            },
+            "selector": "fn[errors]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "3620023f40015c3cb72f6e4a7c809da3cde7f46738533b07aaaf3e4749e19622"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/references.rs"
+            },
+            "selector": "fn[has]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b164cc55495f939f9354c30779946b2b644fdd5738452b94b7b35b0dc7d06dce"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/evidence_boundaries.rs"
+            },
+            "selector": "fn[fixture]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "495984b285de70580a3a11145b578e3391d4daf20820e6eda1b6583fd22e75f0"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/evidence_boundaries.rs"
+            },
+            "selector": "fn[outline]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5fae86b6144ef7e3dbb5f4d0776f252754a649428999e2200400e85f117d26ad"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/access.rs"
+            },
+            "selector": "fn[resolve_evidence_file]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "3aae732db53590c875dbe84b199e33bdaaed4327bffadef49cc1b63ed6445ad9"
         }
       ]
     }
   ],
+  "format_version": 3,
+  "review_version": "habeas-review-v1",
   "criterion_files": {
     "structural": "411d80944e612c373c5b1844234d355510e2726c2962d9a0212188101cf1da85",
-    "behavioral": "baa12a39cb7a6124b6d586935447db1e026ac6ed7d5a57689c84ca7bc0865c54"
+    "behavioral": "d9af5dd335df552a7991ccc41038836802505ef672fcd2da4b2758f2f2282d04"
   }
 }

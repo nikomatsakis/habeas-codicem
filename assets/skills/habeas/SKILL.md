@@ -94,6 +94,8 @@ to enforce measured coverage.
 
 ## Inspecting
 
+Use `habeas info <selection>` to inspect requirements and examples.
+
 - `habeas status [<selection>]` lists definitions needing attention and validation findings.
 - `habeas info <selection>` prints requirement and example text, evidence state,
   rationale, inputs, and validation findings.

@@ -284,6 +284,7 @@ fn authoring_policy_defaults_to_confirm_and_round_trips() {
     assert!("twice".parse::<AssessmentPolicy>().is_err());
 }
 
+// {test}`requirements.authoring.configuration_precedence.errors`
 // {test}`requirements.authoring.configuration_precedence`
 // {test}`requirements.authoring.configuration_storage`
 // {test}`requirements.authoring.rig_configuration_mapping`
@@ -411,6 +412,7 @@ fn invalid_schema_and_feature_values_report_the_configuration_path() {
     assert!(valid.authoring.unwrap().configs.is_empty());
 }
 
+// {test}`requirements.authoring.configuration_precedence.credentials`
 // {test}`requirements.authoring.configuration_precedence`
 // {test}`requirements.authoring.credentials`
 // {test}`requirements.configuration.serialization`
@@ -542,6 +544,8 @@ fn evidence_configuration_ignores_unused_authoring_settings_and_detects_credenti
     }
 }
 
+// {test}`requirements.authoring.configuration_precedence.errors`
+// {test}`requirements.authoring.configuration_precedence.records`
 // {test}`requirements.configuration.workspace_structure`
 // {test}`requirements.authoring.configuration`
 // {test}`requirements.authoring.configuration_precedence`
@@ -648,12 +652,14 @@ fn workspace_defaults_and_configs_combine_with_existing_user_selections() {
     )
     .unwrap_err()
     .to_string();
+    assert!(error.contains("editing-the-file"), "{error}");
     assert!(
         error.contains(path.to_str().unwrap()) && error.contains("missing"),
         "{error}"
     );
 }
 
+// {test}`requirements.authoring.configuration_precedence.errors`
 // {test}`requirements.authoring.configuration_precedence`
 #[test]
 fn unknown_selections_name_the_file_that_made_them() {
@@ -685,6 +691,7 @@ fn unknown_selections_name_the_file_that_made_them() {
     // A dangling user default is reported against the user file even though a
     // workspace file exists, and both searched files are listed.
     let error = resolve(&user, Some(&workspace), None);
+    assert!(error.contains("editing-the-file"), "{error}");
     assert!(error.starts_with(&format!("{user_text}: ")), "{error}");
     assert!(error.contains("\"user-default\""), "{error}");
     assert!(error.contains(workspace_text), "{error}");
@@ -698,6 +705,7 @@ fn unknown_selections_name_the_file_that_made_them() {
         },
     );
     let error = resolve(&user, Some(&workspace), None);
+    assert!(error.contains("editing-the-file"), "{error}");
     assert!(error.starts_with(&format!("{user_text}: ")), "{error}");
     assert!(error.contains("\"project-choice\""), "{error}");
     user.authoring.as_mut().unwrap().projects.clear();
@@ -705,12 +713,14 @@ fn unknown_selections_name_the_file_that_made_them() {
     // A dangling workspace default is reported against the workspace file.
     workspace.config.authoring.as_mut().unwrap().default = Some("gone".into());
     let error = resolve(&user, Some(&workspace), None);
+    assert!(error.contains("editing-the-file"), "{error}");
     assert!(error.starts_with(&format!("{workspace_text}: ")), "{error}");
     assert!(error.contains("\"gone\""), "{error}");
     assert!(error.contains(user_text), "{error}");
 
     // An unknown `--config` name was searched for in both files.
     let error = resolve(&user, Some(&workspace), Some("absent"));
+    assert!(error.contains("editing-the-file"), "{error}");
     assert!(error.contains("\"absent\""), "{error}");
     assert!(
         error.contains(user_text) && error.contains(workspace_text),
@@ -719,6 +729,7 @@ fn unknown_selections_name_the_file_that_made_them() {
 
     // With no workspace file, only the user file is named.
     let error = resolve(&user, None, Some("absent"));
+    assert!(error.contains("editing-the-file"), "{error}");
     assert!(error.starts_with(&format!("{user_text}: ")), "{error}");
     assert!(!error.contains(workspace_text), "{error}");
 }
@@ -1058,6 +1069,7 @@ fn storage_rules_reject_each_invalid_field_with_its_setting() {
     assert_eq!(authoring.projects.len(), 2);
 }
 
+// {test}`requirements.authoring.configuration_precedence.records`
 // {test}`requirements.authoring.concurrency`
 // {test}`requirements.authoring.configuration_precedence`
 #[test]
@@ -1813,6 +1825,8 @@ fn base_directories_must_be_absolute_and_nonempty() {
     );
 }
 
+// {test}`requirements.authoring.configuration_precedence.credentials`
+// {test}`requirements.authoring.configuration_precedence.openai`
 // {test}`requirements.authoring.configuration_serialization`
 // {test}`requirements.authoring.credentials`
 // {test}`requirements.authoring.configuration_storage`
@@ -1958,4 +1972,40 @@ fn openai_defaults_are_effective_only_and_explicit_values_win() {
         assert_eq!(UserConfig::parse(&serialized, path).unwrap(), config);
     }
     assert!(UserConfig::parse(&format!("{base}model = ''\n"), path).is_err());
+}
+
+// {test}`requirements.authoring.configuration_precedence.records`
+#[test]
+fn same_backend_workspace_record_replaces_all_user_connection_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let user_path = root.join("user.toml");
+    let user = UserConfig::parse("version = 1\n[authoring.configs.shared]\nbackend = 'ollama'\nmodel = 'old'\nendpoint = 'http://old'\napi_key = 'user-only'\noptions = { temperature = 0.1 }\n", &user_path).unwrap();
+    for endpoint in ["", "endpoint = 'http://workspace'\n"] {
+        fs::write(root.join("habeas.toml"), format!("version = 1\n[authoring.configs.shared]\nbackend = 'ollama'\nmodel = 'new'\n{endpoint}")).unwrap();
+        let workspace = load_workspace_config(&root).unwrap().unwrap();
+        let selected = resolve_authoring_with_workspace_from(
+            &user_path,
+            Some(&user),
+            Some(&workspace),
+            &root,
+            Some("shared"),
+        )
+        .unwrap();
+        let BackendConfig::Ollama(config) = selected.backend else {
+            panic!("wrong backend")
+        };
+        assert_eq!(config.model, "new");
+        assert_eq!(
+            config.endpoint.as_deref(),
+            if endpoint.is_empty() {
+                None
+            } else {
+                Some("http://workspace")
+            }
+        );
+        assert!(config.api_key.is_none());
+        assert!(config.api_key_env.is_none());
+        assert!(config.options.is_empty());
+    }
 }

@@ -54,7 +54,9 @@ fn unknown_command_fails_with_usage() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("Usage: habeas"));
 }
 
+// {test}`requirements.authoring.invocation.alias`
 // {test}`requirements.cli.clap`
+// {test}`requirements.authoring.invocation`
 #[test]
 fn clap_defines_commands_options_and_usage_errors() {
     let binary = env!("CARGO_BIN_EXE_habeas");

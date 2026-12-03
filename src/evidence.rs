@@ -1126,6 +1126,7 @@ impl SourceReference {
     }
 }
 
+// {impl}`requirements.authoring.fixme_inputs`
 /// Comment-only acknowledgment metadata. Callers select the subject's edges
 /// and exclude acknowledgments belonging to its site reviews.
 pub(crate) fn fixme_acknowledgments<'a>(
@@ -2430,6 +2431,7 @@ api_key = 'PRIVATE_REMOTE'
         assert!(found[0].starts_with("habeas.toml: "));
     }
 
+    // {test}`requirements.authoring.progress.inspection`
     // {test}`requirements.authoring.progress`
     // {test}`requirements.integration.report_api`
     // {test}`requirements.ci.errors`
@@ -2523,6 +2525,39 @@ api_key = 'PRIVATE_REMOTE'
         }
     }
 
+    // {test}`requirements.authoring.progress.inspection`
+    #[test]
+    fn inspection_progress_never_contacts_the_configured_model() {
+        let temp = fixture();
+        let root = temp.path();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        fs::write(root.join("habeas.toml"), format!("version = 1\n[authoring]\ndefault = 'trap'\n[authoring.configs.trap]\nbackend = 'ollama'\nmodel = 'trap'\nendpoint = 'http://{}'\n", listener.local_addr().unwrap())).unwrap();
+        assert!(
+            crate::config::load_workspace_config(root)
+                .unwrap()
+                .is_some()
+        );
+        let untouched = || {
+            assert!(
+                matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+            )
+        };
+        let expected = super::inspect_repository(root).unwrap();
+        let mut count = 0;
+        let actual = super::inspect_repository_with_progress(root, |_| {
+            count += 1;
+            untouched();
+        })
+        .unwrap();
+        assert!(count > 0);
+        untouched();
+        assert_eq!(actual.report.errors, expected.report.errors);
+        assert_eq!(actual.report.requirements, expected.report.requirements);
+        assert_eq!(actual.report.evidence_files, expected.report.evidence_files);
+    }
+
+    // {test}`requirements.authoring.progress.inspection`
     // {test}`requirements.authoring.progress`
     #[test]
     fn citation_review_validation_reports_counted_progress() {
@@ -2566,6 +2601,7 @@ api_key = 'PRIVATE_REMOTE'
         );
     }
 
+    // {test}`requirements.authoring.progress.inspection`
     // {test}`requirements.authoring.progress`
     #[test]
     fn inspection_progress_reports_empty_phases_as_complete() {
@@ -3510,7 +3546,6 @@ api_key = 'PRIVATE_REMOTE'
 
     // {test}`requirements.ci.span`
     // {test}`requirements.ci.fence_lengths`
-    // {test}`requirements.ci.span`
     #[test]
     fn colon_requirement_span_includes_markdown_and_excludes_following_text() {
         let temp = fixture();
@@ -3633,6 +3668,7 @@ api_key = 'PRIVATE_REMOTE'
         }
     }
 
+    // {test}`requirements.references.citation_review`
     // {test}`requirements.examples.definition`
     // {test}`requirements.examples.evidence`
     // {test}`requirements.integration.report_api`
@@ -3641,37 +3677,41 @@ api_key = 'PRIVATE_REMOTE'
     // {test}`requirements.ci.requirements_inputs`
     // {test}`requirements.ci.orphans`
     #[test]
-    // {test}`requirements.ci.orphans`
     fn cited_example_with_a_test_and_matching_evidence_validates() {
-        let temp = fixture();
-        let chapter = "# Rules\n\n:::{req} ready\nReady.\n:::\n\n:::{example} case\nGiven ready, it succeeds. {cite}`rules.ready` {test}`rules.ready`\n:::\n";
-        fs::write(temp.path().join("md/rules.md"), chapter).unwrap();
-        let test_source = "// {test}`rules.case`\n#[test]\nfn checks_case() { assert!(true); }\n";
-        fs::write(temp.path().join("src/main.rs"), test_source).unwrap();
-        fs::write(
-            temp.path().join("evidence/rules.ready.json"),
-            json!({
-                "requirement": "Ready.",
-                "determination": true,
-                "rationale": "The example cites this rule.",
-                "inputs": [{
-                    "requirements": "rules.case",
-                    "matches": ["rules.case"],
-                    "text": [
-                        chapter.lines().nth(6).unwrap(),
-                        chapter.lines().nth(7).unwrap(),
-                        chapter.lines().nth(8).unwrap()
-                    ]
-                }]
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let example_path = temp.path().join("evidence/rules.case.json");
-        fs::write(
+        for declaration_kind in ["req", "example"] {
+            let temp = fixture();
+            let chapter = "# Rules\n\n:::{req} ready\nReady.\n:::\n\n:::{example} case\nGiven ready, it succeeds. {cite}`rules.ready` {test}`rules.ready`\n:::\n";
+            let owned_chapter =
+                chapter.replace("{example} case", &format!("{{{declaration_kind}}} case"));
+            let chapter = owned_chapter.as_str();
+            fs::write(temp.path().join("md/rules.md"), chapter).unwrap();
+            let test_source =
+                "// {test}`rules.case`\n#[test]\nfn checks_case() { assert!(true); }\n";
+            fs::write(temp.path().join("src/main.rs"), test_source).unwrap();
+            fs::write(
+                temp.path().join("evidence/rules.ready.json"),
+                json!({
+                    "requirement": "Ready.",
+                    "determination": true,
+                    "rationale": "The example cites this rule.",
+                    "inputs": [{
+                        "requirements": "rules.case",
+                        "matches": ["rules.case"],
+                        "text": [
+                            chapter.lines().nth(6).unwrap(),
+                            chapter.lines().nth(7).unwrap(),
+                            chapter.lines().nth(8).unwrap()
+                        ]
+                    }]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let example_path = temp.path().join("evidence/rules.case.json");
+            fs::write(
             &example_path,
             json!({
-                "example": "Given ready, it succeeds. {cite}`rules.ready` {test}`rules.ready`",
+                (if declaration_kind == "req" { "requirement" } else { "example" }): "Given ready, it succeeds. {cite}`rules.ready` {test}`rules.ready`",
                 "determination": true,
                 "rationale": "checks_case sets up ready and asserts the result.",
                 "inputs": [
@@ -3695,114 +3735,145 @@ api_key = 'PRIVATE_REMOTE'
         )
         .unwrap();
 
-        let report = validate_repository(temp.path()).unwrap();
-        assert_eq!(report.requirements, 1);
-        assert_eq!(report.examples, 1);
-        assert_eq!(report.evidence_files, 2);
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
+            stamp_reference_sets(temp.path());
+            let report = super::validate_repository(temp.path()).unwrap();
+            assert_eq!(
+                report.requirements,
+                if declaration_kind == "req" { 2 } else { 1 }
+            );
+            assert_eq!(
+                report.examples,
+                if declaration_kind == "example" { 1 } else { 0 }
+            );
+            assert_eq!(report.evidence_files, 2);
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            if declaration_kind == "req" {
+                continue;
+            }
 
-        // The requirements input covers the test reference inside its matched
-        // declaration, using the declaration's current range after it moves.
-        fs::write(
-            temp.path().join("md/rules.md"),
-            chapter.replacen("# Rules\n\n", "# Rules\n\nExtra prose.\n\n", 1),
-        )
-        .unwrap();
-        let report = validate_repository(temp.path()).unwrap();
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
-        // It does not accidentally cover a reference outside that declaration.
-        fs::write(
-            temp.path().join("md/rules.md"),
-            format!("{chapter}\nUnselected reference: {{test}}`rules.ready`.\n"),
-        )
-        .unwrap();
-        let errors = validate_repository(temp.path()).unwrap().errors;
-        assert!(
-            errors.iter().any(|error| error.contains("no input covers")
-                && error.contains("rules.ready")
-                && error.contains("md/rules.md:11")),
-            "{errors:?}"
-        );
-        fs::write(temp.path().join("md/rules.md"), chapter).unwrap();
+            // The requirements input covers the test reference inside its matched
+            // declaration, using the declaration's current range after it moves.
+            fs::write(
+                temp.path().join("md/rules.md"),
+                chapter.replacen("# Rules\n\n", "# Rules\n\nExtra prose.\n\n", 1),
+            )
+            .unwrap();
+            let report = super::validate_repository(temp.path()).unwrap();
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            // It does not accidentally cover a reference outside that declaration.
+            fs::write(
+                temp.path().join("md/rules.md"),
+                format!("{chapter}\nUnselected reference: {{test}}`rules.ready`.\n"),
+            )
+            .unwrap();
+            let errors = super::validate_repository(temp.path()).unwrap().errors;
+            assert!(
+                errors.iter().any(|error| error.contains("no input covers")
+                    && error.contains("rules.ready")
+                    && error.contains("md/rules.md:11")),
+                "{errors:?}"
+            );
+            fs::write(temp.path().join("md/rules.md"), chapter).unwrap();
 
-        let ready_path = temp.path().join("evidence/rules.ready.json");
-        let ready = fs::read_to_string(&ready_path).unwrap();
-        let mut missing: Value = serde_json::from_str(&ready).unwrap();
-        missing["inputs"] = json!([]);
-        fs::write(&ready_path, missing.to_string()).unwrap();
-        let errors = validate_repository(temp.path()).unwrap().errors;
-        assert!(
-            errors.iter().any(|error| error.contains("no input covers")
-                && error.contains("{test}")
-                && error.contains("rules.ready")
-                && error.contains("md/rules.md:8")),
-            "{errors:?}"
-        );
-        fs::write(ready_path, ready).unwrap();
+            let ready_path = temp.path().join("evidence/rules.ready.json");
+            let ready = fs::read_to_string(&ready_path).unwrap();
+            let mut missing: Value = serde_json::from_str(&ready).unwrap();
+            missing["inputs"] = json!([]);
+            fs::write(&ready_path, missing.to_string()).unwrap();
+            let errors = super::validate_repository(temp.path()).unwrap().errors;
+            assert!(
+                errors.iter().any(|error| error.contains("no input covers")
+                    && error.contains("{test}")
+                    && error.contains("rules.ready")
+                    && error.contains("md/rules.md:8")),
+                "{errors:?}"
+            );
+            fs::write(ready_path, ready).unwrap();
 
-        let old = fs::read_to_string(&example_path).unwrap();
-        let mut uncovered: serde_json::Value = serde_json::from_str(&old).unwrap();
-        uncovered["inputs"] = json!([]);
-        fs::write(&example_path, uncovered.to_string()).unwrap();
-        let errors = validate_repository(temp.path()).unwrap().errors.join("\n");
-        assert!(errors.contains("no input covers"), "{errors}");
-        assert!(errors.contains("src/main.rs:1"), "{errors}");
-        fs::write(&example_path, &old).unwrap();
-        fs::write(
-            temp.path().join("src/main.rs"),
-            test_source.replace("assert!(true)", "assert!(false)"),
-        )
-        .unwrap();
-        let errors = validate_repository(temp.path()).unwrap().errors.join("\n");
-        assert!(
+            let old = fs::read_to_string(&example_path).unwrap();
+            let mut uncovered: serde_json::Value = serde_json::from_str(&old).unwrap();
+            uncovered["inputs"] = json!([]);
+            fs::write(&example_path, uncovered.to_string()).unwrap();
+            let errors = super::validate_repository(temp.path())
+                .unwrap()
+                .errors
+                .join("\n");
+            assert!(errors.contains("no input covers"), "{errors}");
+            assert!(errors.contains("src/main.rs:1"), "{errors}");
+            fs::write(&example_path, &old).unwrap();
+            fs::write(
+                temp.path().join("src/main.rs"),
+                test_source.replace("assert!(true)", "assert!(false)"),
+            )
+            .unwrap();
+            let errors = super::validate_repository(temp.path())
+                .unwrap()
+                .errors
+                .join("\n");
+            assert!(
             errors.contains(
                 "outline input changed: src/main.rs fn[checks_case] (now lines 1-3) no longer has the recorded hash"
             ),
             "{errors}"
         );
-        fs::write(temp.path().join("src/main.rs"), test_source).unwrap();
-        fs::write(
-            temp.path().join("md/rules.md"),
-            format!("{chapter}\n:::{req} added\nAdded.\n:::\n", req = "{req}"),
-        )
-        .unwrap();
-        let errors = validate_repository(temp.path()).unwrap().errors.join("\n");
-        assert!(
+            fs::write(temp.path().join("src/main.rs"), test_source).unwrap();
+            fs::write(
+                temp.path().join("md/rules.md"),
+                format!("{chapter}\n:::{req} added\nAdded.\n:::\n", req = "{req}"),
+            )
+            .unwrap();
+            let errors = super::validate_repository(temp.path())
+                .unwrap()
+                .errors
+                .join("\n");
+            assert!(
             errors.contains(
                 "requirements glob \"rules.*\" matches changed; added [\"rules.added\"], removed []"
             ),
             "{errors}"
         );
 
-        let mut evidence: serde_json::Value = serde_json::from_str(&old).unwrap();
-        evidence["example"] = "Outdated.".into();
-        fs::write(&example_path, evidence.to_string()).unwrap();
-        let errors = validate_repository(temp.path()).unwrap().errors.join("\n");
-        assert!(errors.contains("example text changed"), "{errors}");
-        assert!(errors.contains("- Outdated."), "{errors}");
-        assert!(
-            errors.contains("+ Given ready, it succeeds. {cite}`rules.ready` {test}`rules.ready`"),
-            "{errors}"
-        );
+            let mut evidence: serde_json::Value = serde_json::from_str(&old).unwrap();
+            evidence["example"] = "Outdated.".into();
+            fs::write(&example_path, evidence.to_string()).unwrap();
+            let errors = super::validate_repository(temp.path())
+                .unwrap()
+                .errors
+                .join("\n");
+            assert!(errors.contains("example text changed"), "{errors}");
+            assert!(errors.contains("- Outdated."), "{errors}");
+            assert!(
+                errors.contains(
+                    "+ Given ready, it succeeds. {cite}`rules.ready` {test}`rules.ready`"
+                ),
+                "{errors}"
+            );
 
-        let mut wrong_field: serde_json::Value = serde_json::from_str(&old).unwrap();
-        let example_text = wrong_field
-            .as_object_mut()
-            .unwrap()
-            .remove("example")
-            .unwrap();
-        wrong_field["requirement"] = example_text;
-        fs::write(&example_path, wrong_field.to_string()).unwrap();
-        let errors = validate_repository(temp.path()).unwrap().errors.join("\n");
-        assert!(errors.contains("missing field \"example\""), "{errors}");
-        assert!(
-            errors.contains("unexpected field \"requirement\""),
-            "{errors}"
-        );
+            let mut wrong_field: serde_json::Value = serde_json::from_str(&old).unwrap();
+            let example_text = wrong_field
+                .as_object_mut()
+                .unwrap()
+                .remove("example")
+                .unwrap();
+            wrong_field["requirement"] = example_text;
+            fs::write(&example_path, wrong_field.to_string()).unwrap();
+            let errors = super::validate_repository(temp.path())
+                .unwrap()
+                .errors
+                .join("\n");
+            assert!(errors.contains("missing field \"example\""), "{errors}");
+            assert!(
+                errors.contains("unexpected field \"requirement\""),
+                "{errors}"
+            );
 
-        fs::remove_file(&example_path).unwrap();
-        let errors = validate_repository(temp.path()).unwrap().errors.join("\n");
-        assert!(errors.contains("missing for example"), "{errors}");
+            fs::remove_file(&example_path).unwrap();
+            let errors = super::validate_repository(temp.path())
+                .unwrap()
+                .errors
+                .join("\n");
+            assert!(errors.contains("missing for example"), "{errors}");
+        }
     }
 
     // {test}`requirements.references.evidence_coverage`

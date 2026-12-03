@@ -868,6 +868,8 @@ pub(crate) mod tests {
         }
     }
 
+    // {test}`requirements.authoring.github_reads.acknowledgments`
+    // {test}`requirements.authoring.github_reads.cache`
     // {test}`requirements.authoring.github_reads`
     // {test}`requirements.authoring.redaction`
     #[test]
@@ -936,6 +938,7 @@ pub(crate) mod tests {
         assert_eq!(unreachable.read("example/queue#1").state(), "open");
     }
 
+    // {test}`requirements.authoring.github_reads.cache`
     // {test}`requirements.authoring.github_reads`
     // {test}`requirements.configuration.state_location`
     #[test]
@@ -965,7 +968,17 @@ pub(crate) mod tests {
         // An entry an hour old, or from another endpoint, is read again.
         let path = cache.path().join("o+r+1.json");
         let mut entry: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        entry["fetched"] = json!(entry["fetched"].as_u64().unwrap() - 3600);
+        let fetched = entry["fetched"].as_u64().unwrap();
+        // Check the exact boundary with a fixed clock rather than racing the
+        // wall clock's next whole-second tick under coverage instrumentation.
+        let client = issues.client.as_ref().unwrap();
+        assert_eq!(
+            client.cached("o/r#1", fetched + 3599).unwrap().state(),
+            "open"
+        );
+        assert!(client.cached("o/r#1", fetched + 3600).is_none());
+        assert_eq!(github.count(), 4);
+        entry["fetched"] = json!(fetched - 3600);
         fs::write(&path, entry.to_string()).unwrap();
         issues.read("o/r#1");
         assert_eq!(github.count(), 5);
@@ -976,8 +989,40 @@ pub(crate) mod tests {
             GithubIssues::with_api(other.endpoint.clone(), Some(cache.path().to_owned()), None);
         assert_eq!(moved.read("o/r#1"), IssueRead::Missing);
         assert_eq!(other.count(), 1);
+
+        // Issue numbers are local to their repository, not global cache keys.
+        let repositories = FakeGithub::start(&[
+            (
+                "/repos/o/r/issues/1",
+                200,
+                issue("open", "first repository"),
+            ),
+            (
+                "/repos/x/y/issues/1",
+                200,
+                issue("closed", "second repository"),
+            ),
+        ]);
+        let distinct_cache = tempfile::tempdir().unwrap();
+        let distinct = GithubIssues::with_api(
+            repositories.endpoint.clone(),
+            Some(distinct_cache.path().to_owned()),
+            None,
+        );
+        let first = distinct.read("o/r#1");
+        let second = distinct.read("x/y#1");
+        assert_eq!(first.state(), "open");
+        assert_eq!(second.state(), "closed");
+        assert_eq!(repositories.count(), 2);
+        assert!(distinct_cache.path().join("o+r+1.json").exists());
+        assert!(distinct_cache.path().join("x+y+1.json").exists());
+        assert_eq!(distinct.read("o/r#1"), first);
+        assert_eq!(distinct.read("x/y#1"), second);
+        assert_eq!(repositories.count(), 2);
     }
 
+    // {test}`requirements.authoring.github_reads.staleness`
+    // {test}`requirements.cli.fixme_issues`
     // {test}`requirements.authoring.github_reads`
     // {test}`requirements.references.site_review`
     #[test]
@@ -1098,6 +1143,7 @@ pub(crate) mod tests {
         assert!(inspection.report.errors.contains(&changed));
     }
 
+    // {test}`requirements.authoring.github_reads.staleness`
     // {test}`requirements.cli.fixme_issues`
     // {test}`requirements.authoring.github_reads`
     #[test]
@@ -1112,6 +1158,13 @@ pub(crate) mod tests {
         text.push_str(
             "\n::::{example} unfinished\nGiven ready, it succeeds. {cite}`rules.ready`\n\n:::{fixme}\n:github: o/r#3\nThe example is untested.\n:::\n::::\n",
         );
+        let example_fixme_line = text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| *line == ":::{fixme}")
+            .map(|(index, _)| index + 1)
+            .last()
+            .unwrap();
         fs::write(&chapter, text).unwrap();
         let mut inspection = crate::evidence::inspect_repository(temp.path()).unwrap();
         let before = inspection.report.errors.clone();
@@ -1138,8 +1191,23 @@ pub(crate) mod tests {
             ),
             "{added:#?}"
         );
+        assert!(
+            added.contains(&format!(
+                "md/rules.md:{example_fixme_line}: {{fixme}} names o/r#3, which does not exist"
+            )),
+            "{added:#?}"
+        );
         assert_eq!(added.len(), 7, "{added:#?}");
         assert!(!added.iter().any(|error| error.contains("o/r#2")));
+
+        let requests = github.requests.lock().unwrap().clone();
+        for issue in [1, 2, 3] {
+            let request = format!("GET /repos/o/r/issues/{issue} ");
+            assert!(
+                requests.iter().any(|head| head.starts_with(&request)),
+                "{requests:?}"
+            );
+        }
 
         let missing = FakeGithub::start(&[]);
         let mut missing_inspection = crate::evidence::inspect_repository(temp.path()).unwrap();
@@ -1165,6 +1233,7 @@ pub(crate) mod tests {
         assert_eq!(inspection.report.errors, before);
     }
 
+    // {test}`requirements.authoring.github_reads.cache`
     // {test}`requirements.authoring.github_reads`
     // {test}`requirements.configuration.state_location`
     #[test]
@@ -1183,6 +1252,7 @@ pub(crate) mod tests {
         assert_eq!(fs::read_to_string(blocked).unwrap(), "not a directory");
     }
 
+    // {test}`requirements.authoring.github_reads.acknowledgments`
     // {test}`requirements.authoring.github_reads`
     #[test]
     fn inputs_containing_fixmes_carry_their_issue_states() {
@@ -1240,3 +1310,4 @@ pub(crate) mod tests {
         assert_eq!(offline[0], owned(&[("o/r#1", "open"), ("o/r#2", "open")]));
     }
 }
+// {impl}`requirements.authoring.github_reads.cache`

@@ -709,6 +709,7 @@ impl InputSelector {
     }
 }
 
+// {impl}`requirements.sdk.habeas.evidence_format`
 /// The recorded form of a model-facing input: outline inputs keep only
 /// `file`, `item`, and `hash`.
 pub(crate) fn recorded_input(input: &Value) -> Value {

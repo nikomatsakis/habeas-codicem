@@ -217,6 +217,74 @@ impl LoadedDetailEvidence {
         }
     }
 
+    /// Summarize validation causes without including diffs or rationale.
+    pub(crate) fn stale_summary(&self, primary: &[crate::inputs::InputSelector]) -> String {
+        use crate::inputs::InputSelector;
+        let record = self
+            .record
+            .as_deref()
+            .and_then(|r| serde_json::from_str::<Value>(r).ok());
+        let mut requirement = false;
+        let mut changed_primary = std::collections::BTreeSet::new();
+        let mut secondary = std::collections::BTreeSet::new();
+        let mut other = false;
+        for error in &self.errors {
+            if error.contains(": determination is false") {
+                continue;
+            }
+            if error.contains(": requirement text changed")
+                || error.contains(": example text changed")
+            {
+                requirement = true;
+                continue;
+            }
+            let input = error
+                .split_once(": inputs[")
+                .and_then(|(_, rest)| rest.split_once(']'))
+                .and_then(|(index, _)| index.parse::<usize>().ok())
+                .and_then(|i| record.as_ref()?.get("inputs")?.get(i))
+                .and_then(InputSelector::from_input);
+            if let Some(input) =
+                input.filter(|_| error.contains("changed") || error.contains("no longer"))
+            {
+                let label = match &input {
+                    InputSelector::Outline { file, item } => {
+                        if item.is_empty() {
+                            file.clone()
+                        } else {
+                            format!("{file}#{item}")
+                        }
+                    }
+                    InputSelector::Definition { definition } => definition.clone(),
+                    InputSelector::Requirements { requirements } => requirements.clone(),
+                };
+                if primary.contains(&input) {
+                    changed_primary.insert(label);
+                } else {
+                    secondary.insert(label);
+                }
+            } else {
+                other = true;
+            }
+        }
+        let mut reasons = Vec::new();
+        if requirement {
+            reasons.push("requirement changed".to_owned());
+        }
+        for (kind, inputs) in [("primary", changed_primary), ("secondary", secondary)] {
+            if !inputs.is_empty() {
+                reasons.push(format!(
+                    "{kind} inputs ({}) changed",
+                    inputs.into_iter().collect::<Vec<_>>().join(", ")
+                ));
+            }
+        }
+        if other || reasons.is_empty() {
+            reasons.push("other".to_owned());
+        }
+        reasons.join("; ").replace(['\n', '\r'], " ")
+    }
+
     pub(crate) fn load_record_path(root: &Path, relative: &str) -> Self {
         let mut errors = Vec::new();
         let record = match fs::read_to_string(root.join(relative)) {
@@ -284,6 +352,20 @@ impl LoadedDetailEvidence {
     // {cite}`habeas:util`
     pub(crate) fn state(&self) -> EvidenceState {
         self.state
+    }
+
+    /// Prioritize recorded failures when grouping or filtering evidence.
+    pub(crate) fn category_state(&self) -> EvidenceState {
+        let recorded_false = self
+            .record
+            .as_deref()
+            .and_then(|record| serde_json::from_str::<Value>(record).ok())
+            .is_some_and(|record| record.get("determination") == Some(&Value::Bool(false)));
+        if recorded_false {
+            EvidenceState::DeterminationFalse
+        } else {
+            self.state
+        }
     }
 
     pub(crate) fn errors(&self) -> &[String] {
@@ -2347,6 +2429,7 @@ Entities: &lt;entity&gt; &amp; &#x3c;numeric&#62;.
 
     // {test}`requirements.index.state`
     #[test]
+    // {test}`requirements.cli.shared_status_rendering`
     fn book_records_false_and_fixme_without_auditing_dependencies() {
         let temp = TempDir::new().unwrap();
         let root = temp.path();
@@ -2563,10 +2646,10 @@ Entities: &lt;entity&gt; &amp; &#x3c;numeric&#62;.
         fs::create_dir_all(temp.path().join("md")).unwrap();
         fs::create_dir_all(temp.path().join("evidence")).unwrap();
         fs::write(temp.path().join("book.toml"), "[book]\nsrc = \"md\"\n").unwrap();
-        let source = ":::{req} ready\nReady.\n:::\n\n:::{example} pending\nPending case. {cite}`rules.ready`\n:::\n\n:::{example} missing\nMissing case. {cite}`rules.ready`\n:::\n";
+        let source = ":::{req} ready\nReady.\n:::\n\n:::{example} pending_long_example\nPending case. {cite}`rules.ready`\n:::\n\n:::{example} missing\nMissing case. {cite}`rules.ready`\n:::\n";
         fs::write(temp.path().join("md/rules.md"), source).unwrap();
         fs::write(
-            temp.path().join("evidence/rules.pending.json"),
+            temp.path().join("evidence/rules.pending_long_example.json"),
             json!({
                 "example": "Pending case. {cite}`rules.ready`",
                 "determination": false,
@@ -2594,7 +2677,7 @@ Entities: &lt;entity&gt; &amp; &#x3c;numeric&#62;.
 
         let rules = book.chapters().next().unwrap();
         assert!(rules.content.contains(
-            "id=\"habeas-example-rules.pending\" href=\"#habeas-example-rules.pending\""
+            "id=\"habeas-example-rules.pending_long_example\" href=\"#habeas-example-rules.pending_long_example\""
         ));
         let index = book
             .chapters()
@@ -2603,7 +2686,7 @@ Entities: &lt;entity&gt; &amp; &#x3c;numeric&#62;.
         assert!(
             index
                 .content
-                .contains("| [`rules.pending`](requirements-index/rules.pending.html) (example)")
+                .contains("| [`rules.pending_long_example`](requirements-index/rules.pending_long_example.html) (example)")
         );
         assert!(
             index
@@ -2618,21 +2701,58 @@ Entities: &lt;entity&gt; &amp; &#x3c;numeric&#62;.
             "{}",
             index.content
         );
-        let pending = index
+        let rows = index
+            .content
+            .lines()
+            .filter(|line| line.starts_with("| "))
+            .collect::<Vec<_>>();
+        assert!(rows.len() >= 5);
+        let boundaries = rows[0]
+            .match_indices('|')
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
+        for row in &rows {
+            assert_eq!(
+                row.match_indices('|').map(|(i, _)| i).collect::<Vec<_>>(),
+                boundaries
+            );
+        }
+        for column in 0..2 {
+            let width = rows
+                .iter()
+                .map(|row| row.split('|').nth(column + 1).unwrap().trim().len())
+                .max()
+                .unwrap();
+            assert_eq!(boundaries[column + 1] - boundaries[column] - 3, width);
+        }
+        let widest = rows
+            .iter()
+            .max_by_key(|row| row.split('|').nth(1).unwrap().trim().len())
+            .unwrap();
+        assert!(widest.contains("pending_long_example") && widest.contains("(example)"));
+        let pending_long_example = index
             .sub_items
             .iter()
             .find_map(|item| match item {
-                BookItem::Chapter(chapter) if chapter.name == "rules.pending" => Some(chapter),
+                BookItem::Chapter(chapter) if chapter.name == "rules.pending_long_example" => {
+                    Some(chapter)
+                }
                 _ => None,
             })
             .unwrap();
-        assert!(pending.content.contains("## Example\n\n> Pending case."));
         assert!(
-            pending
+            pending_long_example
                 .content
-                .contains("[View definition](../rules.html#habeas-example-rules.pending)")
+                .contains("## Example\n\n> Pending case.")
         );
-        assert!(pending.content.contains("The case still needs a test."));
+        assert!(pending_long_example.content.contains(
+            "[View definition](../rules.html#habeas-example-rules.pending_long_example)"
+        ));
+        assert!(
+            pending_long_example
+                .content
+                .contains("The case still needs a test.")
+        );
 
         let missing = index
             .sub_items
@@ -3091,6 +3211,7 @@ Entities: &lt;entity&gt; &amp; &#x3c;numeric&#62;.
     // {test}`requirements.index.invalid_detail`
     // {test}`requirements.index.render_only`
     #[test]
+    // {test}`requirements.cli.shared_status_rendering`
     fn unreadable_record_states_reach_the_index_badges_and_rendering_diagnostics() {
         for (record, diagnostic) in [
             (Some("not JSON"), "invalid JSON"),

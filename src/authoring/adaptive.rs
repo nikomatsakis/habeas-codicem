@@ -28,6 +28,11 @@ pub(super) async fn assess(
         }
         Err(error) => Err(error),
     };
+    usage
+        .record
+        .attempts
+        .extend(log.record.attempts.iter().cloned());
+    usage.save()?;
     let second = finish_followup(log, "adaptive confirmation", result)?;
     let chosen = select_assessment(first, second);
     usage.record.determination = Some(chosen.determination.kind().into());

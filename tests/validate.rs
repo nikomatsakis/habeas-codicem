@@ -169,6 +169,42 @@ fn standalone_test_builds_the_dependency_validator_for_the_consumer() {
             .any(|pair| pair == ["--target-dir", root.join("build cache").to_str().unwrap()])
     );
     assert!(args.ends_with(&["--", "validate"]));
+
+    // Exercise successful validation through the same fallback boundary. The
+    // Cargo stand-in uses this test build's real validator as its build output.
+    fs::create_dir_all(root.join("md")).unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("book.toml"), "[book]\nsrc = 'md'\n").unwrap();
+    common::coverage_setup(&root);
+    fs::write(
+        root.join("cargo"),
+        r#"#!/bin/sh
+if test "$1" = pkgid; then exit 1; fi
+printf '%s\n' "$@" > success-args
+while test "$1" != --; do shift; done
+shift
+exec "$VALIDATOR_UNDER_TEST" "$@"
+"#,
+    )
+    .unwrap();
+    let passed = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "validate_child", "--nocapture"])
+        .current_dir(&root)
+        .env(CHILD, "1")
+        .env("PATH", &root)
+        .env("CARGO", root.join("cargo"))
+        .env("CARGO_TARGET_DIR", root.join("build cache"))
+        .env_remove("HABEAS_RELEASE_VALIDATOR")
+        .env_remove("HABEAS_VALIDATOR_SOURCE")
+        .env("VALIDATOR_UNDER_TEST", env!("CARGO_BIN_EXE_habeas"))
+        .output()
+        .unwrap();
+    assert!(passed.status.success(), "{passed:?}");
+    assert!(
+        fs::read_to_string(root.join("success-args"))
+            .unwrap()
+            .contains("--manifest-path")
+    );
 }
 
 // {test}`requirements.integration.validate.optimized`

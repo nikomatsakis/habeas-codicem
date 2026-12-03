@@ -61,15 +61,37 @@ impl ProviderBackoff {
         Retry::Wait(delay)
     }
 
-    // {cite}`habeas:util`
+    // {impl}`requirements.authoring.provider_backoff.permanent`
     pub fn next_delay(&mut self, error: &io::Error) -> Option<Duration> {
         let provider = error
             .get_ref()
             .and_then(|inner| inner.downcast_ref::<ProviderError>());
+        let report = provider.map(ProviderError::report);
+        if report.as_ref().is_some_and(|report| {
+            matches!(
+                report.code.as_deref(),
+                Some(
+                    "ValidationException"
+                        | "AccessDeniedException"
+                        | "UnrecognizedClientException"
+                        | "InvalidSignatureException"
+                        | "ExpiredTokenException"
+                        | "InvalidParameterException"
+                        | "invalid_request_error"
+                        | "invalid_request"
+                        | "context_length_exceeded"
+                        | "invalid_api_key"
+                        | "authentication_error"
+                        | "permission_denied"
+                )
+            )
+        }) {
+            return None;
+        }
         let transient = if error.kind() == io::ErrorKind::TimedOut {
             true
         } else {
-            let report = provider?.report();
+            let report = report?;
             matches!(report.http_status, Some(429 | 500 | 502 | 503 | 504))
                 || matches!(
                     report.code.as_deref(),

@@ -483,6 +483,7 @@ mod tests {
     use super::*;
     use crate::{authoring::AuthoringSubject, inputs::OutlineCache};
     use std::collections::BTreeMap;
+    use std::fs;
     use trust_but_verify::domain::Domain;
 
     fn legacy(subject: &AuthoringSubject) -> Value {
@@ -617,6 +618,16 @@ mod tests {
                 old["example"] = text;
             }
             let node = HabeasNode::review_subject(&subject);
+            // Unversioned legacy records predate criterion and precedent metadata.
+            // Such fields require a versioned format rather than silently extending legacy data.
+            for field in ["review_context", "criteria", "corrections"] {
+                let mut unsupported = old.clone();
+                unsupported[field] = json!({"historical":"value"});
+                assert!(
+                    decode(&unsupported, &node).is_err(),
+                    "legacy accepted {field}"
+                );
+            }
             let record = decode(&old, &node).unwrap();
             assert_eq!(record.version, None);
             assert_eq!(record.output, old);
@@ -647,6 +658,13 @@ mod tests {
                 record.dependencies
             );
             assert!(!native.to_string().contains("source text"));
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join(format!("{kind}.json"));
+            fs::write(&path, old.to_string()).unwrap();
+            convert_file(&path, &node).unwrap();
+            let converted: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(converted, native);
+            assert_eq!(view(&converted).unwrap(), old);
         }
     }
 
@@ -719,6 +737,7 @@ mod tests {
         }
     }
 
+    // {test}`requirements.ci.schema`
     // {test}`requirements.sdk.habeas.evidence_format`
     // {test}`requirements.sdk.habeas.evidence_format.errors`
     #[test]
@@ -764,6 +783,7 @@ mod tests {
         }
     }
 
+    // {test}`requirements.sdk.habeas.evidence_conversion`
     // {test}`requirements.sdk.habeas.evidence_conversion.atomic`
     // {test}`requirements.sdk.habeas.evidence_conversion.idempotent`
     // {test}`requirements.sdk.habeas.evidence_conversion.writes`
@@ -874,6 +894,7 @@ mod tests {
                 .unwrap()
         );
     }
+    // {test}`requirements.sdk.habeas.evidence_conversion`
     // {test}`requirements.sdk.habeas.evidence_conversion.atomic`
     #[test]
     fn atomic_conversion_replaces_the_file_and_never_exposes_partial_bytes() {

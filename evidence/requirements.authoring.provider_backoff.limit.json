@@ -1,8 +1,8 @@
 {
   "requirement": "The harness MUST stop retrying a completion request under\n{cite}`requirements.authoring.provider_backoff` when the next attempt would\nstart more than one minute after the first of its consecutive transient\nfailures, including when a provider `Retry-After` delay would pass that point.\nIt MUST then fail the assessment with an error naming the number of attempts\nand the last failure's HTTP status and provider error code, when available.",
   "determination": true,
-  "rationale": "structural: Every clause in `requirements.authoring.provider_backoff.limit` describes observable behavior only. It names no library, algorithm, signature, type, field, or interface that the implementation must use.\n\n- \"MUST stop retrying a completion request ... when the next attempt would start more than one minute after the first of its consecutive transient failures, including when a provider `Retry-After` delay would pass that point.\" A harness could track a deadline, compare elapsed time, or precompute a cumulative delay budget. All of these stop at the same moment, so the choice is discretionary.\n- \"MUST then fail the assessment with an error naming the number of attempts and the last failure's HTTP status and provider error code, when available.\" This is an output obligation. Any error construction or formatting that carries those facts satisfies it.\n- The parent `requirements.authoring.provider_backoff` is cited only for context. It also states behavior, such as the retry classification, window doubling, jitter, `Retry-After` handling, and disabled SDK retries. Those obligations belong to that requirement, not to this one.\n\nNo structural obligation needs implementation evidence here. The review roots are empty, so the absence of implementation edges is not a gap. Tests supply the behavioral evidence.\n\nbehavioral: The one reviewed test, `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]`, is marked {test} for the subject. It covers each obligation of `requirements.authoring.provider_backoff.limit`.\n\n**Stop when the next attempt would start more than one minute after the first consecutive transient failure**\n- A simulated clock runs repeated 429 `ThrottlingException` failures through `ProviderBackoff::retry`. Every `Wait` is asserted to leave `now <= start + 60s`. The loop must end in `Stop`, and more than 3 attempts must occur. This exercises the randomized window delays up to the limit.\n- Boundary: a second failure at +58s must still `Wait` with a delay of at most 2s. That puts the next attempt at or before the one-minute mark, so retrying is allowed.\n- `Retry-After` of 60 on the first failure waits exactly 60s. `Retry-After` of 61 stops. This pins the boundary for a provider delay.\n- `Retry-After` of 90 stops at once. This covers the case where a provider delay passes the limit.\n- The limit is measured from the first failure. The last-failure cases make the first failure at `start + RETRY_LIMIT` and the second at `start + 3*RETRY_LIMIT`. The second call must `Stop`, so the limit is relative to the first failure rather than to an absolute time.\n- A permanent 400 `ValidationException` stops with its own error. That error lacks \"kept failing\", so the limit path applies only to transient failures.\n\n**Failure error names the attempt count and the last failure's HTTP status and provider error code, when available**\n- The 429 loop asserts the message contains \"after {attempts+1} attempts\" and \"HTTP 429 ThrottlingException\". This covers the attempt count and both status and code.\n- Partial information is covered by three cases. Status only (503) gives \"last failure: HTTP 503\". Code only gives \"last failure: ThrottlingException\". A timeout with no status or code gives \"last failure: no response within ten minutes\".\n\nI found no obligation without a test. Whether the returned `Stop` error is then reported as the assessment failure belongs to the wider provider_backoff behavior. It is not an independent observable obligation of this limit rule.",
-  "references": "96e45621cd5cacb2f43475121c167315782472afcc9ac658e5a8b41b7811d420",
+  "rationale": "structural: Retain the previous judgment. The current body of `requirements.authoring.provider_backoff.limit` specifies behavioral timing and diagnostic outcomes: stop before a retry would start beyond one minute, then report the attempt count and available details of the last failure. It does not require a library, algorithm, signature, type or field relationship, ownership arrangement, or interface delegation. Its cited requirement, `requirements.authoring.provider_backoff`, likewise specifies which failures are transient, that the same request is retried within the budget, and when to abandon a request; it adds no implementation-structure obligation. The parent’s cited permanent-error precedence does not alter that classification.\n\nThe current graph has no `Implements` targets for either requirement. The changed test attachment, `crates/trust-but-verify/src/agent/tests.rs#fn[retry_limit_fails_the_assessment_with_attempt_count_and_last_failure]`, constructs a 503 `ServiceUnavailableException` with `Retry-After: 90`, invokes `verify_with_agent`, and asserts assessment diagnostics and usage counts. Those are behavioral assertions, not a prescription for the structure that produces them. The existing test `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]` likewise checks retry outcomes and diagnostics; its helpers `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[provider_error]` and `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[with_retry_after]` construct provider error inputs. The changed test relationship therefore does not invalidate the rationale’s premise that the requirement states behavior rather than implementation structure.\n\nThe current implementation in `crates/trust-but-verify/src/agent/backoff.rs#struct[ProviderBackoff]`, `crates/trust-but-verify/src/agent/backoff.rs#impl[ProviderBackoff]/fn[retry]`, and `crates/trust-but-verify/src/agent/backoff.rs#impl[ProviderBackoff]/fn[next_delay]` has fields, bookkeeping, and a delay calculation, but those are implementation choices rather than requirements imposed by either requirement body. No changed obligation or attached implementation root supplies a contrary structural premise.\n\nbehavioral: The tests cover the subject’s observable obligations. In `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]`, deterministic time advancement through repeated transient failures checks that scheduled attempts stay within the one-minute window and that the exhausted retry returns a diagnostic naming the attempt count and last failure. It also checks the near-boundary case (at 58 seconds, a further wait is at most two seconds), allows a `Retry-After` of exactly 60 seconds, and rejects 61 seconds. The same test checks stopping when elapsed time plus `Retry-After` would exceed the limit (10 seconds elapsed plus 51 seconds), and when a first `Retry-After` is 90 seconds. Its diagnostics assertions cover the last failure’s status and provider code, including after multiple failures; additional cases check status-only and code-only last failures.\n\nThe assessment-level obligation is exercised in `crates/trust-but-verify/src/agent/tests.rs#fn[retry_limit_fails_the_assessment_with_attempt_count_and_last_failure]`: a controlled 503 `ServiceUnavailableException` with a 90-second `Retry-After` must make `verify_with_agent` return an error, and assertions require the attempt count, last-failure indication, HTTP status, and provider code. The usage assertions confirm that the assessment made one attempt and no retry in this immediate-stop case. Together, these tests cover the retry limit, the named Retry-After cases and boundary, and the required assessment failure and diagnostic contents.",
+  "references": "d5c459376631df21ab2f9be15477d2d527073f2b1698eb9d3e25ccdc046cb49d",
   "inputs": [
     {
       "requirements": "requirements.authoring.provider_backoff.limit",
@@ -28,43 +28,96 @@
       "text": [
         ":::{req} provider_backoff",
         "When a provider reports a transient failure, the harness MUST wait and retry",
-        "the same completion request. Transient failures are throttling, reported",
+        "the same completion request within the retry budget in",
+        "{cite}`requirements.authoring.provider_backoff.limit`, subject to the permanent-error",
+        "precedence in {cite}`requirements.authoring.provider_backoff.permanent`. Transient failures are throttling, reported",
         "through HTTP 429 or a Bedrock `ThrottlingException`; temporary unavailability,",
         "reported through HTTP 500, 502, 503, or 504 or a Bedrock",
         "`ServiceUnavailableException`, `InternalServerException`, or",
         "`ModelNotReadyException`; and a request with no response after ten minutes,",
-        "which the harness MUST abandon. The retry MUST retain its prompt, history,",
-        "tools, and pending inputs. It MUST NOT",
-        "restart the assessment or repeat already completed tool calls. A permanent",
-        "input/context-length error, authentication failure, or invalid request MUST",
-        "remain an error; mentioning tokens in an error message alone MUST NOT trigger",
-        "retries.",
-        "",
-        "The backoff window MUST start at one second and double after each consecutive",
-        "transient failure, up to sixty seconds. Each delay MUST be randomly selected",
-        "between half and all of that window to spread parallel retries. An available",
-        "provider `Retry-After` value, in seconds or HTTP-date form, MUST be honored as a",
-        "minimum delay even when longer than the window. A successful response MUST reset",
-        "backoff for the next completion request, and interruption MUST cancel both the",
-        "wait and further retries.",
-        "",
-        "Each attempt MUST count toward the assessment totals under {cite}`requirements.authoring.usage_requests`.",
-        "Hidden SDK retries MUST remain disabled so the harness can account for attempts.",
-        "Transient retries MUST NOT be reported as finished judgments or terminal",
-        "assessment errors while recovery is still in progress. Pending inputs MUST be",
-        "recorded as evidence only after the request succeeds.",
-        "{cite}`requirements.authoring.provider` {cite}`requirements.authoring.delivered_inputs`",
+        "which the harness MUST abandon.",
         ":::"
       ]
     },
     {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "",
+      "hash": "cf6ef9a7adba2146523e0c1db90fe77a4f10319c23d417a5acdea2a2a4af032d"
+    },
+    {
       "file": "crates/trust-but-verify/src/agent/providers.rs",
       "item": "mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]",
-      "hash": "31f5e084d12f197a98149c0c86ffe81ac942c81cda7d88368a3f66259ee05cec"
+      "hash": "f375e35a7b6d14bc7497250413ce91553dedd7ff384d0f9ea1fdcf0e6c8365f0"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tests.rs",
+      "item": "fn[retry_limit_fails_the_assessment_with_attempt_count_and_last_failure]",
+      "hash": "d141b9b76ea6578956b3972206f2cc9bf2418c2d0d6a12e7a9522b8c221111c2"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/backoff.rs",
+      "item": "struct[ProviderBackoff]",
+      "hash": "2dfe8b6644f89e5ebe015a4d6b970be93b3c4707ec6e55551a69437429ce3f65"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/backoff.rs",
+      "item": "impl[ProviderBackoff]/fn[retry]",
+      "hash": "51147019f43368bee0e3d0a065eb00a70f430e605be3eb021c04fdbbf0e7e48b"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/backoff.rs",
+      "item": "impl[ProviderBackoff]/fn[next_delay]",
+      "hash": "5515d4c4e222bdf3cb50a12eb07baa316003cf701676dcc8c50956c3827d7c48"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "mod[tests]/fn[provider_error]",
+      "hash": "5812b2ded5c7b180e9974560720627437293926f691301a20b110779730751da"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "mod[tests]/fn[with_retry_after]",
+      "hash": "73d4f9618ef5754c6c1b02c3f472ed1b96a5faa2cd165303208a9a7321530e89"
     }
   ],
-  "format_version": 3,
-  "review_version": "habeas-review-v1",
+  "review_context": {
+    "attachments": [
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "fn[retry_limit_fails_the_assessment_with_attempt_count_and_last_failure]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "structural": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "Retain the previous judgment. The current body of `requirements.authoring.provider_backoff.limit` specifies behavioral timing and diagnostic outcomes: stop before a retry would start beyond one minute, then report the attempt count and available details of the last failure. It does not require a library, algorithm, signature, type or field relationship, ownership arrangement, or interface delegation. Its cited requirement, `requirements.authoring.provider_backoff`, likewise specifies which failures are transient, that the same request is retried within the budget, and when to abandon a request; it adds no implementation-structure obligation. The parent’s cited permanent-error precedence does not alter that classification.\n\nThe current graph has no `Implements` targets for either requirement. The changed test attachment, `crates/trust-but-verify/src/agent/tests.rs#fn[retry_limit_fails_the_assessment_with_attempt_count_and_last_failure]`, constructs a 503 `ServiceUnavailableException` with `Retry-After: 90`, invokes `verify_with_agent`, and asserts assessment diagnostics and usage counts. Those are behavioral assertions, not a prescription for the structure that produces them. The existing test `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]` likewise checks retry outcomes and diagnostics; its helpers `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[provider_error]` and `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[with_retry_after]` construct provider error inputs. The changed test relationship therefore does not invalidate the rationale’s premise that the requirement states behavior rather than implementation structure.\n\nThe current implementation in `crates/trust-but-verify/src/agent/backoff.rs#struct[ProviderBackoff]`, `crates/trust-but-verify/src/agent/backoff.rs#impl[ProviderBackoff]/fn[retry]`, and `crates/trust-but-verify/src/agent/backoff.rs#impl[ProviderBackoff]/fn[next_delay]` has fields, bookkeeping, and a delay calculation, but those are implementation choices rather than requirements imposed by either requirement body. No changed obligation or attached implementation root supplies a contrary structural premise."
+      }
+    },
+    "fresh": {
+      "behavioral": "Previous judgment was false."
+    }
+  },
   "dependencies": [
     {
       "Node": [
@@ -73,7 +126,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "96e45621cd5cacb2f43475121c167315782472afcc9ac658e5a8b41b7811d420"
+          "value": "d5c459376631df21ab2f9be15477d2d527073f2b1698eb9d3e25ccdc046cb49d"
         }
       ]
     },
@@ -95,7 +148,96 @@
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "094a1c1082cd15150a46703d3d023eebf82dbd16058264f9b17254777e7c21b0"
+          "value": "db13bc35ba2d9558f5fcc1a3ff12d777fdb71aa056fcf7f3a35292b8cd974aaf"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.provider_backoff.limit"
+        },
+        "Implements",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.provider_backoff.limit"
+        },
+        "Tests",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "9bf0c0ca4e08c3978e3de5cb0822cdc45b6ecb135a91881233fec481e6d11388"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.provider_backoff.limit"
+        },
+        "Cites",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "2da9f652e3c20baf1129c258447e4c1ba98cf56f531f70c8544b6fdfcfd95d8a"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.provider_backoff"
+        },
+        "Implements",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.provider_backoff"
+        },
+        "Tests",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "3d3b0b46b402d6d6425351fd44c92c3c7c661a698ee84d72b75e3ae7e6450493"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.provider_backoff"
+        },
+        "Cites",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "cf47efdbb640e9f489a1a6cc7b0e636b5c99f0aa70bc0e68c15159c5e2601614"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": ""
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "195eafe199e7841201ffe12b8b6e83b1f2862993575799c3b2822f0498fe9613"
         }
       ]
     },
@@ -112,13 +254,261 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "31f5e084d12f197a98149c0c86ffe81ac942c81cda7d88368a3f66259ee05cec"
+          "value": "f375e35a7b6d14bc7497250413ce91553dedd7ff384d0f9ea1fdcf0e6c8365f0"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "fn[retry_limit_fails_the_assessment_with_attempt_count_and_last_failure]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d141b9b76ea6578956b3972206f2cc9bf2418c2d0d6a12e7a9522b8c221111c2"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]"
+          }
+        },
+        "AcknowledgedGap",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "fn[retry_limit_fails_the_assessment_with_attempt_count_and_last_failure]"
+          }
+        },
+        "AcknowledgedGap",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]"
+          }
+        },
+        "TrackingIssue",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "fn[retry_limit_fails_the_assessment_with_attempt_count_and_last_failure]"
+          }
+        },
+        "TrackingIssue",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/backoff.rs"
+            },
+            "selector": "struct[ProviderBackoff]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "2dfe8b6644f89e5ebe015a4d6b970be93b3c4707ec6e55551a69437429ce3f65"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/backoff.rs"
+            },
+            "selector": "impl[ProviderBackoff]/fn[retry]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "51147019f43368bee0e3d0a065eb00a70f430e605be3eb021c04fdbbf0e7e48b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/backoff.rs"
+            },
+            "selector": "impl[ProviderBackoff]/fn[next_delay]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5515d4c4e222bdf3cb50a12eb07baa316003cf701676dcc8c50956c3827d7c48"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[provider_error]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "5812b2ded5c7b180e9974560720627437293926f691301a20b110779730751da"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[with_retry_after]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "73d4f9618ef5754c6c1b02c3f472ed1b96a5faa2cd165303208a9a7321530e89"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.provider_backoff.limit"
+        },
+        "Mandatory",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "7ed5ced83aa0031499bf3404db69c1eeb19d273ab6d5d2a25e18ee9b823c6c08"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.provider_backoff.limit"
+        },
+        "AcknowledgedGap",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.provider_backoff.limit"
+        },
+        "Acknowledges",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[retrying_stops_once_a_request_has_failed_for_a_minute]"
+          }
+        },
+        "Tests",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "fn[retry_limit_fails_the_assessment_with_attempt_count_and_last_failure]"
+          }
+        },
+        "Tests",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
         }
       ]
     }
   ],
+  "format_version": 3,
+  "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "452562dd1ad6fa9bdde03fb0e83ed74b6e6b3568a7a3342e5a3c717425dce3e0",
-    "behavioral": "de913ccd125031972f0717dc736d17dacc650026e86991e8b29c20f45d8a6c6b"
+    "structural": "b35471bbe2822b3a080eee62210861477f1f650f59213a62882e2aba760acb35",
+    "behavioral": "19275c622ced97d92dd68b21f25e83fcf5b8b83d3b05535c8de074baa894fc08"
   }
 }

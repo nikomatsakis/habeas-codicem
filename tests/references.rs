@@ -66,11 +66,11 @@ fn unclosed_fences_still_report_unknown_names() {
     }
 }
 
+// {test}`requirements.references.citation_review`
 // {test}`requirements.references.roles`
 // {test}`requirements.references.builtin_definitions`
 // {test}`requirements.references.builtin_definitions.reference_validation`
 // {test}`requirements.references.builtin_definitions.evidence`
-// {test}`requirements.references.rust_item_coverage`
 // {test}`requirements.references.procedure`
 // {test}`requirements.references.util`
 #[test]
@@ -124,9 +124,9 @@ fn fenced_references_in_comments_and_built_in_rules_are_validated() {
 
 // {test}`requirements.references.util`
 // {test}`requirements.references.citation_review`
-// {test}`requirements.references.rust_item_coverage`
 #[test]
 // {test}`requirements.references.builtin_definitions.reference_validation`
+// {test}`requirements.references.builtin_definitions.evidence`
 fn habeas_util_citations_cover_their_item_without_a_citation_review() {
     let temp = project();
     let root = temp.path();
@@ -191,10 +191,20 @@ fn built_ins_have_no_evidence_index_entry_and_are_checked_by_validation() {
         im = role("impl"),
     );
     fs::write(root.join("md/rules.md"), &chapter).unwrap();
+    // An absent ordinary record is missing; a built-in has no definition record.
+    let absent = errors(root);
+    assert!(
+        has(
+            &absent,
+            "evidence/rules.ready.json: missing for requirement"
+        ),
+        "{absent:?}"
+    );
+    assert!(!has(&absent, "missing evidence for habeas:"), "{absent:?}");
     // An evidence file for a built-in is not permitted: it is an orphan.
     fs::write(
         root.join("evidence/habeas:util.json"),
-        json!({"requirement": "x", "determination": true, "rationale": "x", "inputs": []})
+        json!({"requirement": "x", "determination": true, "rationale": "x", "references": "0".repeat(64), "inputs": []})
             .to_string(),
     )
     .unwrap();
@@ -207,7 +217,10 @@ fn built_ins_have_no_evidence_index_entry_and_are_checked_by_validation() {
         assert!(has(&errors, expected), "missing {expected:?}: {errors:#?}");
     }
     assert!(
-        has(&errors, "evidence/habeas:util.json"),
+        has(
+            &errors,
+            "evidence/habeas:util.json: no matching requirement or example"
+        ),
         "an evidence file for a built-in must be reported: {errors:#?}"
     );
     // The fenced citation in the book is valid, and no built-in
@@ -599,6 +612,43 @@ fn citation_reviews_are_required_current_and_not_orphaned() {
         errors_for(path)
     );
 
+    // Invalid recorded input forms are rejected for citation reviews too.
+    for input in [
+        json!({"file":"src/lib.rs","item":"fn[helper]","hash":"0".repeat(64),"text":["forbidden source text"]}),
+        json!({"requirements":7,"matches":[],"text":[]}),
+        json!({"definition":"terms.ready","text":7}),
+    ] {
+        let mut malformed = review(root, citations.clone(), json!(true));
+        malformed["inputs"] = json!([input]);
+        write(malformed);
+        let findings = errors_for(path);
+        assert!(
+            findings.iter().any(|error| error.contains("input")),
+            "{input}: {findings:?}"
+        );
+    }
+    // A different valid target still needs this review and invalidates its recorded citations.
+    let book = root.join("md/rules.md");
+    let original = fs::read_to_string(&book).unwrap();
+    fs::write(
+        &book,
+        format!("{original}\n:::{{req}} other\nOther.\n:::\n"),
+    )
+    .unwrap();
+    write(review(root, citations.clone(), json!(true)));
+    fs::write(
+        root.join("src/lib.rs"),
+        helper("Formats output.").replace("rules.ready", "rules.other"),
+    )
+    .unwrap();
+    assert!(
+        has(&errors_for(path), "citations changed"),
+        "{:?}",
+        errors_for(path)
+    );
+    fs::write(&book, original).unwrap();
+    fs::write(root.join("src/lib.rs"), helper("Formats output.")).unwrap();
+
     // Changed commentary or citations make the review stale; reflowing does not.
     write(review(root, citations.clone(), json!(true)));
     fs::write(root.join("src/lib.rs"), helper("Formats  output.")).unwrap();
@@ -731,7 +781,6 @@ fn git(root: &Path, args: &[&str]) {
 }
 
 // {test}`requirements.references.discovery`
-// {test}`requirements.references.rust_item_coverage`
 // {test}`requirements.cli.status`
 #[test]
 fn working_directory_references_count_immediately_and_follow_nested_ignore_rules() {
@@ -746,7 +795,7 @@ fn working_directory_references_count_immediately_and_follow_nested_ignore_rules
         assert!(has(&result, "src/extra.rs:1"), "{result:#?}");
         assert!(has(&result, "rules.missing"), "{result:#?}");
         assert!(!has(&result, "src/ignored.rs"), "{result:#?}");
-        let status = habeas::status_markdown(root, false).unwrap();
+        let status = habeas::status_markdown_with_options(root, false, None, true).unwrap();
         assert!(status.contains("src/extra.rs:1"), "{status}");
         assert!(
             !status.contains("Untracked files with references"),
@@ -763,7 +812,6 @@ fn working_directory_references_count_immediately_and_follow_nested_ignore_rules
 }
 
 // {test}`requirements.references.discovery`
-// {test}`requirements.references.rust_item_coverage`
 // {test}`requirements.configuration.evidence_paths`
 #[test]
 fn disallowed_paths_are_skipped_and_projects_outside_git_scan_every_file() {
@@ -808,7 +856,7 @@ fn disallowed_paths_are_skipped_and_projects_outside_git_scan_every_file() {
         !has(&errors, "vendor/dep/lib.rs:2: function uncited"),
         "{errors:#?}"
     );
-    let status = habeas::status_markdown(root, false).unwrap();
+    let status = habeas::status_markdown_with_options(root, false, None, true).unwrap();
     assert!(
         !status.contains("Untracked files with references"),
         "{status}"

@@ -15,6 +15,7 @@ struct Cli {
     command: Command,
 }
 
+// {impl}`requirements.authoring.invocation.alias`
 #[derive(Subcommand)]
 enum Command {
     /// Check saved requirement and review evidence for the current project.
@@ -42,9 +43,18 @@ enum Command {
         path: Option<PathBuf>,
     },
     Status {
+        /// List stale evidence with a brief reason per file.
+        #[arg(long)]
+        stale: bool,
+        /// List missing evidence files.
+        #[arg(long)]
+        missing: bool,
+        /// List evidence with a false determination, including stale records.
+        #[arg(long = "false")]
+        failed: bool,
         #[arg(long)]
         all: bool,
-        /// List the judgments and original FIXME entries within each issue group.
+        /// Show the detailed report, including validation findings and FIXME entries.
         #[arg(long)]
         verbose: bool,
         /// A full requirement or example name, or a definition glob.
@@ -56,11 +66,12 @@ enum Command {
     },
     // The single-subject syntax, its alias, and the `--all` exclusions.
     // `--config <name>` selects a configuration for this invocation.
-    // `--missing` and `--force` choose which selected subjects are assessed;
-    // `--stdout` implies `--force`, so it excludes `--missing`.
+    // Category filters select a subset; `--force` reassesses current records.
+    // `--stdout` implies `--force`, so it excludes category filters.
     // `--policy <name>` selects the assessment policy for every form.
-    #[command(alias = "author-evidence", group(ArgGroup::new("author_target").required(true).multiple(false).args(["subject", "all"])))]
+    #[command(alias = "author-evidence", group(ArgGroup::new("author_target").required(false).multiple(false).args(["subject", "all"])))]
     Author {
+        #[arg(required_unless_present_any = ["all", "stale", "missing"])]
         subject: Option<String>,
         /// Author all requirement and example evidence needing attention.
         #[arg(long, conflicts_with = "stdout")]
@@ -73,8 +84,10 @@ enum Command {
         /// Show the stored rationale for false judgments.
         #[arg(short, long)]
         verbose: bool,
-        /// Assess only subjects whose evidence is missing, stale, or invalid
-        /// (the default).
+        /// Assess only existing evidence needing reassessment.
+        #[arg(long, conflicts_with_all = ["force", "stdout"])]
+        stale: bool,
+        /// Assess only subjects whose evidence file is absent.
         #[arg(long, conflicts_with_all = ["force", "stdout"])]
         missing: bool,
         /// Assess every selected subject, including those with current evidence.
@@ -115,8 +128,15 @@ enum HookCommand {
     SessionStart,
 }
 
+// {impl}`requirements.authoring.concurrency.execution`
+// {impl}`requirements.authoring.reassessment.assessment_kind`
+// {impl}`requirements.cli.status`
+// {impl}`requirements.cli.fixme_issues`
+// {impl}`requirements.authoring.invocation`
+// {impl}`requirements.authoring.refresh`
 // {impl}`requirements.authoring.concurrency`
 // {impl}`requirements.cli.clap`
+// {impl}`requirements.authoring.batch`
 fn main() -> Result<(), Box<dyn Error>> {
     if std::env::current_exe()?
         .file_stem()
@@ -194,18 +214,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         Command::Setup { path } => setup::run(path.as_deref()),
         Command::Status {
+            stale,
+            missing,
+            failed,
             all,
             selection,
             verbose,
         } => {
             let root = setup::project_root()?;
             io::stdout().lock().write_all(
-                habeas::status_markdown_with_github(
+                habeas::status_markdown_with_filter(
                     &root,
                     all,
                     selection.as_deref(),
                     verbose,
                     &habeas::GithubIssues::from_env(&root),
+                    habeas::EvidenceFilter {
+                        stale,
+                        missing,
+                        failed,
+                    },
                 )?
                 .as_bytes(),
             )?;
@@ -240,7 +268,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             config,
             stdout,
             verbose,
-            missing: _,
+            stale,
+            missing,
             force,
             policy,
         } => {
@@ -253,7 +282,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .as_deref()
                 .and_then(|subject| subject.strip_prefix("sites:"))
                 .filter(|rest| !rest.contains('/'));
-            if all || sites_of.is_some() {
+            if all || sites_of.is_some() || subject.is_none() {
                 if stdout && sites_of.is_some() {
                     return Err(io::Error::other(
                         "--stdout requires a single subject; sites:<full-name> names every site review of a requirement",
@@ -264,6 +293,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                     verbose,
                     policy,
                     force,
+                    filter: habeas::EvidenceFilter {
+                        stale,
+                        missing,
+                        failed: false,
+                    },
                 };
                 let outcome = match sites_of {
                     Some(requirement) => {
@@ -320,12 +354,17 @@ fn main() -> Result<(), Box<dyn Error>> {
                     verbose,
                     policy,
                     force,
+                    filter: habeas::EvidenceFilter {
+                        stale,
+                        missing,
+                        failed: false,
+                    },
                 },
             ))?;
-            // Under `--missing`, a current record is kept without a model.
+            // Current or excluded evidence is kept without a model.
             let Some(outcome) = outcome else {
                 println!(
-                    "{subject}: evidence is current; 1 skipped as current (use --force to reassess)"
+                    "{subject}: evidence is current or outside the selected categories; 1 skipped (use --force to reassess)"
                 );
                 return Ok(());
             };

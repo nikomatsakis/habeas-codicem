@@ -346,6 +346,8 @@ fn globs_exclude_terms_but_capture_referenced_terms_outside_the_glob() {
     );
 }
 
+// {test}`requirements.cli.info`
+// {test}`requirements.cli.status`
 // {test}`requirements.definitions.selection`
 // {test}`requirements.references.definition_globs`
 #[test]
@@ -409,7 +411,10 @@ fn selections_match_requirements_and_examples_but_never_named_definitions() {
     record(root, "rules.ready", selected);
 
     // The CLI selection paths apply the same rule.
-    for args in [["status", "rules.*"], ["info", "rules.*"]] {
+    for args in [
+        ["status", "rules.*", "--verbose"].as_slice(),
+        ["info", "rules.*"].as_slice(),
+    ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_habeas"))
             .current_dir(root)
             .args(args)

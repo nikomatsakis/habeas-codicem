@@ -1,7 +1,7 @@
 {
   "requirement": "`habeas::validate()` MUST check the current Cargo and mdBook project and make its Cargo test fail with all validation errors when any requirement evidence is invalid.\nIts failure message MUST instruct the agent to run `habeas author --all`, address\nthe reported gaps, and rerun tests. Validation MUST remain deterministic and MUST\nNOT invoke authoring itself. {cite}`requirements.authoring.batch`\n{cite}`requirements.authoring.deterministic_validation`",
   "determination": true,
-  "rationale": "structural: The structural obligations in `requirements.integration.validate` are covered by the two supplied roots, and I found no gap.\n\n1. **Public entry point.** The text says \"`habeas::validate()` MUST check the current Cargo and mdBook project and make its Cargo test fail\". That prescribes a public, argument-less `validate` function in the `habeas` crate that panics on failure. `src/lib.rs#fn[validate]` is `pub fn validate()` with `#[track_caller]`. It locates the project root and runs the `habeas validate` subcommand. It then `assert!`s on the exit status, which fails the calling Cargo test. A different public name or a non-panicking return would break this clause, so the clause is structural. The root is marked `{impl}`.\n\n2. **Validator delegation.** The function runs the validator through the `habeas validate` command. That command is `src/main.rs#fn[validate]`, which calls `habeas::validate_repository(&root)` and exits nonzero on errors. The text does not prescribe the subprocess mechanism, so I treated how the validator is launched as discretionary.\n\n3. **\"all validation errors\".** `src/main.rs#fn[validate]` prints every entry of `report.errors`, joined with `\\n- `. The `src/lib.rs` assertion includes the child's stdout and stderr in the panic message. Both roots carry `{impl}`.\n\n4. **Failure message.** The text requires the message to tell the agent to run `habeas author --all`, address the reported gaps, and rerun tests. `src/main.rs#fn[validate]` emits exactly that text. This clause is observable output, so it is not a separate structural obligation.\n\n5. **Determinism and no authoring.** Neither root calls the authoring code. They only run the `validate` subcommand and `validate_repository`. This matches the cited `requirements.authoring.deterministic_validation`.\n\n6. **Cited requirements.** `requirements.authoring.batch` and `requirements.authoring.deterministic_validation` are cited context only. Their own structural obligations belong to their own declarations.\n\nbehavioral: The tests adequately cover every behavioral obligation of `requirements.integration.validate`.\n\n**Test setup.** `tests/validate.rs#fn[validate_child]` calls `habeas::validate()` only when the child-process environment variable is set. The helper `validate_in` runs it as a separate test process with isolated `XDG_STATE_HOME`, `XDG_CONFIG_HOME` and `HOME`. That lets the tests observe whether the Cargo test fails and what it prints.\n\n**Obligations and the tests that check them.**\n- **Test fails with all validation errors for invalid evidence.** `validate_fails_the_test_with_every_error_and_authoring_instructions` builds a project with two distinct problems: missing evidence for `rules.ready`, and malformed `evidence/rules.broken.json`. It asserts that the child test fails. It also asserts that both errors appear in the output, along with the \"Habeas validation failed\" header, so a first-error-only report would be rejected. It starts from a nested directory, which exercises finding the current project.\n- **Failure message instructs the agent.** The same test asserts that the message contains \"Run `habeas author --all`\" and \"address any reported gaps and rerun the tests\".\n- **Valid evidence passes.** After the fixtures are fixed, the test asserts that validation succeeds. It also checks that no coverage execution data is produced.\n- **Deterministic.** The test reruns validation and asserts that the bullet-line error lists match the first run.\n- **Must not invoke authoring.** After the failing run, the test asserts that the evidence directory still holds only the one original file. It also asserts that the isolated state directory is empty, so no evidence or usage history was written.\n- **Not a Cargo and mdBook project.** `validate_fails_outside_a_cargo_and_mdbook_project` asserts that validation fails with \"cannot find Cargo and mdBook project root\". This is a failure case the text implies for checking \"the current project\".\n\n**Cited requirements.** `requirements.authoring.batch` and `requirements.authoring.deterministic_validation` are cited context. The \"no models or credentials\" part is covered by the isolated home and state directories plus the no-write assertions. I did not reassess their own tests.\n\nI found no unmarked relevant tests and no acknowledged gaps.",
+  "rationale": "structural: Retain the prior judgment for `requirements.integration.validate`. The changed `src/lib.rs#fn[validate]` now selects a validator and runs it with the `validate` argument, captures its output, and asserts on a non-success status while including both stdout and stderr in the Cargo-test panic. In its dependency-source fallback it locates a Cargo/mdBook project root; whichever validator is selected runs with the caller's working directory. The current CLI route in `src/main.rs#fn[main]` dispatches `Command::Validate` to `validate()`, and `src/main.rs#fn[validate]` uses `setup::find_project_root`, reports every entry in `report.errors`, gives the required `habeas author --all` / address gaps / rerun-tests instructions, and exits nonzero when errors exist. `src/setup.rs#fn[find_project_root]` requires both `Cargo.toml` and `book.toml`; `src/evidence.rs#fn[validate_repository]` delegates to inspection, and `src/evidence.rs#fn[inspect_repository]` / `src/evidence.rs#fn[inspect_repository_with_progress]` collect validation failures, including missing evidence, without authoring. Thus the changed process-delegation body preserves the rationale's premises: validation reaches the consumer project, propagates CLI diagnostics and failure, and does not itself author evidence.\n\nThe contextual requirement `requirements.authoring.deterministic_validation` confirms that missing or stale evidence remains a validation failure, not an authoring trigger. `requirements.authoring.batch` defines the evidence scope of the separate remediation command; it does not require validation to author that evidence. The separate authoring dispatch shown in `src/main.rs#fn[main]` does not alter the validation route. No material premise is too vague to check.\n\nbehavioral: Retain the previous judgment. The unchanged body of `requirements.integration.validate` still requires `habeas::validate()` to find the current Cargo/mdBook project, fail for invalid evidence with all errors and the prescribed authoring instructions, remain deterministic, and not author. The current `tests/validate.rs#fn[validate_child]` runs `habeas::validate()` in the child process. `tests/validate.rs#fn[validate_fails_the_test_with_every_error_and_authoring_instructions]` checks failure for missing and malformed evidence, both reported gaps, the authoring instructions, stable reported error lines, absence of evidence/state writes, and success with valid evidence. `tests/validate.rs#fn[validate_fails_outside_a_cargo_and_mdbook_project]` checks failure without the mdBook project root. The current `src/lib.rs#fn[validate]` still launches validation and fails on an unsuccessful result; its implementation attachment has the same role, and its current body does not invalidate the test premises.\n\nThe secondary authoring inputs do not reverse that conclusion. `requirements.authoring.batch` specifies authoring work, not different validation behavior. `requirements.authoring.deterministic_validation` does apply: the test redirects HOME and XDG state/config and checks for writes, but does not directly establish that no provider was contacted or credentials could not be inherited elsewhere. As the previous rationale noted, that limitation remains too vague to independently verify from these test bodies, and no changed input makes it a new, specifically checkable premise.\n\nThe related `requirements.test-coverage.setup.validation` is also relevant to the validation path. `tests/validate.rs#fn[validate_fails_the_test_with_every_error_and_authoring_instructions]` calls `tests/common/mod.rs#fn[coverage_setup]` before its valid-evidence pass; that helper writes the configuration returned by `habeas::execution_coverage::configure`. The current `tests/execution_coverage.rs#fn[missing_unreadable_malformed_or_disabled_collector_is_a_shared_validation_error]` and `tests/execution_coverage.rs#fn[invalid_effective_collector_fails_before_any_tests_or_coverage_run]` assert repository-validation errors for invalid collector configurations. These current secondary sources are consistent with, rather than contrary to, the premises the prior rationale relied on. No concrete changed obligation or current source evidence defeats the previous conclusion.",
   "references": "f34eee3a7f19db8d47d1b5f03bd017b28f7130b2c0f1cb1f2d2feb488b150785",
   "inputs": [
     {
@@ -26,42 +26,11 @@
       ],
       "text": [
         ":::{req} batch",
-        "`habeas author --all [--config <name>] [--missing | --force] [-v|--verbose]` MUST author",
+        "`habeas author --all [--config <name>] [--stale] [--missing] [--force] [-v|--verbose]` MUST author",
         "the evidence of every current requirement and named example, together with the",
         "reviews {cite}`requirements.references.citation_review` and",
         "{cite}`requirements.references.site_review` include, under",
         "{cite}`requirements.authoring.refresh`.",
-        "`--all` MUST be mutually exclusive with a subject name and `--stdout`. It MUST",
-        "also delete each orphaned citation review under",
-        "{cite}`requirements.references.citation_review` and each orphaned site review",
-        "under {cite}`requirements.references.site_review`, and report each deletion; the",
-        "deletion MUST NOT require model configuration or credentials.",
-        "Failure to discover declarations or to read, scan, or parse project sources MUST report an error,",
-        "not a successful empty batch.",
-        "",
-        "Each subject MUST receive an independent assessment with its own prompt, inputs,",
-        "judgment, and usage record. The command MUST report aggregate completion and each",
-        "authoring error under {cite}`requirements.authoring.reporting`, and retain",
-        "successful writes when another assessment fails. It MUST return a nonzero",
-        "exit status if any assessment fails. False judgments MUST still be written as",
-        "completed assessments; they remain failures under ordinary evidence validation.",
-        "A denied mandatory input MUST abort only the affected assessment under",
-        "{cite}`requirements.authoring.read_denial.mandatory`. Interruption MUST instead stop the",
-        "whole batch: queued assessments MUST NOT start, running assessments MUST be",
-        "cancelled, and an assessment whose evidence has not been written when the",
-        "interruption is observed MUST NOT begin committing it. After preparing a",
-        "temporary evidence file, the harness MUST check interruption again before its",
-        "atomic replacement; a replacement already in progress MAY finish. Evidence already written MUST be",
-        "retained, and the command MUST report the number of assessments not started as",
-        "a batch failure.",
-        "",
-        "The bundled Habeas skills MUST direct the supervising agent to run this command",
-        "to create or refresh evidence. They MUST leave judgments, rationales, and input",
-        "snapshots to the authoring harness; the supervising agent addresses outstanding manual findings by",
-        "changing requirements, source citations, implementation, or tests.",
-        "{cite}`requirements.authoring.concurrency`",
-        "{cite}`requirements.authoring.usage_storage`",
-        "{cite}`requirements.authoring.persistence`",
         ":::"
       ]
     },
@@ -82,12 +51,82 @@
     {
       "file": "src/lib.rs",
       "item": "fn[validate]",
-      "hash": "4a1565d98b92cecf5d1589fc9f72df35ca910f4e66d0e6f6c6abc87beea2a6c5"
+      "hash": "02ee321b10c8ee2fba80e74369ec7a55ebd3599a216b9e9bbdc2d66f394d9f98"
     },
     {
       "file": "src/main.rs",
       "item": "fn[validate]",
       "hash": "a1d6ed861677c1a6b67700a8de04ed0b624e02ff841e95c4fc4ca05db34977b7"
+    },
+    {
+      "file": "src/setup.rs",
+      "item": "fn[find_project_root]",
+      "hash": "13f022193c6fccd79ab17c8dd4c4fee89afe90e87d5d001c3d7754846c609301"
+    },
+    {
+      "file": "src/evidence.rs",
+      "item": "fn[validate_repository]",
+      "hash": "f2052cf4a6e46c972d3d01cb902f0b784a9701ea210a47fd574690be652b4df7"
+    },
+    {
+      "file": "src/evidence.rs",
+      "item": "fn[inspect_repository]",
+      "hash": "099721be82616919a987c094e264cf3a95e050f1e0d8ad30feef44c43a4e3e32"
+    },
+    {
+      "file": "src/evidence.rs",
+      "item": "fn[inspect_repository_with_progress]",
+      "hash": "fafd1033d47561d69d842f2d9cb33cd240bcc0ef634ba1e22ccad14e39ddbfed"
+    },
+    {
+      "file": "src/main.rs",
+      "item": "fn[main]",
+      "hash": "82e96af8a9e9a201f0c3cad2ab82d95e44ede6b284ddb72d6695093efcd331f0"
+    },
+    {
+      "file": "src/lib.rs",
+      "item": "fn[installed_validator]",
+      "hash": "a72948d8ce60e418b853c7308bcea6c6b0ec4c2c9c91a0714de91154234bec06"
+    },
+    {
+      "requirements": "requirements.integration.validate.installed",
+      "matches": [
+        "requirements.integration.validate.installed"
+      ],
+      "text": [
+        ":::{req} validate.installed",
+        "When no matching release collector is available, `habeas::validate()` MUST select a validator offline. It MUST reuse `habeas` on `PATH` if Cargo resolves the dependency unambiguously to crates.io and `habeas --version` succeeds and reports the exact dependency version. Otherwise it MUST build the optimized validator from the dependency source. A validation failure from the selected CLI MUST fail the test.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.integration.validate.optimized",
+      "matches": [
+        "requirements.integration.validate.optimized"
+      ],
+      "text": [
+        ":::{req} validate.optimized",
+        "In every project, the test generated by `habeas setup` MUST run validation in a separate process outside the test suite’s coverage instrumentation. Validator selection MUST follow {cite}`requirements.integration.validate.installed`: a matching-version PATH validator is eligible regardless of its optimization level, and the dependency-source fallback MUST be optimized. Existing tests calling `habeas::validate()` MUST get this behavior when the dependency is updated. Ordinary `cargo test` MUST work without a separately installed CLI. Under `habeas coverage`, the test MUST reuse the running release CLI when it matches the Habeas dependency. Every selected validator MUST check the consumer project and propagate validation failures to the test.",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.integration.validate.test_annotations",
+      "matches": [
+        "requirements.integration.validate.test_annotations"
+      ],
+      "text": [
+        ":::{req} validate.test_annotations",
+        "`habeas::validate()` MUST fail its Cargo test for violations of",
+        "{cite}`requirements.references.coverage.tests` and report the file, line, and",
+        "name of each test that violates the rule. This check MUST be deterministic.",
+        ":::"
+      ]
+    },
+    {
+      "file": "src/main.rs",
+      "item": "fn[main]/use@118842506675",
+      "hash": "1188425066753adbc843c210d52e91685623838c7019aff619a61ce6f920a749"
     },
     {
       "file": "tests/validate.rs",
@@ -108,10 +147,119 @@
       "file": "tests/validate.rs",
       "item": "fn[validate_in]",
       "hash": "707cdf31427aeaf547f9aee33f4c430502d5a6c7e01b55430bdaabe42bc01a0a"
+    },
+    {
+      "file": "tests/common/mod.rs",
+      "item": "fn[coverage_setup]",
+      "hash": "6f34c9a95cc3cd961998d26eaeba899cf1e9801a8165cd985c77a0e2772466cb"
+    },
+    {
+      "file": "tests/execution_coverage.rs",
+      "item": "fn[missing_unreadable_malformed_or_disabled_collector_is_a_shared_validation_error]",
+      "hash": "944815495c118eb2f0c9d1a07ba5a4e321d6d7cafea474871dabd9c08b7b7c3b"
+    },
+    {
+      "file": "tests/execution_coverage.rs",
+      "item": "fn[invalid_effective_collector_fails_before_any_tests_or_coverage_run]",
+      "hash": "46a0d7e2783f377c811ea637ba9d529536f843ed81ff5bad826af36aef9c58a5"
+    },
+    {
+      "requirements": "requirements.test-coverage.setup.validation",
+      "matches": [
+        "requirements.test-coverage.setup.validation"
+      ],
+      "text": [
+        ":::{req} setup.validation",
+        "Repository validation, including the test calling `habeas::validate()` under",
+        "{cite}`requirements.integration.validate`, MUST check that the saved nextest",
+        "integration required by",
+        "{cite}`requirements.test-coverage.setup.configuration` is present and valid",
+        "for the coverage workflow's default profile, accounting for profile inheritance",
+        "and wrapper-rule precedence. A missing, unreadable, malformed, or incompatible",
+        "integration MUST be a validation error naming the affected file or setting and",
+        "directing the agent to repair it with `habeas setup`. The check MUST inspect the",
+        "collector settings and selection rules rather than only the file's existence.",
+        "Nextest's unrelated settings MUST retain their native meaning.",
+        ":::"
+      ]
     }
   ],
-  "format_version": 3,
-  "review_version": "habeas-review-v1",
+  "review_context": {
+    "attachments": [
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/lib.rs"
+            },
+            "selector": "fn[validate]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/main.rs"
+            },
+            "selector": "fn[validate]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/validate.rs"
+            },
+            "selector": "fn[validate_child]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/validate.rs"
+            },
+            "selector": "fn[validate_fails_the_test_with_every_error_and_authoring_instructions]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/validate.rs"
+            },
+            "selector": "fn[validate_fails_outside_a_cargo_and_mdbook_project]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "structural": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "Retain the prior judgment for `requirements.integration.validate`. The changed `src/lib.rs#fn[validate]` now selects a validator and runs it with the `validate` argument, captures its output, and asserts on a non-success status while including both stdout and stderr in the Cargo-test panic. In its dependency-source fallback it locates a Cargo/mdBook project root; whichever validator is selected runs with the caller's working directory. The current CLI route in `src/main.rs#fn[main]` dispatches `Command::Validate` to `validate()`, and `src/main.rs#fn[validate]` uses `setup::find_project_root`, reports every entry in `report.errors`, gives the required `habeas author --all` / address gaps / rerun-tests instructions, and exits nonzero when errors exist. `src/setup.rs#fn[find_project_root]` requires both `Cargo.toml` and `book.toml`; `src/evidence.rs#fn[validate_repository]` delegates to inspection, and `src/evidence.rs#fn[inspect_repository]` / `src/evidence.rs#fn[inspect_repository_with_progress]` collect validation failures, including missing evidence, without authoring. Thus the changed process-delegation body preserves the rationale's premises: validation reaches the consumer project, propagates CLI diagnostics and failure, and does not itself author evidence.\n\nThe contextual requirement `requirements.authoring.deterministic_validation` confirms that missing or stale evidence remains a validation failure, not an authoring trigger. `requirements.authoring.batch` defines the evidence scope of the separate remediation command; it does not require validation to author that evidence. The separate authoring dispatch shown in `src/main.rs#fn[main]` does not alter the validation route. No material premise is too vague to check."
+      },
+      "behavioral": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "Retain the previous judgment. The unchanged body of `requirements.integration.validate` still requires `habeas::validate()` to find the current Cargo/mdBook project, fail for invalid evidence with all errors and the prescribed authoring instructions, remain deterministic, and not author. The current `tests/validate.rs#fn[validate_child]` runs `habeas::validate()` in the child process. `tests/validate.rs#fn[validate_fails_the_test_with_every_error_and_authoring_instructions]` checks failure for missing and malformed evidence, both reported gaps, the authoring instructions, stable reported error lines, absence of evidence/state writes, and success with valid evidence. `tests/validate.rs#fn[validate_fails_outside_a_cargo_and_mdbook_project]` checks failure without the mdBook project root. The current `src/lib.rs#fn[validate]` still launches validation and fails on an unsuccessful result; its implementation attachment has the same role, and its current body does not invalidate the test premises.\n\nThe secondary authoring inputs do not reverse that conclusion. `requirements.authoring.batch` specifies authoring work, not different validation behavior. `requirements.authoring.deterministic_validation` does apply: the test redirects HOME and XDG state/config and checks for writes, but does not directly establish that no provider was contacted or credentials could not be inherited elsewhere. As the previous rationale noted, that limitation remains too vague to independently verify from these test bodies, and no changed input makes it a new, specifically checkable premise.\n\nThe related `requirements.test-coverage.setup.validation` is also relevant to the validation path. `tests/validate.rs#fn[validate_fails_the_test_with_every_error_and_authoring_instructions]` calls `tests/common/mod.rs#fn[coverage_setup]` before its valid-evidence pass; that helper writes the configuration returned by `habeas::execution_coverage::configure`. The current `tests/execution_coverage.rs#fn[missing_unreadable_malformed_or_disabled_collector_is_a_shared_validation_error]` and `tests/execution_coverage.rs#fn[invalid_effective_collector_fails_before_any_tests_or_coverage_run]` assert repository-validation errors for invalid collector configurations. These current secondary sources are consistent with, rather than contrary to, the premises the prior rationale relied on. No concrete changed obligation or current source evidence defeats the previous conclusion."
+      }
+    }
+  },
   "dependencies": [
     {
       "Node": [
@@ -142,7 +290,7 @@
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "454db692adb8ce9bb1b9cb98e6c15f2060363ce84c09d32d24cf1f3d3b7ca020"
+          "value": "a14d551292565ae560a508a6e6a42e22a19d4a3bb913622e0d74313c37b8fd1a"
         }
       ]
     },
@@ -170,7 +318,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "e667f1a05c940d927de5e5af4867721ef43e21546104f6bf5473ad435cf60ecf"
+          "value": "30ead3b8bd405c7a8f75dc57b8101f6b987b68f8638846d46a8e81c2849f17c1"
         }
       ]
     },
@@ -200,6 +348,188 @@
         {
           "scheme": "node-path-set-sha256-v1",
           "value": "9aec29818810773e87e2ec7695c867670045a360c696d484182590bd7e06116a"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.integration.validate"
+        },
+        "Cites",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "00fd8515903e8210d51dd9c48c2514848facf3f9af97db442d09e76943597176"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/setup.rs"
+            },
+            "selector": "fn[find_project_root]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "13f022193c6fccd79ab17c8dd4c4fee89afe90e87d5d001c3d7754846c609301"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
+            "selector": "fn[validate_repository]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f2052cf4a6e46c972d3d01cb902f0b784a9701ea210a47fd574690be652b4df7"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
+            "selector": "fn[inspect_repository]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "099721be82616919a987c094e264cf3a95e050f1e0d8ad30feef44c43a4e3e32"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
+            "selector": "fn[inspect_repository_with_progress]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "fafd1033d47561d69d842f2d9cb33cd240bcc0ef634ba1e22ccad14e39ddbfed"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/main.rs"
+            },
+            "selector": "fn[main]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8206f5ebcf6d8c7788fee9bcb9d0855186eca79830a9a62bc36c655ae550c694"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/lib.rs"
+            },
+            "selector": "fn[validate]"
+          }
+        },
+        "Implements",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/lib.rs"
+            },
+            "selector": "fn[installed_validator]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "863bf27a13c753416d1bcb9dfc85bf66d362ae596930fe904c63d9aec90c3025"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.integration.validate.installed"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "5cdc08d586a5169f9aa641941b44f146fd18de252c70ff50e22c51aec33595bf"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.integration.validate.optimized"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "7bcdade6f33c344e2169a00cd6b73fc9fa069a53ecbe1c7f596989a9295dec14"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.integration.validate.test_annotations"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "1fe7c2265db81ed937c4730ed43f4afd5a497de73ad5985004a5d0aa50a0d772"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/main.rs"
+            },
+            "selector": "fn[main]/use@118842506675"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1188425066753adbc843c210d52e91685623838c7019aff619a61ce6f920a749"
         }
       ]
     },
@@ -270,10 +600,110 @@
           "value": "707cdf31427aeaf547f9aee33f4c430502d5a6c7e01b55430bdaabe42bc01a0a"
         }
       ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/common/mod.rs"
+            },
+            "selector": "fn[coverage_setup]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "6f34c9a95cc3cd961998d26eaeba899cf1e9801a8165cd985c77a0e2772466cb"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/execution_coverage.rs"
+            },
+            "selector": "fn[missing_unreadable_malformed_or_disabled_collector_is_a_shared_validation_error]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "944815495c118eb2f0c9d1a07ba5a4e321d6d7cafea474871dabd9c08b7b7c3b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/execution_coverage.rs"
+            },
+            "selector": "fn[invalid_effective_collector_fails_before_any_tests_or_coverage_run]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "46a0d7e2783f377c811ea637ba9d529536f843ed81ff5bad826af36aef9c58a5"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.integration.validate"
+        },
+        "Tests",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "127db5791d2245b9c22bb9644a24a11d6f2ed74caabbc88de22fbb32d9bf708d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.test-coverage.setup.validation"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "6bc7a9478ca07ef24a8007279e0e008e7e7acaef0db24481c221eeb4e26771b5"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.integration.validate"
+        },
+        "Mandatory",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "61ebde83df5210027c08d174d8151eaac11edbdc99ff4ac5febeb15dff517dd3"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.integration.validate"
+        },
+        "AcknowledgedGap",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
     }
   ],
+  "format_version": 3,
+  "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "86ca2cc5bf629af71cde89efa7813fcc6d7aa5c53545fbb5ab3024c96195812d",
-    "behavioral": "2b9eb240d02048b58735844eae1f06aeb8cd669ff7fabf3bfeace7439f8cc9cf"
+    "structural": "1f66dd644e5fea63719487c04a4dad164b5f7fd236190fa4719870ac9e841533",
+    "behavioral": "4096990cd692d2fdf73589dec144a21bffcd890b22dcaa7269105dcd09070a58"
   }
 }

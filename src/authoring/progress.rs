@@ -92,6 +92,7 @@ impl BatchProgress {
         }
     }
 
+    // {impl}`requirements.authoring.reporting.verbose`
     // {cite}`habeas:util`
     pub(super) fn completed(&mut self, assessment: &AuthoringOutcome) {
         match &assessment.determination {
@@ -267,6 +268,7 @@ mod tests {
         }
     }
 
+    // {test}`requirements.authoring.progress.inspection`
     // {test}`requirements.authoring.progress`
     #[test]
     fn inspection_displays_counts_when_same_phase_discovers_its_total() {
@@ -293,6 +295,10 @@ mod tests {
         let discovery = std::mem::take(&mut *terminal.0.lock().unwrap());
         assert!(discovery.contains("Phase: Rust function coverage"));
         assert!(!discovery.contains('%'), "{discovery}");
+        assert!(
+            discovery.chars().any(|c| ('⠀'..='⣿').contains(&c)),
+            "the spinner is visible: {discovery}"
+        );
 
         progress.inspect(InspectionProgress {
             stage: "Rust function coverage",
@@ -302,6 +308,79 @@ mod tests {
         let counted = std::mem::take(&mut *terminal.0.lock().unwrap());
         assert!(counted.contains("Phase: Rust function coverage"));
         assert!(counted.contains("50% 2/4"), "{counted}");
+        let frame = counted.rsplit_once("Inspecting evidence").unwrap().1;
+        assert_eq!(
+            frame.matches('[').count(),
+            2,
+            "elapsed time and gauge: {frame}"
+        );
+        assert!(
+            frame.chars().any(|c| "█▓▒░━─".contains(c)),
+            "visible gauge: {frame}"
+        );
+        for stage in [
+            "discovering requirements",
+            "discovering source references",
+            "selecting assessments",
+        ] {
+            progress.inspect(InspectionProgress {
+                stage,
+                completed: 0,
+                total: None,
+            });
+            let unknown = std::mem::take(&mut *terminal.0.lock().unwrap());
+            let (prefix, frame) = unknown.rsplit_once("Inspecting evidence").unwrap();
+            assert!(frame.contains(stage), "{unknown}");
+            assert!(
+                prefix
+                    .trim_end()
+                    .chars()
+                    .last()
+                    .is_some_and(|c| ('⠀'..='⣿').contains(&c)),
+                "the current frame has a spinner: {unknown}"
+            );
+            assert!(!frame.contains('%') && !frame.contains("0/"), "{unknown}");
+        }
+        for (stage, done, total, percentage) in [
+            ("Evidence files", 1, 4, "25% 1/4"),
+            ("Reference source files", 3, 10, "30% 3/10"),
+            ("Reference coverage", 4, 5, "80% 4/5"),
+            ("Rust function coverage", 1, 2, "50% 1/2"),
+            ("Assessment selection", 3, 4, "75% 3/4"),
+            ("Citation reviews", 1, 2, "50% 1/2"),
+            ("Site reviews", 2, 4, "50% 2/4"),
+            ("Empty phase", 0, 0, "0/0"),
+        ] {
+            progress.inspect(InspectionProgress {
+                stage,
+                completed: 0,
+                total: None,
+            });
+            let unknown = std::mem::take(&mut *terminal.0.lock().unwrap());
+            assert!(unknown.contains(stage));
+            assert!(
+                !unknown
+                    .rsplit("Inspecting evidence")
+                    .next()
+                    .unwrap()
+                    .contains('%')
+            );
+            assert!(
+                !unknown
+                    .rsplit("Inspecting evidence")
+                    .next()
+                    .unwrap()
+                    .contains("0/")
+            );
+            progress.inspect(InspectionProgress {
+                stage,
+                completed: done,
+                total: Some(total),
+            });
+            let current = std::mem::take(&mut *terminal.0.lock().unwrap());
+            assert!(current.contains(stage));
+            assert!(current.contains(percentage), "{current}");
+        }
     }
 
     // {test}`requirements.authoring.progress`

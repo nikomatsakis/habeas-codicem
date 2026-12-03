@@ -710,10 +710,11 @@ exception-specific configuration.
 Exception proposals MUST be `{cite}` references to `habeas:coverage`
 under {cite}`requirements.test-coverage.check.exceptions.anchor`. Each proposal
 MUST have a current, accepted citation review of its source item under
-{cite}`requirements.references.citation_review`. The reviewer MUST assess
-whether the justification adequately explains the proposed exception, not merely
-whether the citation has the right role. An acknowledgment of missing coverage
-without an adequate justification MUST NOT authorize an exception.
+{cite}`requirements.references.citation_review`. The citation-review task MUST instruct the reviewer to assess whether the
+justification adequately explains the proposed exception, as well as whether
+the citation has the right role. The task MUST explain that an acknowledgment
+of missing coverage without an adequate justification does not justify an
+exception.
 
 File-threshold proposals MUST belong to the source file's root item. Proposals
 concerning unexecuted or not-measured functions MUST belong to their explicitly

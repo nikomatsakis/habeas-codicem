@@ -773,6 +773,7 @@ mod tests {
         assert!(!result.text.contains("- vendor/foreign.rs"));
     }
 
+    // {test}`requirements.test-coverage.check.exceptions`
     // {test}`requirements.test-coverage.check.exceptions.reviews`
     #[test]
     fn proposals_on_modules_structs_and_impls_waive_neither_files_nor_functions() {
