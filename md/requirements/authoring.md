@@ -17,80 +17,135 @@ returned page ID, removing that assertion can defeat the justification. An
 unrelated edit to the same test leaves that reasoning intact. A challenge to
 the original judgment on its original facts belongs in a separate audit.
 
+## Selecting subjects
+
 :::{req} invocation
 `habeas author <full-name> [--config <name>] [--stale] [--missing] [--force] [--stdout] [-v|--verbose]`
 MUST initially select one existing requirement or named example in the current
 project under {cite}`requirements.authoring.refresh`. Subsequent assessments
-follow {cite}`requirements.authoring.reassessment`. It MUST report the
+follow {cite}`requirements.authoring.reassessment`.
+:::
+
+:::{req} invocation.completion
+Single-subject authoring MUST report the
 selected subject, backend, model, evidence destination, and usage-record path on
 completion. The evidence destination MUST identify the evidence-file path by
 default or stdout when `--stdout` is selected. In stdout mode, the completion
-report and diagnostics MUST go to stderr. `author-evidence` MUST remain an alias
+report and diagnostics MUST go to stderr.
+:::
+
+:::{req} invocation.alias
+`author-evidence` MUST remain an alias
 for the single-subject command.
 :::
 
+### Batch authoring
+
 :::{req} batch
-:impl: assets/skills/habeas/SKILL.md
-:impl: assets/skills/habeas-requirements/SKILL.md
-:impl: assets/skills/habeas-evidence/SKILL.md
-:impl: assets/skills/habeas-bootstrap-requirements/SKILL.md
 `habeas author --all [--config <name>] [--stale] [--missing] [--force] [-v|--verbose]` MUST author
 the evidence of every current requirement and named example, together with the
 reviews {cite}`requirements.references.citation_review` and
 {cite}`requirements.references.site_review` include, under
 {cite}`requirements.authoring.refresh`.
-`--all` MUST be mutually exclusive with a subject name and `--stdout`. It MUST
-also, when no category filter is supplied, delete each orphaned citation review under
+:::
+
+:::{req} batch.arguments
+`--all` MUST be mutually exclusive with a subject name and `--stdout`.
+:::
+
+:::{req} batch.cleanup
+When no category filter is supplied, `habeas author --all` MUST delete each orphaned citation review under
 {cite}`requirements.references.citation_review` and each orphaned site review
 under {cite}`requirements.references.site_review`, and report each deletion; the
 deletion MUST NOT require model configuration or credentials.
+:::
+
+:::{req} batch.discovery
 Failure to discover declarations or to read, scan, or parse project sources MUST report an error,
 not a successful empty batch.
+:::
 
-Each subject MUST receive an independent assessment with its own prompt, inputs,
-judgment, and usage record. The command MUST report aggregate completion and each
+:::{req} batch.isolation
+Each subject in a batch MUST receive an independent assessment with its own prompt, inputs,
+judgment, and usage record.
+{cite}`requirements.authoring.usage_storage`
+:::
+
+:::{req} batch.outcomes
+Batch authoring MUST report aggregate completion and each
 authoring error under {cite}`requirements.authoring.reporting`, and retain
 successful writes when another assessment fails. It MUST return a nonzero
 exit status if any assessment fails. False judgments MUST still be written as
 completed assessments; they remain failures under ordinary evidence validation.
 A denied mandatory input MUST abort only the affected assessment under
-{cite}`requirements.authoring.read_denial.mandatory`. Interruption MUST instead stop the
-whole batch: queued assessments MUST NOT start, running assessments MUST be
+{cite}`requirements.authoring.read_denial.mandatory`.
+{cite}`requirements.authoring.persistence.outcomes`
+:::
+
+:::{req} batch.interruption
+Interruption MUST stop the whole batch: queued assessments MUST NOT start, running assessments MUST be
 cancelled, and an assessment whose evidence has not been written when the
 interruption is observed MUST NOT begin committing it. After preparing a
 temporary evidence file, the harness MUST check interruption again before its
 atomic replacement; a replacement already in progress MAY finish. Evidence already written MUST be
 retained, and the command MUST report the number of assessments not started as
 a batch failure.
+:::
 
-The bundled Habeas skills MUST direct the supervising agent to run this command
+:::{req} batch.skills
+:impl: assets/skills/habeas/SKILL.md
+:impl: assets/skills/habeas-requirements/SKILL.md
+:impl: assets/skills/habeas-evidence/SKILL.md
+:impl: assets/skills/habeas-bootstrap-requirements/SKILL.md
+The bundled Habeas skills MUST direct the supervising agent to run `habeas author --all`
 to create or refresh evidence. They MUST leave judgments, rationales, and input
 snapshots to the authoring harness; the supervising agent addresses outstanding manual findings by
 changing requirements, source citations, implementation, or tests.
-{cite}`requirements.authoring.concurrency`
-{cite}`requirements.authoring.usage_storage`
-{cite}`requirements.authoring.persistence`
 :::
+
+### Selecting evidence to refresh
 
 :::{req} refresh
 Every `habeas author` form MUST accept `--stale`, `--missing`, and `--force`.
 `--stale` and `--missing` MAY be combined and MUST select the union: existing
-records needing reassessment, and absent records, respectively. Either filter
+records needing reassessment whose recorded determination is not false, and absent
+records, respectively. False determinations MUST be excluded from `--stale` even
+when their inputs or references have changed. Either filter
 without a subject MUST select across the repository. Both filters MUST conflict
 with `--force` and `--stdout`. With neither filter, the default MUST assess missing,
-stale, or invalid evidence. Current records, including accepted FIXME and current
-false judgments, MUST be preserved without invoking a model. A current false judgment
-is reassessed only when its subject or inputs change or `--force` is given.
+stale, or invalid evidence.
+:::
+
+:::{req} refresh.current
+Without `--force`, current records, including accepted FIXME and current
+false judgments, MUST be preserved without invoking a model. With neither category
+filter, a false judgment becomes eligible for reassessment when its subject or inputs
+change. `--force` explicitly requests reassessment; category filters select records
+according to {cite}`requirements.authoring.refresh`.
+:::
+
+:::{req} refresh.force
 For the initial selection, `--force` MUST request a fresh assessment of every
 required criterion. Otherwise, Habeas MUST select the assessment kind under
 {cite}`requirements.authoring.assessment_kind`. `--stdout` MUST imply
-`--force`. The command MUST report the number skipped as current on initial selection.
-Filtered authoring MUST NOT delete orphaned reviews or convert unselected records.
-After initial selection, {cite}`requirements.authoring.reassessment` governs each round.
-When no assessment is needed, the command MUST succeed without resolving model
-configuration or credentials.
-
+`--force`.
 :::
+
+:::{req} refresh.reporting
+Every `habeas author` form MUST report the number skipped as current on initial selection.
+:::
+
+:::{req} refresh.filtered_preservation
+Authoring with `--stale` or `--missing` MUST NOT delete orphaned reviews or
+convert unselected records.
+:::
+
+:::{req} refresh.no_work
+When no assessment is needed, `habeas author` MUST succeed without resolving model
+configuration or credentials.
+:::
+
+After initial selection, {cite}`requirements.authoring.reassessment` governs each round.
 
 ## Choosing an assessment
 
@@ -113,7 +168,7 @@ assessment. The harness MUST identify the reason for that choice.
 A **stale reassessment** MUST use the recorded `true` judgment as precedent
 when its review version is compatible and its inputs or reference relationships
 have become stale. An explicit fresh audit follows
-{cite}`requirements.authoring.refresh`.
+{cite}`requirements.authoring.refresh.force`.
 :::
 
 :::{req} assessment_kind.fixme
@@ -123,7 +178,7 @@ MUST apply the same rules for using precedent, reporting changed inputs,
 limiting corrections, and recording the decision as a stale reassessment.
 It MUST also check whether each gap still exists and whether its acknowledgment
 is still valid under {cite}`requirements.ci.outcomes`. An explicit fresh audit
-follows {cite}`requirements.authoring.refresh`.
+follows {cite}`requirements.authoring.refresh.force`.
 :::
 
 :::{req} assessment_kind.invalid_evidence
@@ -143,14 +198,18 @@ independent attempt. When that kind uses precedent, each attempt MUST receive
 the same prior judgment, rationale, and change information.
 :::
 
+### Describing stale inputs
+
 :::{req} stale_inputs
 When the assessment kind uses precedent, the harness MUST supply the prior
 criterion judgment and rationale, including recorded acknowledgments and site
 applicability when present. It MUST supply the current standard,
 mandatory inputs, and a mechanically derived account of **all** applicable
 causes of staleness for that criterion.
+:::
 
-The account MUST identify changes to the criterion's source node, to attached
+:::{req} stale_inputs.roles
+The staleness account supplied to a precedent-based assessment MUST identify changes to the criterion's source node, to attached
 implementation or test roots, and to other previously consulted inputs,
 giving each known identity and role. Primary roots MUST be determined from
 the attachments for the review kind, including references and anchors on
@@ -159,23 +218,38 @@ item and the declarations that govern its review. It MUST distinguish changes
 in node contents from changes in relationships, including added or removed
 roots, changed reference sets, and changed graph edges. It MUST report every
 role that applies when causes coincide.
+:::
 
-An unresolved input, an unavailable historical role, a changed review version,
-and a changed reference digest with unknown membership differences MUST be
-identified distinctly when encountered. The harness MUST describe a change
+:::{req} stale_inputs.unknown
+In the staleness account supplied to a precedent-based assessment,
+an unresolved input, an unavailable historical role, and a changed reference digest
+with unknown membership differences MUST be identified distinctly when encountered.
+An incompatible review version MUST be identified as the reason for a fresh assessment
+under {cite}`requirements.authoring.assessment_kind.fresh`.
+:::
+
+:::{req} stale_inputs.secondary_only
+In the staleness account supplied to a precedent-based assessment,
+the harness MUST describe a change
 as confined to secondary context only when it has established that the
 standard, primary inputs, and relationships are unchanged. A fingerprint
 identifies a mismatch. It supplies neither the previous body nor a source diff.
 :::
 
+### Reviewing an accepted judgment
+
 :::{req} stale_reassessment
 The stale reassessment prompt MUST direct the assessor to trust the prior
 judgment on its original facts. The subject message MUST supply the information
 under {cite}`requirements.authoring.stale_inputs`. The prompt MUST identify
-the criterion and its current standard and tell the assessor that prior source
-bodies are unavailable and that it MUST NOT infer the edits from fingerprints.
+the criterion and supply its current standard, with criterion-wide instructions in
+the system prompt and subject-specific current text in the subject message. It MUST
+tell the assessor that prior source bodies are unavailable and that edits cannot
+be inferred from fingerprints.
+:::
 
-For a changed obligation, the assessor MUST check whether the recorded
+:::{req} stale_reassessment.changed_premise
+During a stale reassessment, for a changed obligation, the assessor MUST check whether the recorded
 reasoning establishes the current obligation. For changed primary inputs, it
 MUST check the assumptions, assertions, or implementation relationships on
 which the rationale relies. For changed secondary inputs or attachments, it
@@ -183,19 +257,29 @@ MUST identify their bearing on the rationale. A reversal of an accepted
 judgment MUST identify the prior premise or conclusion, concrete current
 evidence that contradicts it or an obligation it no longer establishes, and
 why that matters to the verdict.
+:::
 
+:::{req} stale_reassessment.scope
 A stale reassessment MUST NOT reopen the original standard of adequacy or
 search for missed tests or annotations.
 Concerns about the original judgment on its original facts belong in an
 explicit fresh audit.
 
 The possibility of a different implementation that the same tests would
-accept MUST NOT by itself count as an invalidated premise. Absent grounds
-to change the judgment, the assessor MUST retain it and
+accept MUST NOT by itself count as an invalidated premise.
+:::
+
+:::{req} stale_reassessment.retention
+When the assessment kind uses precedent under {cite}`requirements.authoring.assessment_kind.stale`
+or {cite}`requirements.authoring.assessment_kind.fixme`, absent grounds to change the judgment under
+{cite}`requirements.authoring.stale_reassessment.changed_premise`, the assessor MUST retain it and
 explain the bearing of the changed inputs. If the recorded rationale is too
 vague to check a premise, the explanation MUST identify that limitation.
 Mandatory-input errors and deterministic validation findings still apply.
-The assessor MUST observe the current sources on which its renewed justification
+:::
+
+:::{req} stale_reassessment.observed_sources
+During a stale reassessment, the assessor MUST observe the current sources on which its renewed justification
 depends, including previously consulted helpers it continues to rely on.
 :::
 
@@ -304,8 +388,7 @@ the innermost outline node containing a site-query match.
 
 :::{req} judgment_rules
 Every fresh assessment prompt MUST replace `{{judgment_rules}}` with this text.
-Stale reassessments follow {cite}`requirements.authoring.stale_reassessment`
-and MUST use the same source-location, search-accounting, and acknowledgment
+Stale reassessments MUST use the same source-location, search-accounting, and acknowledgment
 conventions.
 
 ```text
@@ -537,6 +620,8 @@ Judge against: the obligations the requirement states for each of its sites.
 ```
 :::
 
+### Progress displays
+
 :::{req} progress
 When stderr is an interactive terminal, `habeas author --all` MUST display an
 updating progress bar with elapsed time, percentage, finished and total assessment
@@ -545,24 +630,35 @@ and authoring errors. The total MUST include each scheduled assessment once, inc
 reassessments. A subject assessed twice contributes two completed assessments. A finished assessment
 MUST advance progress whether it writes a judgment or reports an authoring error.
 Progress measures completed work, not satisfaction of requirements.
+:::
 
-Inspection MUST also show a progress bar for each phase with a known amount of
+:::{req} progress.inspection
+When stderr is an interactive terminal, inspection MUST show a progress bar for each phase with a known amount of
 work, including evidence files, reference source files and coverage, Rust
 function coverage, and assessment selection. The display MUST label the current phase
 and show its completed and total checks; its percentage measures that phase's
 checks, not estimated time or overall inspection completion. Discovery and other
 phases whose totals are not yet known MUST use an indeterminate activity display.
 Inspection progress MUST NOT change validation results or invoke inference.
-Enabled reports MUST remain readable alongside progress. An
+:::
+
+:::{req} progress.lifecycle
+When progress is displayed, enabled reports MUST remain readable alongside progress. An
 interrupted batch MUST retain its actual progress without counting unstarted
 assessments as finished. Empty batches and early errors MUST clear the temporary
-display. When stderr is redirected or `TERM=dumb`, the command MUST retain its
+display.
+:::
+
+:::{req} progress.terminal
+When stderr is redirected or `TERM=dumb`, the command MUST retain its
 plain line-oriented reports without terminal control sequences. `NO_COLOR` MUST
 disable color without disabling progress on a supported terminal. The existing
 stdout completion summary and exit-status rules MUST remain unchanged.
-{cite}`requirements.authoring.batch`
+{cite}`requirements.authoring.batch.outcomes`
 {cite}`requirements.authoring.reporting`
 :::
+
+### Completion reports
 
 :::{req} reporting
 By default, authoring MUST suppress per-subject `true` judgment lines and show
@@ -571,22 +667,38 @@ redirected output. Existing progress counters and completion summaries MUST rema
 available; FIXME notices and authoring errors MUST remain visible. Single-subject
 authoring MUST retain its subject, backend, model, evidence destination, and
 usage-record metadata.
+{cite}`requirements.authoring.invocation.completion`
+:::
 
+:::{req} reporting.verbose
 `-v` and `--verbose` MUST additionally show each false judgment's recorded Markdown
 rationale on stderr; rationales MUST be omitted by default. This applies to
 single-subject and batch authoring. It MUST
 NOT print true rationales or append recorded
 input snapshots. Reporting MUST use the completed assessment's existing result,
-without additional inference. In `--stdout` mode, stdout MUST remain only the
+without additional inference.
+:::
+
+:::{req} reporting.stdout
+In `--stdout` mode, stdout MUST remain only the
 evidence JSON; verbose rationale and other diagnostics MUST go to stderr.
+:::
+
+:::{req} reporting.corrections
 For each definition with corrections, stderr MUST identify additions applied,
 markers already present, outstanding manual instructions, and each unapplied
 action with its reason, even at default verbosity. If a subject remains negative
 with no changed inputs, the report MUST say why it paused. In `--stdout` mode,
-report proposed additions as proposals. Verbosity MUST NOT change persistence,
-validation, or exit-status rules.
-{cite}`requirements.authoring.invocation` {cite}`requirements.authoring.batch`
+report proposed additions as proposals.
 :::
+
+:::{req} reporting.stability
+Verbosity MUST NOT change persistence,
+validation, or exit-status rules.
+{cite}`requirements.authoring.invocation.completion` {cite}`requirements.authoring.batch.outcomes`
+:::
+
+### Retrying provider requests
 
 :::{req} provider_backoff
 When a provider reports a transient failure, the harness MUST wait and retry
@@ -595,25 +707,48 @@ through HTTP 429 or a Bedrock `ThrottlingException`; temporary unavailability,
 reported through HTTP 500, 502, 503, or 504 or a Bedrock
 `ServiceUnavailableException`, `InternalServerException`, or
 `ModelNotReadyException`; and a request with no response after ten minutes,
-which the harness MUST abandon. The retry MUST retain its prompt, history,
+which the harness MUST abandon.
+:::
+
+:::{req} provider_backoff.preservation
+A transient-failure retry MUST retain its prompt, history,
 tools, and pending inputs. It MUST NOT
-restart the assessment or repeat already completed tool calls. A permanent
+restart the assessment or repeat already completed tool calls.
+:::
+
+:::{req} provider_backoff.permanent
+For provider requests, a permanent
 input/context-length error, authentication failure, or invalid request MUST
 remain an error; mentioning tokens in an error message alone MUST NOT trigger
 retries.
+:::
 
-The backoff window MUST start at one second and double after each consecutive
+:::{req} provider_backoff.delay
+For transient provider failures,
+the backoff window MUST start at one second and double after each consecutive
 transient failure, up to sixty seconds. Each delay MUST be randomly selected
 between half and all of that window to spread parallel retries. An available
 provider `Retry-After` value, in seconds or HTTP-date form, MUST be honored as a
-minimum delay even when longer than the window. A successful response MUST reset
-backoff for the next completion request, and interruption MUST cancel both the
-wait and further retries.
+minimum delay even when longer than the window. A successful response MUST reset backoff for the next completion request.
+:::
 
-Each attempt MUST count toward the assessment totals under {cite}`requirements.authoring.usage_requests`.
+:::{req} provider_backoff.interruption
+Interruption MUST cancel both the wait and further retries of a completion
+request.
+:::
+
+:::{req} provider_backoff.accounting
+Each provider completion attempt, including transient-failure retries, MUST count toward the assessment totals under {cite}`requirements.authoring.usage_requests`.
 Hidden SDK retries MUST remain disabled so the harness can account for attempts.
+:::
+
+:::{req} provider_backoff.pending
 Transient retries MUST NOT be reported as finished judgments or terminal
-assessment errors while recovery is still in progress. Pending inputs MUST be
+assessment errors while recovery is still in progress.
+:::
+
+:::{req} provider_backoff.inputs
+Inputs pending delivery in a retried completion request MUST be
 recorded as evidence only after the request succeeds.
 {cite}`requirements.authoring.provider` {cite}`requirements.authoring.delivered_inputs`
 :::
@@ -726,21 +861,33 @@ or pull request through the GitHub API, authenticating with the `GITHUB_TOKEN`
 environment variable when that is set, and MUST return its body redacted under
 {cite}`requirements.authoring.redaction`. GitHub reads cannot be reproduced
 later, so their results MUST NOT be recorded as evidence inputs and MUST NOT
-make evidence stale. Every GitHub read by Habeas, including this tool's, the
-lookups below, and those of {cite}`requirements.cli.fixme_issues`, MUST go
+make evidence stale.
+A malformed reference, a missing issue, or a failed request
+MUST return an explanatory tool error.
+:::
+
+:::{req} github_reads.cache
+Every GitHub read by Habeas, including the `github` tool, acknowledgment
+lookups, and status issue lookups, MUST go
 through one cache under the state root of
 {cite}`requirements.configuration.state_location`, keyed by issue, and MUST
-reuse a cached result less than one hour old instead of contacting GitHub. A malformed reference, a missing issue, or a failed request
-MUST return an explanatory tool error.
+reuse a cached result less than one hour old instead of contacting GitHub.
+:::
 
+:::{req} github_reads.acknowledgments
 When the mandatory inputs contain a `{fixme}` reference under
 {cite}`requirements.references.roles`, or the initial request includes one under
 {cite}`requirements.authoring.fixme_inputs`, the harness MUST look up the state of
-each issue its `:github:` lines name in the same way and MUST supply each state
+each issue its `:github:` lines name under {cite}`requirements.authoring.github_reads` and MUST supply each state
 with the corresponding source input or acknowledgment as `open` or `closed`;
-when GitHub cannot be reached, the issue MUST be assumed open. These states MUST
-NOT be recorded either. Instead, `habeas status` and `habeas author` MUST treat a recorded FIXME determination as stale, exactly as if one of its inputs had changed, when an issue that one of its acknowledging `{fixme}` references names, or for a site review the `{fixme}` references inside the site, is closed or does not exist; repository validation, which never contacts GitHub, MUST NOT.
+when GitHub cannot be reached, the issue MUST be assumed open. These issue states MUST NOT be recorded as evidence inputs.
+:::
 
+:::{req} github_reads.staleness
+`habeas status` and `habeas author` MUST treat a recorded FIXME determination as stale, exactly as if one of its inputs had changed, when an issue that one of its acknowledging `{fixme}` references names, or for a site review the `{fixme}` references inside the site, is closed or does not exist; repository validation, which never contacts GitHub, MUST NOT.
+:::
+
+:::{req} github_reads.test_endpoint
 The harness MAY take the GitHub API base URL from `HABEAS_GITHUB_API_URL`,
 accepting only `http://127.0.0.1:<port>`, so that tests can use a local server.
 :::
@@ -759,10 +906,40 @@ Each assessment MUST use the SDK’s `submit_result({"result": ...})` tool under
 - `Success { rationale }` records `true`.
 - `Failed { corrections }` records `false` and MUST include a nonempty list under {cite}`requirements.authoring.corrections`.
 - `AcknowledgedGap { entries, rationale }` records `{"FIXME": entries}` when every real gap is acknowledged under {cite}`requirements.ci.outcomes`.
+:::
 
-For each non-distributed requirement, Habeas MUST keep separate `structural` and `behavioral` results. Each criterion selected for assessment under {cite}`requirements.authoring.assessment_kind` MUST submit its result in an independent conversation. The structural criterion may propose `{impl}` markers and the behavioral criterion may propose `{test}` markers. If a submission proposes a marker belonging to the other criterion, request a corrected verdict within scope and reject a repeated violation. Habeas MUST persist each accepted criterion separately and report one overall requirement judgment. Failure takes precedence over acknowledged gaps, and both criteria must succeed for success. `--stdout` emits one self-contained subject record with both criteria and writes no evidence files.
+:::{req} submission.criteria
+For each non-distributed requirement, Habeas MUST keep separate `structural` and `behavioral` results. Each criterion selected for assessment under {cite}`requirements.authoring.assessment_kind` MUST submit its result in an independent conversation.
+:::
 
-Each rationale MUST be nonempty Markdown. Citation reviews submit a boolean `determination` and a rationale. Site reviews submit `determination`, `rationale`, and `applies` under {cite}`requirements.authoring.site_prompt`. The SDK handles submission under {cite}`requirements.sdk.graph.agent-harness.submission.acceptance`. Failure before acceptance MUST preserve existing evidence.
+:::{req} submission.correction_roles
+For a non-distributed requirement, the structural criterion may propose `{impl}` markers and the behavioral criterion may propose `{test}` markers. If a submission proposes a marker belonging to the other criterion, request a corrected verdict within scope and reject a repeated violation.
+:::
+
+:::{req} submission.aggregation
+For each non-distributed requirement, Habeas MUST persist each accepted criterion separately and report one overall requirement judgment. Failure takes precedence over acknowledged gaps, and both criteria must succeed for success.
+:::
+
+:::{req} submission.stdout
+For a non-distributed requirement, `habeas author --stdout` emits one
+self-contained subject record containing both `structural` and `behavioral`
+criteria and writes no evidence files.
+:::
+
+:::{req} submission.rationale
+Each rationale MUST be nonempty Markdown.
+:::
+
+:::{req} submission.citation
+Citation reviews submit a boolean `determination` and a rationale.
+:::
+
+:::{req} submission.site
+Site reviews submit `determination`, `rationale`, and `applies` under {cite}`requirements.authoring.site_prompt`.
+:::
+
+:::{req} submission.acceptance
+The SDK handles submission under {cite}`requirements.sdk.graph.agent-harness.submission.acceptance`. Failure before acceptance MUST preserve existing evidence.
 :::
 
 ### Applying corrections and reassessing subjects
@@ -797,26 +974,44 @@ under {cite}`requirements.ci.outcomes`.
 :::{req} corrections.apply
 For each round of file-output authoring, Habeas MUST assess the queued subjects
 against the same source state, using the concurrency under
-{cite}`requirements.authoring.concurrency`. It MUST collect the round's findings
-before applying any source edits. It MUST use only corrections from the final
+{cite}`requirements.authoring.concurrency.execution`. It MUST collect the round's findings
+before applying any source edits.
+:::
+
+:::{req} corrections.apply.selection
+For each round of file-output authoring, Habeas MUST use only corrections from the final
 negative result selected under {cite}`requirements.authoring.policy` and
 {cite}`requirements.authoring.adaptive`. Every valid addition MUST be applied,
 including additions from subjects that also have manual or inapplicable corrections.
+:::
 
+:::{req} corrections.apply.deduplication
 Habeas MUST group additions by file and deduplicate identical definition, role,
 file, and selector tuples. If reference discovery already associates the same role and definition with
 the selected item, including through an anchor under
-{cite}`requirements.references.anchors`, that action is satisfied without a write. To insert a marker, Habeas MUST
+{cite}`requirements.references.anchors`, that action is satisfied without a write.
+:::
+
+:::{req} corrections.apply.observed_item
+To insert a marker, Habeas MUST
 resolve a unique item in a writable source within the project under
 {cite}`requirements.references.discovery` and match its current
 fingerprint to the one observed for that exact item in the proposing assessment.
 A delivered item input or read, or an excerpt recorded as used under
 {cite}`requirements.authoring.finish_search.inputs`, qualifies. A file listing
-or an address alone is insufficient. Check actions for the same file against
-the same pre-edit contents. The resulting file MUST attach each new marker to
+or an address alone is insufficient.
+:::
+
+:::{req} corrections.apply.preservation
+For reference additions eligible under {cite}`requirements.authoring.corrections.apply.observed_item`,
+Habeas MUST check actions for the same file against the same pre-edit contents. The resulting file MUST attach each new marker to
 the intended item under {cite}`requirements.references.outline_comments`, preserve
-other content, and avoid overwriting intervening edits. An interruption MUST stop
-new source writes and reassessments under {cite}`requirements.authoring.batch`.
+other content, and avoid overwriting intervening edits.
+:::
+
+:::{req} corrections.apply.interruption
+An interruption MUST stop
+new source writes and reassessments under {cite}`requirements.authoring.batch.interruption`.
 :::
 
 :::{req} reassessment
@@ -825,19 +1020,37 @@ edited sources. It MUST reassess a subject whose corrections are all satisfied
 when the writes changed its assessment inputs. It MUST also reassess any other
 subject whose previously current evidence those writes made stale, including
 definitions, citation reviews, and site reviews outside the initial selection.
-Independent reassessments MUST run under {cite}`requirements.authoring.concurrency`.
+:::
+
+:::{req} reassessment.assessment_kind
+Independent reassessments MUST run under {cite}`requirements.authoring.concurrency.execution`.
 Each queued subject MUST use current inputs and the selected assessment policy.
 The harness MUST select the assessment kind under
 {cite}`requirements.authoring.assessment_kind` using the evidence immediately
 preceding the edits, including for later rounds of a `--force` invocation.
 A resolved correction MUST receive a judgment before the subject becomes `true`.
+:::
 
+:::{req} reassessment.paused
 A subject with a remaining manual instruction or an action that could not be applied MUST pause for
 the rest of the invocation, even if another edit changes its inputs. Other
-subjects MUST continue. An already-present marker or stale selector alone MUST
+subjects MUST continue.
+:::
+
+:::{req} reassessment.unchanged
+An already-present marker or stale selector alone MUST
 cause no reassessment. If every requested marker already exists and the inputs
-are unchanged, the negative judgment stands. Repeat while eligible subjects
-remain, with no limit on rounds or automated additions. With `--stdout`, Habeas
+are unchanged, the negative judgment stands.
+:::
+
+:::{req} reassessment.iteration
+File-output authoring MUST repeat correction and reassessment rounds while subjects remain
+eligible under {cite}`requirements.authoring.reassessment` and
+{cite}`requirements.authoring.reassessment.paused`, with no limit on rounds or automated additions.
+:::
+
+:::{req} reassessment.stdout
+With `--stdout`, Habeas
 MUST report the named subject's assessment and proposed corrections without
 editing sources or starting a correction-driven reassessment.
 :::
@@ -934,7 +1147,7 @@ reference's complete fenced commentary without its fences or source-comment
 delimiters, including its option lines, redacted under
 {cite}`requirements.authoring.redaction`. `issues` MUST give every distinct issue
 its `:github:` lines name, in their order, with state supplied under
-{cite}`requirements.authoring.github_reads`. Acknowledgments MUST be ordered by
+{cite}`requirements.authoring.github_reads.acknowledgments`. Acknowledgments MUST be ordered by
 file and position in the file and MUST carry no line numbers or containing
 implementation source.
 
@@ -1421,18 +1634,33 @@ conversation/submission MUST trigger one independent Sol attempt of the same ass
 MUST be final for that assessment, including a false judgment or failure.
 Provider errors, cancellation, mandatory-input failures, connection failures,
 and usage-storage failures MUST NOT trigger model escalation.
+Explicit concrete model IDs MUST bypass adaptive routing.
+:::
 
+:::{req} adaptive.acknowledgments
 Applicable FIXMEs MUST follow the subject's existing scope rules: requirement
 references outside its own distributed sites, or the reviewed site's own FIXMEs.
 Citation reviews have no applicable acknowledgments. Matching a literal word
 inside unrelated text MUST NOT trigger pre-escalation.
+:::
 
-Both tiers MUST inherit the selected credentials, endpoint, and inference
-options. Explicit concrete model IDs MUST bypass adaptive routing. Each actual
-model attempt MUST have a separate usage record with its real model name;
+:::{req} adaptive.configuration
+Both model tiers of adaptive routing MUST inherit the selected credentials, endpoint, and inference
+options.
+:::
+
+:::{req} adaptive.usage
+Each actual model attempt under adaptive routing MUST have a separate usage record with its real model name;
 the adaptive record MUST link its attempts and record any routing reason.
-Escalation MUST NOT persist intermediate mini evidence or pass mini's rationale
-to Sol. Under explicit `confirm`, each independent assessment MUST use adaptive
+:::
+
+:::{req} adaptive.independence
+Adaptive escalation MUST NOT persist the
+intermediate mini result as evidence or pass mini's rationale to Sol.
+:::
+
+:::{req} adaptive.confirmation
+When adaptive routing is selected with explicit `confirm`, each independent assessment MUST use adaptive
 routing. The harness MUST select the outcome under {cite}`requirements.authoring.confirmation.selection`. Adaptive routing MUST NOT perform sampled audits.
 :::
 
@@ -1456,11 +1684,21 @@ simultaneous assessments MUST default to the number of available logical CPUs
 for Bedrock and OpenAI, falling back to one when that count is unavailable, and to one for
 Ollama. A configured value MUST override the default for each backend; zero
 MUST be rejected as invalid configuration.
+:::
 
+:::{req} concurrency.execution
 Batch authoring MUST use asynchronous tasks on a runtime with a fixed worker
 thread pool. The number of assessments running at once MUST NOT exceed the
-selected concurrency. Each assessment MUST retain its own model conversation and
-usage record. Transient provider failures, including throttling, MUST be
+selected concurrency.
+:::
+
+:::{req} concurrency.isolation
+Each assessment MUST retain its own model conversation and
+usage record.
+:::
+
+:::{req} concurrency.failures
+Transient provider failures, including throttling, MUST be
 retried within the affected assessment under
 {cite}`requirements.authoring.provider_backoff`; every other provider error MUST
 be reported through the ordinary assessment-failure path.
@@ -1484,18 +1722,44 @@ replace the selected model, the assessment prompt, or tool definitions.
 {impl}`requirements.configuration.feature_sections`
 `--config <name>` MUST select a configuration for that invocation. Otherwise,
 authoring MUST use the user's selection for the canonical project root, then the
-workspace default, then the user's default. Named workspace configurations MUST
+workspace default, then the user's default.
+:::
+
+:::{req} configuration_precedence.records
+Named workspace configurations MUST
 override same-named user configurations as complete records. Backend, model,
 connection settings, and options MUST come from the selected record as a unit;
-fields MUST NOT be merged between records. Workspace-only authoring MUST work
-without a user configuration file. Missing configuration or an unknown selection
-MUST identify the relevant configuration file and point to documented examples.
+fields MUST NOT be merged between records.
+:::
 
+:::{req} configuration_precedence.workspace_only
+Workspace-only authoring MUST work
+without a user configuration file.
+:::
+
+:::{req} configuration_precedence.errors
+Missing configuration or an unknown selection
+MUST identify the relevant configuration file and point to documented examples.
+:::
+
+:::{req} configuration_precedence.bedrock
 An explicit Bedrock AWS profile or region MUST override the corresponding SDK
-default; omitted values MUST use standard AWS SDK resolution. Ollama MUST use
-its configured endpoint or `http://localhost:11434`. If `api_key_env` is set, its
+default; omitted values MUST use standard AWS SDK resolution.
+:::
+
+:::{req} configuration_precedence.ollama
+Ollama MUST use
+its configured endpoint or `http://localhost:11434`.
+:::
+
+:::{req} configuration_precedence.credentials
+If `api_key_env` is set, its
 named variable MUST supply the credential; a missing or empty value MUST produce
-an error before a model request. OpenAI MUST use its configured endpoint or
+an error before a model request.
+:::
+
+:::{req} configuration_precedence.openai
+OpenAI MUST use its configured endpoint or
 `https://api.openai.com/v1`, and MUST resolve `OPENAI_API_KEY` when neither
 `api_key` nor `api_key_env` is supplied.
 :::
@@ -1569,6 +1833,10 @@ one user message, the subject message. For fresh assessments the two messages
 MUST use the corresponding blocks of the structural, behavioral, distributed,
 example, citation, or site review template. For an assessment using precedent
 the system prompt MUST give the task under {cite}`requirements.authoring.stale_reassessment`,
+{cite}`requirements.authoring.stale_reassessment.changed_premise`,
+{cite}`requirements.authoring.stale_reassessment.scope`,
+{cite}`requirements.authoring.stale_reassessment.retention`, and
+{cite}`requirements.authoring.stale_reassessment.observed_sources`,
 the acknowledgment checks under {cite}`requirements.authoring.assessment_kind.fixme`
 when applicable, and the submission instructions for that criterion. The harness
 MUST omit the fresh assessment task from all messages in that conversation. Within each
@@ -1853,13 +2121,19 @@ itself so ordinary evidence validation can check them later. For citation assess
 :::{req} persistence
 After policy selection in each round, the harness MUST write the subject text,
 mapped determination, rationale, and recorded inputs under {cite}`requirements.ci.schema`.
+:::
+
+:::{req} persistence.precedent
 For a completed assessment using precedent the record MUST identify the previous
 criterion judgment, whether it was retained or overturned, and the selected
 explanation of which changes mattered and why. An uncheckable premise MUST
 remain visible in that explanation. The renewed rationale MUST preserve the
 grounds that still support the decision so a later assessor can check them.
-Each of the three outcomes counts as a completed assessment. Its validation
-status follows {cite}`requirements.ci.determination`.
+:::
+
+:::{req} persistence.outcomes
+True, false, and FIXME judgments each count as a completed assessment.
+Their validation status follows {cite}`requirements.ci.determination`.
 :::
 
 :::{req} persistence.destination
@@ -1891,13 +2165,24 @@ Each assessment MUST have a separate JSON usage record under
 It MUST identify its format version, run, project root, subject kind and full
 name, start time, backend and model when known, end time when finished, outcome,
 accepted determination kind (`true`, `false`, or `FIXME`) when present, and
-whether evidence was written. It MUST record the selected output destination in
+whether evidence was written.
+:::
+
+:::{req} usage_storage.destination
+Each assessment’s usage record MUST record the selected output destination in
 `evidence_output` as `file` or `stdout`; a successful write to either destination
 MUST set `evidence_written` to true. Usage recording MUST remain outside the
-project in stdout mode. FIXME entry text MUST NOT be stored in usage records.
-Failed, cancelled, or unfinished
-runs MUST remain distinguishable from completed judgments. Records MUST persist
-for later review without storing source text, prompts, responses, or rationale.
+project in stdout mode.
+:::
+
+:::{req} usage_storage.privacy
+Usage records MUST omit FIXME entry text, source text, prompts, responses,
+and rationale.
+:::
+
+:::{req} usage_storage.outcomes
+Usage records MUST distinguish failed, cancelled, and unfinished runs from
+completed judgments and persist for later review.
 :::
 
 :::{req} usage_inputs
@@ -1973,6 +2258,7 @@ valid missing reference on another item. Habeas applies that reference. The
 third assessment finds no gap and records `true`.
 {cite}`requirements.authoring.assessment_kind.fresh`
 {cite}`requirements.authoring.reassessment`
+{cite}`requirements.authoring.reassessment.iteration`
 :::
 
 :::{example} stale_assertion
@@ -1988,7 +2274,9 @@ in the test or its helpers checks the ID. The assessor records `false` and
 explains that the assertion identified in the rationale cannot be found and
 that returning the wrong ID would satisfy the current check. Each assessor
 can reach its judgment using the current source and the recorded reasoning.
-{cite}`requirements.authoring.stale_reassessment`
+{cite}`requirements.authoring.stale_reassessment.changed_premise`
+{cite}`requirements.authoring.stale_reassessment.retention`
+{cite}`requirements.authoring.stale_reassessment.observed_sources`
 :::
 
 :::{example} acknowledged_gap

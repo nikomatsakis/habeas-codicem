@@ -128,7 +128,8 @@ context; they MUST NOT become additional subjects to assess in full.
 Every assessment judgment MUST use one of the following outcomes. A fresh
 assessment establishes the outcome under {cite}`requirements.ci.review_criteria`.
 A stale reassessment MUST determine whether to retain or overturn the previous
-outcome under {cite}`requirements.authoring.stale_reassessment`.
+outcome under {cite}`requirements.authoring.stale_reassessment.changed_premise`
+and {cite}`requirements.authoring.stale_reassessment.retention`.
 
 - `true`: for a non-distributed requirement, both its structural and behavioral
   checks find no gap under {cite}`requirements.authoring.structural_review` and
@@ -162,7 +163,7 @@ longer exists within its task's scope MUST itself be treated as a gap. A referen
 describing only an implementation defect MUST NOT create a test-adequacy gap or
 require implementation review; it MUST acknowledge a testing gap only when its
 body describes that same gap. A `{fixme}` naming a GitHub issue that
-{cite}`requirements.authoring.github_reads` reports closed MUST NOT count as
+{cite}`requirements.authoring.github_reads.acknowledgments` reports closed MUST NOT count as
 acknowledging its gap. A FIXME judgment MUST be grounded in recorded evidence
 inputs or, for an acknowledgment supplied under
 {cite}`requirements.authoring.fixme_inputs`, the reference-set digest covering
@@ -476,7 +477,7 @@ longer acknowledges the gap, and the judgment is `false`. Repository validation,
 which does not contact GitHub, still accepts the old record until it is
 reassessed.
 {cite}`requirements.ci.outcomes`
-{cite}`requirements.authoring.github_reads`
+{cite}`requirements.authoring.github_reads.staleness`
 {cite}`requirements.cli.fixme_issues`
 :::
 

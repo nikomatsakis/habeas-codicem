@@ -188,7 +188,7 @@ information needed for requirement, example, citation, and site reviews.
 | Information retained | Purpose |
 | --- | --- |
 | Recorded subject identity and text, determination, and rationale | Identify the review and its answer. |
-| Previous criterion judgment, retained or overturned decision, and explanation for a completed assessment using precedent | Trace how changed evidence bears on the previous reasoning under {cite}`requirements.authoring.persistence`. |
+| Previous criterion judgment, retained or overturned decision, and explanation for a completed assessment using precedent | Trace how changed evidence bears on the previous reasoning under {cite}`requirements.authoring.persistence.precedent`. |
 | Corrections from a failed requirement or example assessment | Preserve actionable findings under {cite}`requirements.authoring.corrections`. |
 | Reference-set digests | Detect changes to the references supporting it. |
 | Citation roles and commentary | Preserve the citation's reviewed meaning. |
