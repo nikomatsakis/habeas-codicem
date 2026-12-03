@@ -203,8 +203,8 @@ the same prior judgment, rationale, and change information.
 
 :::{req} stale_inputs
 When the assessment kind uses precedent, the harness MUST supply the prior
-criterion judgment and rationale, including recorded acknowledgments and site
-applicability when present. It MUST supply the current standard,
+criterion judgment and rationale, including any FIXME entries in that judgment
+and prior site applicability when present. It MUST supply the current standard,
 mandatory inputs, and a mechanically derived account of **all** applicable
 causes of staleness for that criterion.
 :::
