@@ -1344,6 +1344,7 @@ Habeas MUST define its authoring configuration using these data structures:
 ```text
 UserAuthoringConfig {
     default: Optional<ConfigName>,
+    capture_transcripts: Optional<Boolean>,   // omitted means true
     configs: Map<ConfigName, AuthoringConfig>,
     projects: Map<CanonicalProjectRoot, ProjectSelection>,
 }
@@ -1991,9 +1992,13 @@ agent's transcript can refer to them.
 :::{req} history.storage
 Habeas MUST store source-bearing transcripts separately from the metadata-only
 usage records under {cite}`requirements.authoring.usage_storage`. Full capture
-MUST be enabled by default. Users MUST be able to disable it through a
-documented preference that takes effect before the first content is recorded
-and applies to all attempts and correction rounds of that invocation. History
+MUST be enabled by default. The boolean `capture_transcripts` in the user
+`[authoring]` table controls capture for all projects. An absent user file,
+absent table, omitted key, or `true` enables full capture. `false` disables it
+before the first content is recorded and applies to every attempt and
+correction round of the invocation. A workspace or model selection MUST NOT
+override this preference. An invalid value MUST fail before capture starts.
+History
 MUST identify the effective capture mode. With full capture disabled, history
 MUST retain selection causes, dependency identities and fingerprints,
 execution relationships, timings, usage, and outcome kinds. It MUST omit
@@ -2014,6 +2019,21 @@ provider credentials, and hidden model reasoning MUST be excluded. Omitted,
 redacted, and unavailable portions MUST be identifiable without revealing
 their contents.
 :::
+
+To opt out, add `capture_transcripts = false` to the existing `[authoring]`
+table in the [user configuration file](configuration.md#locations-and-scope).
+Keep any existing model definitions. A complete user file for someone whose
+model definitions live in the workspace is:
+
+```toml
+version = 1
+
+[authoring]
+capture_transcripts = false
+configs = {}
+```
+
+Removing `capture_transcripts` restores full capture for future invocations.
 
 :::{example} shared_helper_invalidation
 Two behavioral checks have current `true` evidence. Both discovered and read
