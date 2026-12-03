@@ -188,8 +188,9 @@ Malformed or unreadable evidence MUST be reported as such under
 
 :::{req} assessment_kind.current_criterion
 During a refresh without `--force` or after a correction, a current sibling
-criterion MUST keep its result and dependencies when the harness can establish
-that the change does not affect it.
+criterion MUST keep its result and dependencies when the harness establishes
+that its recorded inputs, including consulted secondary inputs, and reference
+relationships remain current.
 :::
 
 :::{req} assessment_kind.independent_attempts
