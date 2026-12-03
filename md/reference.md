@@ -763,7 +763,6 @@ can remain unmarked. Recorded source reads still make an assessment stale when
 those inputs change, but neither current reads nor older evidence versions
 supply an item-coverage score or warnings.
 {cite}`requirements.references.procedure`
-{cite}`requirements.references.rust_item_coverage`
 {cite}`requirements.ci.outline_inputs`
 
 Rust selectors use syntactic ancestry within one repository-relative file, under the Rust outline profile below. Examples include `mod[local]/fn[run]`, `impl[Thing]/fn[run]`, `impl[Thing/Trait]/fn[run]`, `trait[Trait]/fn[read]`, `extern[C]/fn[puts]`, and `fn[outer]/fn[inner]`. An impl is named by its self type and optional trait as written, so `impl<T> Trait for Wrapper<T>` is `impl[Wrapper<T>/Trait]`. `use` declarations and item-position macro invocations are anonymous, such as `use@3f2a9c01b7de`. Modules are never resolved across files. {cite}`requirements.references.rust_item_selectors`
