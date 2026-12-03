@@ -1266,6 +1266,8 @@ Without implementation edges, establish that no structural obligation needs impl
 
 # Submitting
 
+For every correction, identify the obligation and explain why the observed evidence warrants the proposed change. For AddReference, explain how the item serves the proposed role. For Manual, explain the gap the instruction would close.
+
 Submit Success when you find no gap, AcknowledgedGap with entries when every
 real gap is acknowledged, and Failed with corrections otherwise. For a missing
 {impl} marker, give the role, file and selector in AddReference. In each
@@ -1375,6 +1377,8 @@ when those criteria are met.
 {{judgment_rules}}
 
 # Submitting
+
+For every correction, identify the obligation and explain why the observed evidence warrants the proposed change. For AddReference, explain how the item serves the proposed role. For Manual, explain the gap the instruction would close.
 
 Submit Success when you find no gap, AcknowledgedGap with entries when every
 real gap is acknowledged, and Failed with corrections otherwise. For a missing
