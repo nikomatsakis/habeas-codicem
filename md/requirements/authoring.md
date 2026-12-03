@@ -1050,9 +1050,9 @@ are unchanged, the negative judgment stands.
 :::
 
 :::{req} reassessment.iteration
-File-output authoring MUST repeat correction and reassessment rounds while subjects remain
-eligible under {cite}`requirements.authoring.reassessment` and
-{cite}`requirements.authoring.reassessment.paused`, with no limit on rounds or automated additions.
+File-output authoring MUST continue to the next correction and reassessment round
+whenever a subject remains eligible under {cite}`requirements.authoring.reassessment`
+and {cite}`requirements.authoring.reassessment.paused`.
 :::
 
 :::{req} reassessment.stdout
