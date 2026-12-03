@@ -182,6 +182,8 @@ pub(crate) fn subject_file(mut value: Value) -> io::Result<Value> {
     Ok(value)
 }
 
+// {impl}`requirements.authoring.submission.aggregation`
+// {impl}`requirements.authoring.submission.criteria`
 /// Publish the prepared criterion records while holding the subject's writer lock.
 pub(crate) fn save_members(path: &Path, value: &Value) -> io::Result<()> {
     if let Some(criteria) = value.get("criteria") {
@@ -271,6 +273,8 @@ fn lock(path: &Path) -> io::Result<PublicationLock> {
     })
 }
 
+// {impl}`requirements.authoring.submission.aggregation`
+// {impl}`requirements.authoring.submission.criteria`
 pub(crate) fn store(
     domain: &HabeasDomain,
     id: &RequirementId,
@@ -411,6 +415,7 @@ mod tests {
     use super::*;
     use trust_but_verify::graph::{CriterionPath, CriterionVersion, Fingerprint};
 
+    // {test}`requirements.authoring.submission.aggregation`
     // {test}`requirements.authoring.submission`
     // {test}`requirements.sdk.habeas.evidence_format`
     #[tokio::test]
@@ -463,6 +468,15 @@ mod tests {
             .store_evidence(&node, &behavioral, &gap)
             .await
             .unwrap();
+        let persisted_gap = graph
+            .load_evidence(&node, &behavioral)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&persisted_gap).unwrap(),
+            serde_json::to_value(&gap).unwrap()
+        );
         let load_subject = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
         let manifest = load_subject();
         assert_eq!(manifest["format_version"], 3);
@@ -562,6 +576,7 @@ mod tests {
         );
     }
 
+    // {test}`requirements.authoring.submission.aggregation`
     // {test}`requirements.sdk.habeas.evidence_conversion.provenance`
     #[tokio::test]
     async fn subject_only_judgment_remains_available_until_both_criteria_exist() {

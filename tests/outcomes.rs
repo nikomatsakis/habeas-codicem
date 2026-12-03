@@ -349,8 +349,12 @@ fn an_unacknowledged_gap_beside_an_acknowledged_one_is_false() {
     let source = fixme(
         "requirements.ready",
         &["example/queue#125"],
-        "Capacity-zero insertion does not return Full yet.",
+        "The zero-capacity insertion test is missing.",
     );
+    let source = format!(
+        "{source}\n// {{test}}`requirements.ready`\nfn insertion_preserves_existing_items() {{ let mut queue = vec![1]; queue.push(2); assert_eq!(queue.len(), 2); }}\n"
+    );
+    // The assertion checks length but does not check preservation of the old value.
     let errors = judge_ready(temp.path(), &source, json!(false));
     assert!(
         errors.iter().any(|error| error.contains(
@@ -388,6 +392,7 @@ fn malformed_fixme_is_invalid_and_reports_the_required_shape() {
     assert!(!status.contains("affects"), "{status}");
 }
 
+// {test}`requirements.authoring.persistence.outcomes`
 // {test}`requirements.ci.determination`
 #[test]
 fn fixme_does_not_excuse_missing_or_malformed_evidence() {
@@ -426,6 +431,7 @@ fn fixme_does_not_excuse_missing_or_malformed_evidence() {
     );
 }
 
+// {test}`requirements.authoring.persistence.outcomes`
 // {test}`requirements.cli.status`
 // {test}`requirements.ci.outline_inputs`
 // {test}`requirements.ci.determination`
@@ -511,6 +517,7 @@ fn valid_fixme_remains_visible_in_status_info_and_book() {
         .unwrap();
     assert_eq!(row.split('|').nth(2).unwrap().trim(), "FIXME");
     let info = habeas::info_markdown(temp.path(), "requirements.timeout").unwrap();
+    assert!(info.contains("evidence-FIXME-"), "{info}");
     assert!(info.contains("## FIXME references"));
     assert!(info.contains("rust-lang/rust#123"));
 

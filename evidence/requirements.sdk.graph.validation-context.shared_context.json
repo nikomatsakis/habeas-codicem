@@ -1,7 +1,7 @@
 {
   "requirement": "During one call to `verify`, direct reads by the criterion and\nreads served by the SDK's agent tools record inputs in the same\n`ValidationContext`. For example, if criterion code reads a test and the agent\nthen reads its helper, both node fingerprints accompany the returned answer.\nA subsequent verification starts with an empty dependency list.",
   "determination": true,
-  "rationale": "structural: The only structural clause is \"direct reads by the criterion and reads served by the SDK's agent tools record inputs in the same `ValidationContext`\". An implementation that gave the agent tools their own context and merged the dependency lists afterwards would look the same from outside but would break \"the same\". So this clause constrains the implementation. The rest is behavioral: \"both node fingerprints accompany the returned answer\", and \"a subsequent verification starts with an empty dependency list\".\n\nThe supplied roots cover it:\n- `crates/trust-but-verify/src/graph.rs#impl[Validator<'d, D>]/fn[execute]` builds one `ValidationContext::configured` for each call. It passes `&mut ctx` to `criterion.execute`, so the criterion's direct reads record into it. It then returns `ctx.dependencies()` in the `Fingerprinted` result. Each `verify` call goes through `verify` → `execute`, so every call creates a fresh context. That gives the empty starting dependency list.\n- `crates/trust-but-verify/src/procedure.rs#impl[Ask<'a, 'd, D, R, P>]#2/fn[execute]` reads nodes through `self.ctx.prepare_read` and `self.ctx.prepare_edges`. It then calls `agent.run(request, self.ctx)` with that same context.\n- The agent implementations take that context as `inspection: &ValidationContext`. `crates/trust-but-verify/src/agent/configured.rs#impl[ConfiguredAgent/Agent<D>]/fn[run]` and `crates/trust-but-verify/src/agent/tools.rs#impl[ToolAgent<P, T>/Agent<D>]/fn[run]` pass it on to `run_with_domain_tools`. `crates/trust-but-verify/src/agent/tools.rs#impl[SessionTools<'a, D>]/fn[read_node]` reads through `inspection.prepare_read`. Tool reads therefore land in the same context the criterion used.\n\nNo further root is needed. The agent run path is reached from the marked `Ask::execute`, and the context is created in the marked `Validator::execute`.\n\nbehavioral: The tests cover both obligations in `requirements.sdk.graph.validation-context.shared_context`. I did not read the `ReadThenAsk` or `Memory` fixtures. The verdict rests on the test bodies and their assertions.\n\n**1. One shared `ValidationContext` during a single `verify` call.**\n- `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]` runs the requirement's own example. The criterion (`ReadThenAsk`) reads a node directly, then the agent calls `read_node` on node handle 0, which is the pre-interned `TestNode{id:7}`. The test asserts that `answer.dependencies()` is exactly two `Dependency::Node` entries, for node 42 and node 7, each with its fingerprint. A context that recorded only direct reads, or only tool reads, would fail this assertion.\n- `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[configured_agent_uses_domain_source_tools_in_independent_executions]` runs a configured agent against a local server. The opening node is read by the criterion, and the agent reads other nodes and search excerpts through its tools. The test asserts the full ordered dependency list of five entries, mixing the direct read and the tool reads. It runs the verification twice, and the same exact list is asserted in each run.\n- `crates/trust-but-verify/src/agent/tests.rs#fn[concurrent_tool_agents_isolate_histories_pages_and_submissions_and_share_reads]` checks that two concurrent agent calls on one context accumulate their reads into one shared dependency set. It asserts that `ctx.dependencies()` contains the node and edge dependencies from both calls, and that `finish` returns the same set.\n\n**2. A subsequent verification starts with an empty dependency list.**\n- `crates/trust-but-verify/src/graph/validation_tests.rs#fn[a_second_verification_starts_with_an_empty_trace]` calls `verify` twice on the same `Validator`. The first answer's dependencies are exactly the subject node. The second answer's dependencies are exactly `[Dependency::Node(other, fp(\"other\"))]`. Nothing from the first call carries over, so a context or trace reused between calls would fail.\n- The `configured.rs` test repeats the same assertion on a reused domain. It asserts the identical five-entry dependency list on both iterations.\n\nI found no untested obligation and no missing marker.",
+  "rationale": "structural: The only structural clause is \"direct reads by the criterion and reads served by the SDK's agent tools record inputs in the same `ValidationContext`\". An implementation that gave the agent tools their own context and merged the dependency lists afterwards would look the same from outside but would break \"the same\". So this clause constrains the implementation. The rest is behavioral: \"both node fingerprints accompany the returned answer\", and \"a subsequent verification starts with an empty dependency list\".\n\nThe supplied roots cover it:\n- `crates/trust-but-verify/src/graph.rs#impl[Validator<'d, D>]/fn[execute]` builds one `ValidationContext::configured` for each call. It passes `&mut ctx` to `criterion.execute`, so the criterion's direct reads record into it. It then returns `ctx.dependencies()` in the `Fingerprinted` result. Each `verify` call goes through `verify` → `execute`, so every call creates a fresh context. That gives the empty starting dependency list.\n- `crates/trust-but-verify/src/procedure.rs#impl[Ask<'a, 'd, D, R, P>]#2/fn[execute]` reads nodes through `self.ctx.prepare_read` and `self.ctx.prepare_edges`. It then calls `agent.run(request, self.ctx)` with that same context.\n- The agent implementations take that context as `inspection: &ValidationContext`. `crates/trust-but-verify/src/agent/configured.rs#impl[ConfiguredAgent/Agent<D>]/fn[run]` and `crates/trust-but-verify/src/agent/tools.rs#impl[ToolAgent<P, T>/Agent<D>]/fn[run]` pass it on to `run_with_domain_tools`. `crates/trust-but-verify/src/agent/tools.rs#impl[SessionTools<'a, D>]/fn[read_node]` reads through `inspection.prepare_read`. Tool reads therefore land in the same context the criterion used.\n\nNo further root is needed. The agent run path is reached from the marked `Ask::execute`, and the context is created in the marked `Validator::execute`.\n\nbehavioral: The recorded adequacy judgment still holds. `requirements.sdk.graph.validation-context.shared_context` requires direct and agent-tool reads from one `verify` call to accompany its answer, and requires a later verification to start without earlier dependencies. The definitions `requirements.sdk.graph.criteria.criterion` and `requirements.sdk.graph.validation-context.validation_context` clarify that a criterion executes in a context that records its inputs and is shared with an agent it calls. `requirements.sdk.application_domain` and `requirements.sdk.graph.node` identify the graph, node contents, and evidence domain and the graph entities involved; they do not narrow the dependency obligations. The applicable refining declaration, `requirements.sdk.graph.validation-context.ValidationContext.ask`, confirms that graph tools share the dependency list used by direct reads; it does not exempt or narrow these obligations.\n\nThe changed body at `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[configured_agent_uses_domain_source_tools_in_independent_executions]` still runs `Question(true, ...)`; the current `Question::execute` at `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/impl[Question/Criterion<TestDomain>]/fn[execute]` asks for the current node's contents. The changed test drives tool reads and source searches, then asserts an exact dependency list containing that opening-node input together with the tool-read nodes and search excerpts. It repeats that assertion for both runs. Thus the changed body does not invalidate the prior premise that this test observes criterion-request input and tool-served inputs together in an answer. The unchanged `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]` also explicitly reads node 42 in criterion code before asking the agent, and asserts the returned dependency list contains both node 42 and the tool-read node 7.\n\nThe changed test constructs a new `Validator` inside each loop iteration, so those iterations alone do not establish that a subsequent verification on the same validator starts empty. That premise remains supported by the unchanged `crates/trust-but-verify/src/graph/validation_tests.rs#fn[a_second_verification_starts_with_an_empty_trace]`, which reuses one validator and asserts that its second answer contains only the second node's dependency. No changed secondary input or attachment undermines either premise.",
   "references": "4097a7bf39a224b267c1b5d7f7ea4f0180658f088dd7ac08c8dd2a67cc73993b",
   "inputs": [
     {
@@ -52,7 +52,7 @@
     {
       "file": "crates/trust-but-verify/src/agent/configured.rs",
       "item": "mod[tests]/fn[configured_agent_uses_domain_source_tools_in_independent_executions]",
-      "hash": "1a1a252964872efc8573135d5fb391176e8a78b08c0d975f77b8072c6591f9e8"
+      "hash": "e259b6fd594e198e6230bb4748e307240792e235dc4b3410aa7c6f584637a034"
     },
     {
       "file": "crates/trust-but-verify/src/agent/tests.rs",
@@ -65,14 +65,39 @@
       "hash": "3807d36d75a29722008bd527d0ec846ec896838a25a6d8e251f22d319f7ec680"
     },
     {
-      "file": "crates/trust-but-verify/src/agent/tools.rs",
-      "item": "impl[SessionTools<'a,%20D>]/fn[read_node]",
-      "hash": "b999a065ceea7b75779e70f0347809fab9efa09b0276baa458269181e26f94cb"
+      "file": "crates/trust-but-verify/src/agent/configured.rs",
+      "item": "",
+      "hash": "cd1d043e2d20db6b98045e5e00221e5b77f5fc830effd948b423945221fb7a66"
     },
     {
-      "file": "crates/trust-but-verify/src/agent/tools.rs",
-      "item": "impl[ToolAgent<P,%20T>]#2/fn[run_with_domain_tools]",
-      "hash": "cd6aad6d404e03666cd233feca81d302ccb7bce0dc053f4fe66ea3fc5f7ef79f"
+      "file": "crates/trust-but-verify/src/agent/configured.rs",
+      "item": "mod[tests]/impl[Question/Criterion<TestDomain>]/fn[execute]",
+      "hash": "7c585ec61dbe260d3ea8e8d836052a13166e0fe08eeaeb3bd0bc988b29e8350e"
+    },
+    {
+      "file": "md/requirements/sdk/graph/criteria.md",
+      "item": "section[Criteria]/section[Execute%20the%20criterion%20with%20a%20context]/block@7a524c6e284c",
+      "hash": "1efc70199dcadf3d086e169ae97cdfb5cd8764e0f7bc20bfcd98c97b57cebbdf"
+    },
+    {
+      "requirements": "requirements.sdk.graph.validation-context.ValidationContext.ask",
+      "matches": [
+        "requirements.sdk.graph.validation-context.ValidationContext.ask"
+      ],
+      "text": [
+        ":::{req} ValidationContext.ask",
+        "",
+        "Start an agent request that will decode its submitted answer as `R`. Its graph tools share the dependency list used by direct reads under {cite}`requirements.sdk.graph.validation-context.shared_context`.",
+        "",
+        "```rust,ignore",
+        "impl<'d, D: Domain> ValidationContext<'d, D> {",
+        "    pub fn ask<R>(&self) -> Ask<'_, 'd, D, R, ContextPhase>",
+        "    where",
+        "        R: DeserializeOwned + JsonSchema + Send;",
+        "}",
+        "```",
+        ":::"
+      ]
     },
     {
       "file": "crates/trust-but-verify/src/agent/configured.rs",
@@ -85,28 +110,170 @@
       "hash": "2e034602d87923396388e013781aa7156f430e274aed4314ea53fe08ccc69f6a"
     },
     {
-      "file": "crates/trust-but-verify/src/agent/configured.rs",
-      "item": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/fn[version]",
-      "hash": "39ba91029e394681371eb2fec0710b0912350a1a5a0f1fbfa5d75db0348cddf1"
+      "requirements": "requirements.sdk.graph.validation-context.ValidationContext",
+      "matches": [
+        "requirements.sdk.graph.validation-context.ValidationContext"
+      ],
+      "text": [
+        ":::{req} ValidationContext",
+        "",
+        "The SDK exposes the {term}`requirements.sdk.graph.validation-context.validation_context`",
+        "through `ValidationContext`. Criterion code can read graph nodes and source items, follow edges,",
+        "and call `ask` to dispatch an agent with a prompt. The agent can search project",
+        "files and use the same tracked reads as criterion code.",
+        "",
+        "`verify` creates a context for one execution. Each tracked read adds",
+        "the input’s identity and a fingerprint of its contents to the dependency list.",
+        "`verify` returns these dependencies with the answer. `refresh_evidence` uses",
+        "them to decide whether to rerun the criterion. [Searching project sources](search.md) explains",
+        "how the agent chooses which search excerpts to record.",
+        "",
+        "```rust,ignore",
+        "pub struct ValidationContext<'d, D: Domain> { /* private fields */ }",
+        "```",
+        ":::"
+      ]
     },
     {
-      "file": "crates/trust-but-verify/src/agent/configured.rs",
-      "item": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/fn[criterion_path]",
-      "hash": "00532b0588a05b799176174e84adf1882efa40b718404377262581b7055c2bf3"
+      "definition": "requirements.sdk.application_domain",
+      "text": [
+        "::::{definition} application_domain",
+        ":phrase: application domain",
+        "",
+        ":::{cite} requirements.sdk.domain",
+        "An *application domain* is the application's graph, node contents, and evidence",
+        "storage, made available together for criterion execution. In the SDK, it",
+        "implements [`Domain`](../rustdocs/trust_but_verify/domain/trait.Domain.html) to supply",
+        "its shared types, node and edge operations, and evidence persistence.",
+        ":::",
+        "::::"
+      ]
     },
     {
-      "file": "crates/trust-but-verify/src/agent/configured.rs",
-      "item": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/fn[source_node_id]",
-      "hash": "6dc626bd3e590dde8e37bce0e030a49e9669e1df6388b02e08f174f3ab40c7f2"
+      "definition": "requirements.sdk.graph.criteria.criterion",
+      "text": [
+        ":::{definition} criterion",
+        ":phrase: criterion",
+        "",
+        "A *criterion* is a value describing a test to perform on a",
+        "{term}`requirements.sdk.graph.node`.",
+        "In the SDK, its type implements",
+        "[`Criterion<D>`](../../../rustdocs/trust_but_verify/graph/trait.Criterion.html) for the",
+        "{term}`requirements.sdk.application_domain`. Its",
+        "members describe the question's answer, identity, review rules, and execution.",
+        ":::"
+      ]
     },
     {
-      "file": "crates/trust-but-verify/src/agent/configured.rs",
-      "item": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/type[Ok]",
-      "hash": "213940d67b0e63866d0f2cbf24c0efde0b8abd278d454d5225c1dd26e489a248"
+      "definition": "requirements.sdk.graph.node",
+      "text": [
+        ":::{definition} node",
+        ":phrase: graph node",
+        "",
+        "A *graph node* is a thing identified in the application's graph, such as a",
+        "requirement, a function, a test, or an issue. `Domain::NodeData` identifies the same node across runs. For example, a requirement's qualified name can identify it as its text and implementation edges change.",
+        ":::"
+      ]
+    },
+    {
+      "definition": "requirements.sdk.graph.validation-context.validation_context",
+      "text": [
+        ":::{definition} validation_context",
+        ":phrase: validation context",
+        "",
+        "A *validation context* gives a {term}`requirements.sdk.graph.criteria.criterion`",
+        "the tools to decide whether it is satisfied and records which inputs it uses",
+        "during a single execution. An agent called by the criterion shares that context.",
+        ":::"
+      ]
     }
   ],
-  "format_version": 3,
-  "review_version": "habeas-review-v1",
+  "review_context": {
+    "attachments": [
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Validator<'d,%20D>]/fn[execute]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/configured.rs"
+            },
+            "selector": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/configured.rs"
+            },
+            "selector": "mod[tests]/fn[configured_agent_uses_domain_source_tools_in_independent_executions]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "fn[concurrent_tool_agents_isolate_histories_pages_and_submissions_and_share_reads]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "fn[a_second_verification_starts_with_an_empty_trace]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "behavioral": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "The recorded adequacy judgment still holds. `requirements.sdk.graph.validation-context.shared_context` requires direct and agent-tool reads from one `verify` call to accompany its answer, and requires a later verification to start without earlier dependencies. The definitions `requirements.sdk.graph.criteria.criterion` and `requirements.sdk.graph.validation-context.validation_context` clarify that a criterion executes in a context that records its inputs and is shared with an agent it calls. `requirements.sdk.application_domain` and `requirements.sdk.graph.node` identify the graph, node contents, and evidence domain and the graph entities involved; they do not narrow the dependency obligations. The applicable refining declaration, `requirements.sdk.graph.validation-context.ValidationContext.ask`, confirms that graph tools share the dependency list used by direct reads; it does not exempt or narrow these obligations.\n\nThe changed body at `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[configured_agent_uses_domain_source_tools_in_independent_executions]` still runs `Question(true, ...)`; the current `Question::execute` at `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/impl[Question/Criterion<TestDomain>]/fn[execute]` asks for the current node's contents. The changed test drives tool reads and source searches, then asserts an exact dependency list containing that opening-node input together with the tool-read nodes and search excerpts. It repeats that assertion for both runs. Thus the changed body does not invalidate the prior premise that this test observes criterion-request input and tool-served inputs together in an answer. The unchanged `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]` also explicitly reads node 42 in criterion code before asking the agent, and asserts the returned dependency list contains both node 42 and the tool-read node 7.\n\nThe changed test constructs a new `Validator` inside each loop iteration, so those iterations alone do not establish that a subsequent verification on the same validator starts empty. That premise remains supported by the unchanged `crates/trust-but-verify/src/graph/validation_tests.rs#fn[a_second_verification_starts_with_an_empty_trace]`, which reuses one validator and asserts that its second answer contains only the second node's dependency. No changed secondary input or attachment undermines either premise."
+      }
+    },
+    "reused": [
+      "structural"
+    ]
+  },
   "dependencies": [
     {
       "Node": [
@@ -245,7 +412,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "f9d8fbc31acd81ef8aa636e21fe02910790b3ec81c15b618e8fdb2b93a7a50de"
+          "value": "bf3eb8695b22eab434999f9ed29999231c7e62767e1cdf8a5b51591da3e28c4c"
         }
       ]
     },
@@ -289,14 +456,62 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/tools.rs"
+              "location": "crates/trust-but-verify/src/agent/configured.rs"
             },
-            "selector": "impl[SessionTools<'a,%20D>]/fn[read_node]"
+            "selector": ""
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "b999a065ceea7b75779e70f0347809fab9efa09b0276baa458269181e26f94cb"
+          "value": "195eafe199e7841201ffe12b8b6e83b1f2862993575799c3b2822f0498fe9613"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.sdk.graph.validation-context.shared_context"
+        },
+        "Mandatory",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "88989ac61b9d4f35ffe3ed6b7981ec33822f30eb1cb7fd7848984853ab453112"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.sdk.graph.validation-context.shared_context"
+        },
+        "AcknowledgedGap",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.sdk.graph.validation-context.shared_context"
+        },
+        "Cites",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "684edb9663499f7f1e65ad00d4342c9e50d2f896465dfcfc15b4e3045aa2ead8"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.sdk.graph.validation-context.shared_context"
+        },
+        "Tests",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "3b0ab68ca04211fbbaa8744cdfcfebd2e876d054dac0d5fe1a6703ffca71af5e"
         }
       ]
     },
@@ -306,14 +521,54 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/tools.rs"
+              "location": "crates/trust-but-verify/src/agent/configured.rs"
             },
-            "selector": "impl[ToolAgent<P,%20T>]#2/fn[run_with_domain_tools]"
+            "selector": "mod[tests]/impl[Question/Criterion<TestDomain>]/fn[execute]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "cd6aad6d404e03666cd233feca81d302ccb7bce0dc053f4fe66ea3fc5f7ef79f"
+          "value": "7c585ec61dbe260d3ea8e8d836052a13166e0fe08eeaeb3bd0bc988b29e8350e"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.sdk.graph.validation-context.shared_context"
+        },
+        "Implements",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "2aacac23d24da4c68893420ddb7a0ab1e2a92b8aba8d0fa88b28b93a7726a07b"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/sdk/graph/criteria.md"
+            },
+            "selector": "section[Criteria]/section[Execute%20the%20criterion%20with%20a%20context]/block@7a524c6e284c"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "7a524c6e284c146c6d92432c6931b4b255e84abf8056fef217fd3186c92f851e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.validation-context.ValidationContext.ask"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "bfc06c4322da3e505714ea8c2690879603c9ca7f44d6cf200ec94457fb9c10e7"
         }
       ]
     },
@@ -354,74 +609,63 @@
     {
       "Node": [
         {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/configured.rs"
-            },
-            "selector": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/fn[version]"
-          }
+          "Requirement": "requirements.sdk.graph.validation-context.ValidationContext"
         },
         {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "39ba91029e394681371eb2fec0710b0912350a1a5a0f1fbfa5d75db0348cddf1"
+          "scheme": "habeas-input-v1",
+          "value": "0ec587c23659dd306a4c852fe9ccaecf70b0a2bafd096a41556f7e01262256fd"
         }
       ]
     },
     {
       "Node": [
         {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/configured.rs"
-            },
-            "selector": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/fn[criterion_path]"
-          }
+          "Definition": "requirements.sdk.application_domain"
         },
         {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "00532b0588a05b799176174e84adf1882efa40b718404377262581b7055c2bf3"
+          "scheme": "habeas-input-v1",
+          "value": "1f3d0d387ce356e5b4cc0cc22d20543142b5dcd7352c1eb5e4dd8dd73b058a34"
         }
       ]
     },
     {
       "Node": [
         {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/configured.rs"
-            },
-            "selector": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/fn[source_node_id]"
-          }
+          "Definition": "requirements.sdk.graph.criteria.criterion"
         },
         {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "6dc626bd3e590dde8e37bce0e030a49e9669e1df6388b02e08f174f3ab40c7f2"
+          "scheme": "habeas-input-v1",
+          "value": "ce135060049411121ee9cf88ce6fd97b151985f68bb28824a43122d09c669145"
         }
       ]
     },
     {
       "Node": [
         {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/configured.rs"
-            },
-            "selector": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/type[Ok]"
-          }
+          "Definition": "requirements.sdk.graph.node"
         },
         {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "213940d67b0e63866d0f2cbf24c0efde0b8abd278d454d5225c1dd26e489a248"
+          "scheme": "habeas-input-v1",
+          "value": "c5438e4c69410f90b991a8e65c5cbc3482ce549c5179c3189a0215aa5bf1ae5f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Definition": "requirements.sdk.graph.validation-context.validation_context"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "992e0077c5ed6555f1c587f1529b70afe2de80d7bf348c605a48c97e26250521"
         }
       ]
     }
   ],
+  "format_version": 3,
+  "review_version": "habeas-review-v1",
   "criterion_files": {
     "structural": "11eb6656e5984afce34109e786854f7faf582fc63aad3ae878414f4eeb3fbfca",
-    "behavioral": "30b7c7165e816c5782b963be062d9f68f3eca3048d7c61934f89832e629ef971"
+    "behavioral": "f37e13ab0f5608dd62396c461aa34f3b8fc405097aae7bf26a40e42fc2a4c097"
   }
 }

@@ -308,6 +308,7 @@ mod tests {
         assert_eq!(server.join().unwrap().len(), 2);
     }
 
+    // {test}`requirements.authoring.configuration_precedence.credentials`
     // {test}`requirements.sdk.graph.running-criteria.validate_node.errors`
     // {test}`requirements.sdk.graph.agent-harness.with_agent`
     // {test}`requirements.sdk.graph.agent-harness.tool_agent.provider_failure`
@@ -1099,6 +1100,8 @@ mod tests {
                         Err(error) => panic!("cannot accept local request: {error}"),
                     }
                 };
+                // Accepted sockets inherit nonblocking mode on some platforms.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(10)))
                     .unwrap();
@@ -1260,6 +1263,7 @@ mod tests {
         }
     }
 
+    // {test}`requirements.authoring.configuration_precedence.ollama`
     // {test}`requirements.sdk.graph.agent-harness.tool_agent`
     // {test}`requirements.sdk.graph.agent-harness.with_agent`
     // {test}`requirements.sdk.graph.agent-harness.submission`
@@ -1289,6 +1293,8 @@ mod tests {
                         Err(error) => panic!("cannot accept Ollama request: {error}"),
                     }
                 };
+                // Accepted sockets inherit nonblocking mode on some platforms.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(10)))
                     .unwrap();
@@ -1384,6 +1390,10 @@ mod tests {
             assert_eq!(
                 submit["function"]["parameters"]["required"],
                 serde_json::json!(["result"])
+            );
+            assert_eq!(
+                submit["function"]["parameters"]["properties"]["result"]["type"],
+                "boolean"
             );
             let messages = serde_json::to_string(&request["messages"]).unwrap();
             assert!(messages.contains("Finish by calling submit_result"));
@@ -1491,6 +1501,8 @@ mod tests {
                         Err(error) => panic!("cannot accept attached-tools request: {error}"),
                     }
                 };
+                // Accepted sockets inherit nonblocking mode on some platforms.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(10)))
                     .unwrap();
@@ -1544,12 +1556,17 @@ mod tests {
                         });
                         assert_ne!(ids[0], ids[1]);
                         let retry = last_output(&requests[turn]);
-                        assert!(retry.contains("Call finish_search for every open search_id"));
+                        assert!(retry.contains("Call finish_search for every open search_id (use used:[] if none contributed), then resubmit:"));
                         assert!(ids.iter().all(|id| retry.contains(id)));
                         ("prose", Value::Null)
                     }
                     step @ 7..=8 => {
                         if step == 7 {
+                            assert!(
+                                requests[turn]["input"]
+                                    .to_string()
+                                    .contains("Tentative result")
+                            );
                             assert!(
                                 requests[turn]["input"].to_string().contains(
                                     "Reminder: you MUST invoke submit_result exactly once"

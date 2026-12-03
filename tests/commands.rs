@@ -534,6 +534,13 @@ fn info_renders_exact_and_glob_matches_as_markdown_without_an_index() {
     let pending = matches.find("# `requirements.pending`").unwrap();
     let ready = matches.find("# `requirements.ready`").unwrap();
     assert!(pending < ready, "{matches}");
+    let names = matches
+        .lines()
+        .filter_map(|line| line.strip_prefix("# `").and_then(|s| s.strip_suffix('`')))
+        .collect::<Vec<_>>();
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted, "{matches}");
     assert!(matches.contains("# `requirements.xready`"), "{matches}");
     assert!(
         matches.contains("# `requirements.case`\n\nDefinition:"),
@@ -744,6 +751,7 @@ fn status_and_info_accept_a_definition_selection() {
     assert!(!info.contains("# `requirements.ready`"), "{info}");
 }
 
+// {test}`requirements.cli.info`
 // {test}`requirements.cli.status`
 // {test}`requirements.cli.definition_glob_search`
 #[test]
@@ -843,7 +851,6 @@ fn definition_glob_lists_a_requirement_and_an_example_in_info_and_status() {
 }
 
 // {test}`requirements.cli.status`
-// {test}`requirements.references.rust_item_coverage`
 // {test}`requirements.references.definition_globs`
 #[test]
 fn status_retains_repository_findings_without_indexing_unreferenced_functions() {
@@ -959,6 +966,7 @@ fn compact_status_counts_and_filters_evidence_without_diffs() {
     assert_eq!(run(&["requirements.ready", "--stale"]), "");
 }
 
+// {test}`requirements.authoring.refresh.no_work`
 // {test}`requirements.authoring.refresh`
 #[test]
 fn author_filters_skip_unselected_records_without_configuration() {
@@ -978,6 +986,8 @@ fn author_filters_skip_unselected_records_without_configuration() {
             vec!["--missing", "--force"],
             vec!["--missing", "--stdout"],
             vec!["--stale", "--stdout"],
+            vec!["--stale", "--missing", "--force"],
+            vec!["--stale", "--missing", "--stdout"],
         ] {
             let mut args = vec![command, "requirements.alpha"];
             args.extend(flags);
@@ -1039,8 +1049,8 @@ fn stale_status_identifies_attached_primary_inputs() {
     .unwrap();
     record["references"] =
         json!(habeas::reference_set_digest_for(temp.path(), "requirements.stale_input").unwrap());
-    record["determination"] = json!(false);
-    fs::write(path, record.to_string()).unwrap();
+    record["determination"] = json!(true);
+    fs::write(&path, record.to_string()).unwrap();
     let output = habeas(
         temp.path(),
         &["status", "requirements.stale_input", "--stale"],
@@ -1056,26 +1066,88 @@ fn stale_status_identifies_attached_primary_inputs() {
         text.contains("secondary inputs (src/context.rs#fn[one], src/context.rs#fn[two]) changed"),
         "{text}"
     );
+    // A recorded failure takes display precedence over these same stale inputs.
+    record["determination"] = json!(false);
+    fs::write(&path, record.to_string()).unwrap();
+    let stale = habeas(
+        temp.path(),
+        &["status", "requirements.stale_input", "--stale"],
+    );
+    assert!(stale.status.success());
+    assert!(stale.stdout.is_empty(), "{stale:?}");
+    let combined = habeas(
+        temp.path(),
+        &["status", "requirements.stale_input", "--false", "--stale"],
+    );
+    assert!(combined.status.success());
+    assert_eq!(
+        String::from_utf8(combined.stdout).unwrap(),
+        "* `evidence/requirements.stale_input.json`: false\n"
+    );
     let failed = habeas(
         temp.path(),
         &["status", "requirements.stale_input", "--false"],
     );
     assert!(failed.status.success());
-    assert!(failed.stdout.is_empty(), "{failed:?}");
+    assert_eq!(
+        String::from_utf8(failed.stdout).unwrap(),
+        "* `evidence/requirements.stale_input.json`: false\n"
+    );
     let summary = habeas(temp.path(), &["status", "requirements.stale_input"]);
     assert!(summary.status.success());
     let summary = String::from_utf8(summary.stdout).unwrap();
     assert!(
-        summary.contains("* 0 evidence files are false"),
+        summary.contains("* 1 evidence files are false"),
         "{summary}"
     );
     assert!(
-        summary.contains("* 1 evidence files are stale"),
+        summary.contains("* 0 evidence files are stale"),
         "{summary}"
     );
     assert!(
         summary.contains("* 0 evidence files are missing"),
         "{summary}"
+    );
+    // False records are excluded before authoring configuration is resolved.
+    let author = habeas(
+        temp.path(),
+        &["author", "requirements.stale_input", "--stale"],
+    );
+    assert!(
+        author.status.success(),
+        "stale false record was selected: {author:?}"
+    );
+    // Isolate a changed reference set from changed recorded input bodies.
+    record["inputs"] = json!([]);
+    fs::write(&path, record.to_string()).unwrap();
+    fs::write(
+        temp.path().join("src/reference_change.rs"),
+        "// {test}`requirements.stale_input`\n#[test]\nfn additional_case() {}\n",
+    )
+    .unwrap();
+    assert_ne!(
+        record["references"],
+        json!(habeas::reference_set_digest_for(temp.path(), "requirements.stale_input").unwrap())
+    );
+    let summary = habeas(temp.path(), &["status", "requirements.stale_input"]);
+    assert!(summary.status.success());
+    let summary = String::from_utf8(summary.stdout).unwrap();
+    assert!(
+        summary.contains("* 1 evidence files are false"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("* 0 evidence files are stale"),
+        "{summary}"
+    );
+    let combined = habeas(
+        temp.path(),
+        &["status", "requirements.stale_input", "--false", "--stale"],
+    );
+    assert!(combined.status.success());
+    assert_eq!(
+        String::from_utf8(combined.stdout).unwrap(),
+        "* `evidence/requirements.stale_input.json`: false\n"
     );
 }
 

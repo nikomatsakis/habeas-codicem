@@ -15,6 +15,7 @@ struct Cli {
     command: Command,
 }
 
+// {impl}`requirements.authoring.invocation.alias`
 #[derive(Subcommand)]
 enum Command {
     /// Check saved requirement and review evidence for the current project.
@@ -48,7 +49,7 @@ enum Command {
         /// List missing evidence files.
         #[arg(long)]
         missing: bool,
-        /// List evidence with a current false determination.
+        /// List evidence with a false determination, including stale records.
         #[arg(long = "false")]
         failed: bool,
         #[arg(long)]
@@ -127,6 +128,8 @@ enum HookCommand {
     SessionStart,
 }
 
+// {impl}`requirements.authoring.concurrency.execution`
+// {impl}`requirements.authoring.reassessment.assessment_kind`
 // {impl}`requirements.cli.status`
 // {impl}`requirements.cli.fixme_issues`
 // {impl}`requirements.authoring.invocation`

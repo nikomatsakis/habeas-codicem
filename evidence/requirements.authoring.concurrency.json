@@ -1,7 +1,7 @@
 {
-  "requirement": "Each named authoring configuration MUST accept an optional positive integer\n`concurrency` in its configuration table. When omitted, the maximum number of\nsimultaneous assessments MUST default to the number of available logical CPUs\nfor Bedrock and OpenAI, falling back to one when that count is unavailable, and to one for\nOllama. A configured value MUST override the default for each backend; zero\nMUST be rejected as invalid configuration.\n\nBatch authoring MUST use asynchronous tasks on a runtime with a fixed worker\nthread pool. The number of assessments running at once MUST NOT exceed the\nselected concurrency. Each assessment MUST retain its own model conversation and\nusage record. Transient provider failures, including throttling, MUST be\nretried within the affected assessment under\n{cite}`requirements.authoring.provider_backoff`; every other provider error MUST\nbe reported through the ordinary assessment-failure path.",
+  "requirement": "Each named authoring configuration MUST accept an optional positive integer\n`concurrency` in its configuration table. When omitted, the maximum number of\nsimultaneous assessments MUST default to the number of available logical CPUs\nfor Bedrock and OpenAI, falling back to one when that count is unavailable, and to one for\nOllama. A configured value MUST override the default for each backend; zero\nMUST be rejected as invalid configuration.",
   "determination": true,
-  "rationale": "structural: The prior success remains justified. I checked the changed current input, `src/main.rs#fn[main]`: authoring still constructs `tokio::runtime::Runtime::new()` and drives the authoring operation with `block_on`. That retains the fixed-worker runtime premise; the changed main body does not defeat it.\n\nThe concurrency and configuration premises also remain supported by the current bodies. `src/config.rs#struct[AuthoringConfig]` uses `Option<NonZeroUsize>` for the optional positive setting. `src/config.rs#impl[ResolvedAuthoringConfig]/fn[effective_concurrency]` prioritizes the configured value, otherwise uses available parallelism (falling back to one) for Bedrock and OpenAI, and one for Ollama. In `src/authoring/batch.rs#fn[assess_round]`, tasks are launched only while `tasks.len() < concurrency` and cancellation has not been signaled. The warm-up and cancellation controls can delay or stop launches, but do not increase that limit. Each task calls `prepare_assessment` with cloned domain and configuration. `src/authoring/mod.rs#fn[prepare_assessment]` starts a usage log for that assessment and proceeds through its own assessment call, consistent with the prior per-assessment state rationale.\n\nThe ordinary failure path remains visible in `src/authoring/batch.rs#fn[assess_round]`: task join errors and assessment errors are recorded in the batch failures and progress. The unchanged retry obligation remains `requirements.authoring.provider_backoff`; under the instruction to trust the previous judgment on its original facts, I retain its prior basis because no changed obligation or changed implementation input on retries was presented. No premise supporting the prior decision is invalidated by the changed main input.\n\nbehavioral: I retain the previous judgment. The changed input does not invalidate the concurrency evidence the previous rationale relied on.\n\nIn the current body of `tests/authoring_batch.rs#fn[batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inputs]`, the batch still uses `Fixture::new(&server.endpoint, Some(2))`, then asserts both `requests.peak == 2` and `requests.first_pair_overlapped`. The setup still runs six assessments. The current helper `tests/authoring_batch.rs#fn[serve]` increments the in-flight count when a request arrives, waits for a second request before releasing the first when overlap is required, and keeps ordinary requests in flight for 40ms. `tests/authoring_batch.rs#impl[Server]/fn[start_with]` services accepted connections with workers. Thus the changed body still establishes that this configured batch actually overlaps assessments and observes the configured bound; the input edits elsewhere in the body do not remove or contradict those facts.\n\nThe other grounds remain present in the current sources: `tests/configuration.rs#fn[authoring_concurrency_defaults_overrides_and_invalid_values]` covers defaults, explicit overrides and invalid values; `tests/configuration.rs#fn[workspace_configurations_accept_validate_and_override_concurrency]` covers workspace configuration and precedence; `tests/configuration.rs#fn[backend_configuration_round_trips_without_materializing_defaults]` checks that serialization does not materialize a concurrency value; `tests/authoring_batch.rs#fn[ollama_batches_are_serial_by_default]` checks Ollama's serial default; `tests/authoring_batch.rs#fn[concurrent_assessments_keep_their_own_continuing_histories]` checks assessment-specific continuing histories; `tests/authoring_batch.rs#fn[throttled_assessment_retries_within_itself_while_others_proceed]` checks retry within the throttled assessment; and `tests/authoring_batch.rs#fn[failed_assessment_keeps_other_results_and_reports_failure]` checks the ordinary failure path. These obligations and attachments have no changed body or relationship reported here.\n\nOne previous premise remains too vague to verify from the stated evidence: that the unavailable-logical-CPU fallback cannot be forced in a test. The configuration tests mirror the fallback with `unwrap_or(1)`, but I cannot independently establish the untestability premise. No changed input bears on that premise, so it does not justify reversing the prior judgment.",
+  "rationale": "structural: Retain the prior success for `requirements.authoring.concurrency`. The current obligation is still optional positive concurrency in each named authoring configuration; backend-specific defaults when omitted; configured-value override; rejection of zero; and a bound on simultaneous assessments.\n\nThe current bodies continue to support each premise. `src/config.rs#struct[AuthoringConfig]` stores concurrency as `Option<NonZeroUsize>` with a serde default, and `src/config.rs#struct[UserAuthoringConfig]` and `src/config.rs#struct[WorkspaceAuthoringConfig]` each contain named configurations of that type. Thus omission is represented as `None`, while zero is invalid for the nonzero type. `src/config.rs#fn[resolve_authoring_with_workspace_from]` selects a named entry and carries its concurrency and backend into the resolved config. `src/config.rs#impl[ResolvedAuthoringConfig]/fn[effective_concurrency]` prefers that configured value; otherwise Bedrock and OpenAI use available logical parallelism with fallback one, and Ollama uses one.\n\n`src/authoring/batch.rs#fn[assess_round]` launches a task only while `tasks.len() < concurrency`, with one `prepare_assessment` per subject. `src/authoring/batch.rs#fn[finish_corrections]` sends retry rounds through the same bounded function. The current `src/authoring/batch.rs#fn[run_batch]` resolves the configuration, computes the effective concurrency, and passes the resolved configuration into that path. The current `src/main.rs#fn[main]` creates a Tokio runtime and drives authoring through it; this does not defeat the per-round task bound or the configured defaults.\n\nThe change information identifies `src/authoring/batch.rs#fn[run_batch]` as consulted context with no current or previous attachment roles, and gives only a secondary-input-only scope; no concrete changed secondary input is identified that alters configuration parsing, effective concurrency, or the bounded launch condition. Those premises remain supported by the current bodies. The prior aside about `requirements.authoring.provider_backoff` is too vague to verify from these concurrency sources and is unrelated to this conclusion; it is not relied upon.\n\nbehavioral: I retain the prior positive judgment for `requirements.authoring.concurrency`. Its current obligation covers optional positive-integer configuration, the stated omitted defaults for Bedrock/OpenAI and Ollama, configured-value override, and rejecting zero; it states no exemption. The refining declaration `requirements.authoring.concurrency.execution` adds the observable simultaneous-assessment limit, while its fixed-worker-pool prescription is structural rather than an additional behavioral assertion this test review must establish.\n\nThe configuration tests still substantiate the defaults, override, and rejection obligations: `tests/configuration.rs#fn[authoring_concurrency_defaults_overrides_and_invalid_values]` checks all three backends, omitted-value resolution, configured value 7, and invalid values including zero; `tests/configuration.rs#fn[workspace_configurations_accept_validate_and_override_concurrency]` checks workspace overrides and omitted defaults across those backends and rejects the same invalid forms. `tests/configuration.rs#fn[backend_configuration_round_trips_without_materializing_defaults]` confirms omitted concurrency is not serialized as a materialized default. For observable use of the setting, `tests/authoring_batch.rs#fn[batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inputs]` configures 2 and asserts both that the first pair overlaps and peak in-flight requests equal 2; `tests/authoring_batch.rs#fn[ollama_batches_are_serial_by_default]` observes peak 1 for the Ollama default. The additional concurrency tests `tests/authoring_batch.rs#fn[throttled_assessment_retries_within_itself_while_others_proceed]` and `tests/authoring_batch.rs#fn[concurrent_assessments_keep_their_own_continuing_histories]` continue to exercise concurrency behavior without changing this requirement’s configuration obligations.\n\nThe changed secondary context does not defeat the prior overlap-test premise. Current `tests/authoring_batch.rs#fn[serve]` does route tracking and structural requests—and prompts containing `# Review roots`—through a separate early response path. But the ordinary prompt template at `md/requirements/authoring.md#section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/block@ec9e1a40d9ed` has no such marker, and `src/authoring/mod.rs#fn[initial_prompt_with_inputs]` supplies implementation roots only to the separate structural prompt. `tests/authoring_batch.rs#impl[Server]/fn[start]` selects ordinary `Behavior::Judgments` for the overlap test, whose assertions measure the ordinary request path. Thus the changed routing does not turn its overlap or peak assertions into structural-request observations. The other changed prompt context likewise does not alter the configuration obligations. The changed `tests/authoring_batch.rs#fn[a_denied_mandatory_input_aborts_only_its_assessment]` sets concurrency to 1 to serialize the denial case and makes no contrary concurrency observation.\n\nThe related definition `requirements.sdk.graph.running-criteria.validator` says a validator runs criteria against one borrowed domain and accumulates agent usage for the caller's operation; `requirements.sdk.graph.running-criteria.Validator.usage` similarly describes its usage accounting. Neither changes the authoring concurrency defaults or the overlap test, so they do not alter the conclusion. One premise remains too vague to verify: `tests/configuration.rs#fn[authoring_concurrency_defaults_overrides_and_invalid_values]` computes its expected Bedrock/OpenAI default using `available_parallelism().map(...).unwrap_or(1)`, but does not establish that the unavailable-CPU fallback branch actually ran. The current inputs leave that uncertainty unresolved and provide no concrete evidence invalidating the other grounds.",
   "references": "739e9a074600ad464f186d18af25d617318c9d9f97fcb104c8afbca85a088c80",
   "inputs": [
     {
@@ -17,51 +17,6 @@
         "for Bedrock and OpenAI, falling back to one when that count is unavailable, and to one for",
         "Ollama. A configured value MUST override the default for each backend; zero",
         "MUST be rejected as invalid configuration.",
-        "",
-        "Batch authoring MUST use asynchronous tasks on a runtime with a fixed worker",
-        "thread pool. The number of assessments running at once MUST NOT exceed the",
-        "selected concurrency. Each assessment MUST retain its own model conversation and",
-        "usage record. Transient provider failures, including throttling, MUST be",
-        "retried within the affected assessment under",
-        "{cite}`requirements.authoring.provider_backoff`; every other provider error MUST",
-        "be reported through the ordinary assessment-failure path.",
-        ":::"
-      ]
-    },
-    {
-      "requirements": "requirements.authoring.provider_backoff",
-      "matches": [
-        "requirements.authoring.provider_backoff"
-      ],
-      "text": [
-        ":::{req} provider_backoff",
-        "When a provider reports a transient failure, the harness MUST wait and retry",
-        "the same completion request. Transient failures are throttling, reported",
-        "through HTTP 429 or a Bedrock `ThrottlingException`; temporary unavailability,",
-        "reported through HTTP 500, 502, 503, or 504 or a Bedrock",
-        "`ServiceUnavailableException`, `InternalServerException`, or",
-        "`ModelNotReadyException`; and a request with no response after ten minutes,",
-        "which the harness MUST abandon. The retry MUST retain its prompt, history,",
-        "tools, and pending inputs. It MUST NOT",
-        "restart the assessment or repeat already completed tool calls. A permanent",
-        "input/context-length error, authentication failure, or invalid request MUST",
-        "remain an error; mentioning tokens in an error message alone MUST NOT trigger",
-        "retries.",
-        "",
-        "The backoff window MUST start at one second and double after each consecutive",
-        "transient failure, up to sixty seconds. Each delay MUST be randomly selected",
-        "between half and all of that window to spread parallel retries. An available",
-        "provider `Retry-After` value, in seconds or HTTP-date form, MUST be honored as a",
-        "minimum delay even when longer than the window. A successful response MUST reset",
-        "backoff for the next completion request, and interruption MUST cancel both the",
-        "wait and further retries.",
-        "",
-        "Each attempt MUST count toward the assessment totals under {cite}`requirements.authoring.usage_requests`.",
-        "Hidden SDK retries MUST remain disabled so the harness can account for attempts.",
-        "Transient retries MUST NOT be reported as finished judgments or terminal",
-        "assessment errors while recovery is still in progress. Pending inputs MUST be",
-        "recorded as evidence only after the request succeeds.",
-        "{cite}`requirements.authoring.provider` {cite}`requirements.authoring.delivered_inputs`",
         ":::"
       ]
     },
@@ -82,18 +37,18 @@
     },
     {
       "file": "src/config.rs",
-      "item": "",
-      "hash": "e7149a953699fcb78d559a0e4ebc3cc81c8afe0720452ac54890f714f0f81966"
+      "item": "struct[UserAuthoringConfig]",
+      "hash": "d2e5b7da032551910106c5024d9b6a286b1603c0268a63b9a2b851fe3330153b"
     },
     {
       "file": "src/config.rs",
-      "item": "impl[ResolvedAuthoringConfig]",
-      "hash": "bdf1c7bb796500888213ebf7d7cc8ea401b71236049c839c7bb20816f2acefd9"
+      "item": "struct[WorkspaceAuthoringConfig]",
+      "hash": "dc77877aa0ec14ccc3722764dc03c147573d21c90195f6398c6ccae78ce104c5"
     },
     {
-      "file": "src/authoring/mod.rs",
-      "item": "fn[prepare_assessment]",
-      "hash": "e1e59e84c56baec12811d43fc72c72e63272789e89fb729811e1130bdab9b57e"
+      "file": "src/config.rs",
+      "item": "fn[resolve_authoring_with_workspace_from]",
+      "hash": "78f64359f19af54cb5323bbe810082cbe8ccf6e628ae840ff81adca43e22c159"
     },
     {
       "file": "src/config.rs",
@@ -101,24 +56,19 @@
       "hash": "d35e71f241a60ccf9263c1850d13d303b209ec1a1bf42ae496c3257c32ecf316"
     },
     {
-      "file": "src/authoring/mod.rs",
-      "item": "fn[configured_record]",
-      "hash": "cf3a138880e37cef097fc6da3854eddfa089d544cbe9579bca72785d53db3415"
+      "file": "src/authoring/batch.rs",
+      "item": "fn[finish_corrections]",
+      "hash": "09012b48a3b1b346f57f7c9c3e60aaba3137af3f4fb72fafccb0722e961d7b30"
     },
     {
       "file": "src/authoring/mod.rs",
-      "item": "fn[configured_assessment]",
-      "hash": "a3de048fee2e0d4cc10a6f8c8312d395b2c183ccca14d07a3fb1a80c692cb805"
+      "item": "fn[prepare_assessment]",
+      "hash": "e1e59e84c56baec12811d43fc72c72e63272789e89fb729811e1130bdab9b57e"
     },
     {
-      "file": "src/authoring/mod.rs",
-      "item": "struct[PendingAssessment]",
-      "hash": "7202a36a84b59542618f3a532d36de380266c8389845e71cec9d6e55737b3b6f"
-    },
-    {
-      "file": "src/authoring/mod.rs",
-      "item": "fn[assess_subject]",
-      "hash": "4ff73543be1c65a416e8c5e5311734b2e4fb6214910be344456473f205cb9272"
+      "file": "src/authoring/batch.rs",
+      "item": "fn[run_batch]",
+      "hash": "8ae584199cced3928414316a60300e5e8538bd5621da92698175e29a91f07c76"
     },
     {
       "file": "tests/authoring_batch.rs",
@@ -128,7 +78,7 @@
     {
       "file": "tests/authoring_batch.rs",
       "item": "fn[batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inputs]",
-      "hash": "ab3be0beda9073fe769cf9965c6d6a3daac6d65614e3b147d04efc3e9ad76536"
+      "hash": "cebf595b0ec497a9e48606ebaef6e591a722fc1dee92342d3906640bbbd01f69"
     },
     {
       "file": "tests/authoring_batch.rs",
@@ -138,12 +88,12 @@
     {
       "file": "tests/authoring_batch.rs",
       "item": "fn[concurrent_assessments_keep_their_own_continuing_histories]",
-      "hash": "3b2c3d51128f36eb4b7af67232316f5af8d25d7cde1dec2041ef8ac0a552fd79"
+      "hash": "cc3308dc144ae10055f8615bb9064880b73a1c55463aafce262b3cf72df299b7"
     },
     {
       "file": "tests/authoring_batch.rs",
       "item": "fn[throttled_assessment_retries_within_itself_while_others_proceed]",
-      "hash": "382860091c66388b65e93d42952ca1487224ee109a401c28b6b33da5e6e009e2"
+      "hash": "e9bf5dc29f6c2ce7665fe9a80aa6afc1a2e682d907ce57611860949f633890c8"
     },
     {
       "file": "tests/authoring_batch.rs",
@@ -158,7 +108,7 @@
     {
       "file": "tests/authoring_batch.rs",
       "item": "fn[a_denied_mandatory_input_aborts_only_its_assessment]",
-      "hash": "d9157619c97e291b1a269126850be87ca2eb863d5890aed80ad4fa1e462a7374"
+      "hash": "2201d0d67161afcfcb2c62b403f49cf346227e8e88621daa96f574958ef87062"
     },
     {
       "file": "tests/configuration.rs",
@@ -178,12 +128,7 @@
     {
       "file": "tests/authoring_batch.rs",
       "item": "fn[serve]",
-      "hash": "988cd5af01a2c820e6e9896c135042082ed3ecddb738353fa3ffc53758ed95ce"
-    },
-    {
-      "file": "tests/authoring_batch.rs",
-      "item": "impl[Server]/fn[start_with]",
-      "hash": "1b354fd94cb0193f19cb5a86ceadc69d382a437dc6847142cb4aa91e7ad2cefb"
+      "hash": "36ada66702a0cb406744ab792ac9bdcf265f5f2422011aaa2787205a087f92a7"
     },
     {
       "file": "tests/authoring_batch.rs",
@@ -191,9 +136,93 @@
       "hash": "4d78af6d1b47a120ad44b8b0f10754e62a53f5b64f47f79f9a4a8465b52659e5"
     },
     {
-      "file": "tests/authoring_batch.rs",
-      "item": "impl[Fixture]/fn[new]",
-      "hash": "4232a9d642af56c7f0602db994ae0c5ec034f0548d1eb34d695a9845328845c0"
+      "file": "src/authoring/mod.rs",
+      "item": "fn[initial_prompt_with_inputs]",
+      "hash": "82f9d6ea1db6a4bc1b3f724d35d4f17652febf4b37c862464f8b511a4dcbb9f5"
+    },
+    {
+      "file": "md/requirements/authoring.md",
+      "item": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/block@ec9e1a40d9ed",
+      "hash": "ec9e1a40d9ed078e3f08a86f7d4a91920536424693bdd60972d0f0c868cfa450"
+    },
+    {
+      "requirements": "requirements.authoring.concurrency.execution",
+      "matches": [
+        "requirements.authoring.concurrency.execution"
+      ],
+      "text": [
+        ":::{req} concurrency.execution",
+        "Batch authoring MUST use asynchronous tasks on a runtime with a fixed worker",
+        "thread pool. The number of assessments running at once MUST NOT exceed the",
+        "selected concurrency.",
+        ":::"
+      ]
+    },
+    {
+      "file": "md/requirements/authoring.md",
+      "item": "",
+      "hash": "7a10a1c55d2a05385f5f5dc6bb7923f447496a5c51f7b5fb73a674eadadb5c8f"
+    },
+    {
+      "file": "md/reference.md",
+      "item": "section[How%20it%20works]/section[Authoring%20evidence%20with%20a%20model]/paragraph@a49b789537ff",
+      "hash": "a49b789537ff87e85e0199c5d7c0dbc7ed187b574bbf2f9ff221dcac0ebaee63"
+    },
+    {
+      "file": "md/requirements/authoring.md",
+      "item": "section[Authoring%20evidence]",
+      "hash": "5542925a2d81b76b06e5a7d85bb74daf5fc68f25f2a4f662d9a98d3fbdeb9428"
+    },
+    {
+      "file": "md/requirements/authoring.md",
+      "item": "section[Authoring%20evidence]/section[Configuration]",
+      "hash": "55fa6cf00f23ebf95b40a5040904eee2ded4f352a5870fdb0b787ba1193e227b"
+    },
+    {
+      "requirements": "requirements.sdk.graph.running-criteria.Validator",
+      "matches": [
+        "requirements.sdk.graph.running-criteria.Validator"
+      ],
+      "text": [
+        ":::{req} Validator",
+        "",
+        "Each validator owns its usage counters and updates them through an exclusive borrow. The borrowed domain supplies the shared node identities, outline snapshots, and agent configuration under {cite}`requirements.sdk.validation-cache.cache`.",
+        "",
+        "```rust,ignore",
+        "pub struct Validator<'d, D: Domain> { /* private fields */ }",
+        "```",
+        ":::"
+      ]
+    },
+    {
+      "requirements": "requirements.sdk.graph.running-criteria.Validator.usage",
+      "matches": [
+        "requirements.sdk.graph.running-criteria.Validator.usage"
+      ],
+      "text": [
+        ":::{req} Validator.usage",
+        "",
+        "`usage()` returns the validator’s cumulative usage. Every agent call contributes its usage to the execution that invoked it, including calls that return an error. The validator adds that usage before `verify` or `refresh_evidence` returns, including on `Err`. Reusing current evidence adds no usage. Loading, checking, and storing evidence also leave the counters unchanged.",
+        "",
+        "For totals across validators that share a domain cache, see {cite}`requirements.sdk.validation-cache.usage`.",
+        "",
+        "```rust,ignore",
+        "impl<'d, D: Domain> Validator<'d, D> {",
+        "    pub fn usage(&self) -> &UsageStats;",
+        "}",
+        "```",
+        ":::"
+      ]
+    },
+    {
+      "definition": "requirements.sdk.graph.running-criteria.validator",
+      "text": [
+        ":::{definition} validator",
+        ":phrase: validator",
+        "",
+        "A *validator* runs criteria against one borrowed domain and accumulates agent usage for the caller's operation. The caller chooses the operation's scope by creating a validator and using it for one or more criteria.",
+        ":::"
+      ]
     }
   ],
   "review_context": {
@@ -371,14 +400,17 @@
       "structural": {
         "previous_judgment": true,
         "decision": "retained",
-        "rationale": "The prior success remains justified. I checked the changed current input, `src/main.rs#fn[main]`: authoring still constructs `tokio::runtime::Runtime::new()` and drives the authoring operation with `block_on`. That retains the fixed-worker runtime premise; the changed main body does not defeat it.\n\nThe concurrency and configuration premises also remain supported by the current bodies. `src/config.rs#struct[AuthoringConfig]` uses `Option<NonZeroUsize>` for the optional positive setting. `src/config.rs#impl[ResolvedAuthoringConfig]/fn[effective_concurrency]` prioritizes the configured value, otherwise uses available parallelism (falling back to one) for Bedrock and OpenAI, and one for Ollama. In `src/authoring/batch.rs#fn[assess_round]`, tasks are launched only while `tasks.len() < concurrency` and cancellation has not been signaled. The warm-up and cancellation controls can delay or stop launches, but do not increase that limit. Each task calls `prepare_assessment` with cloned domain and configuration. `src/authoring/mod.rs#fn[prepare_assessment]` starts a usage log for that assessment and proceeds through its own assessment call, consistent with the prior per-assessment state rationale.\n\nThe ordinary failure path remains visible in `src/authoring/batch.rs#fn[assess_round]`: task join errors and assessment errors are recorded in the batch failures and progress. The unchanged retry obligation remains `requirements.authoring.provider_backoff`; under the instruction to trust the previous judgment on its original facts, I retain its prior basis because no changed obligation or changed implementation input on retries was presented. No premise supporting the prior decision is invalidated by the changed main input."
+        "rationale": "Retain the prior success for `requirements.authoring.concurrency`. The current obligation is still optional positive concurrency in each named authoring configuration; backend-specific defaults when omitted; configured-value override; rejection of zero; and a bound on simultaneous assessments.\n\nThe current bodies continue to support each premise. `src/config.rs#struct[AuthoringConfig]` stores concurrency as `Option<NonZeroUsize>` with a serde default, and `src/config.rs#struct[UserAuthoringConfig]` and `src/config.rs#struct[WorkspaceAuthoringConfig]` each contain named configurations of that type. Thus omission is represented as `None`, while zero is invalid for the nonzero type. `src/config.rs#fn[resolve_authoring_with_workspace_from]` selects a named entry and carries its concurrency and backend into the resolved config. `src/config.rs#impl[ResolvedAuthoringConfig]/fn[effective_concurrency]` prefers that configured value; otherwise Bedrock and OpenAI use available logical parallelism with fallback one, and Ollama uses one.\n\n`src/authoring/batch.rs#fn[assess_round]` launches a task only while `tasks.len() < concurrency`, with one `prepare_assessment` per subject. `src/authoring/batch.rs#fn[finish_corrections]` sends retry rounds through the same bounded function. The current `src/authoring/batch.rs#fn[run_batch]` resolves the configuration, computes the effective concurrency, and passes the resolved configuration into that path. The current `src/main.rs#fn[main]` creates a Tokio runtime and drives authoring through it; this does not defeat the per-round task bound or the configured defaults.\n\nThe change information identifies `src/authoring/batch.rs#fn[run_batch]` as consulted context with no current or previous attachment roles, and gives only a secondary-input-only scope; no concrete changed secondary input is identified that alters configuration parsing, effective concurrency, or the bounded launch condition. Those premises remain supported by the current bodies. The prior aside about `requirements.authoring.provider_backoff` is too vague to verify from these concurrency sources and is unrelated to this conclusion; it is not relied upon."
       },
       "behavioral": {
         "previous_judgment": true,
         "decision": "retained",
-        "rationale": "I retain the previous judgment. The changed input does not invalidate the concurrency evidence the previous rationale relied on.\n\nIn the current body of `tests/authoring_batch.rs#fn[batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inputs]`, the batch still uses `Fixture::new(&server.endpoint, Some(2))`, then asserts both `requests.peak == 2` and `requests.first_pair_overlapped`. The setup still runs six assessments. The current helper `tests/authoring_batch.rs#fn[serve]` increments the in-flight count when a request arrives, waits for a second request before releasing the first when overlap is required, and keeps ordinary requests in flight for 40ms. `tests/authoring_batch.rs#impl[Server]/fn[start_with]` services accepted connections with workers. Thus the changed body still establishes that this configured batch actually overlaps assessments and observes the configured bound; the input edits elsewhere in the body do not remove or contradict those facts.\n\nThe other grounds remain present in the current sources: `tests/configuration.rs#fn[authoring_concurrency_defaults_overrides_and_invalid_values]` covers defaults, explicit overrides and invalid values; `tests/configuration.rs#fn[workspace_configurations_accept_validate_and_override_concurrency]` covers workspace configuration and precedence; `tests/configuration.rs#fn[backend_configuration_round_trips_without_materializing_defaults]` checks that serialization does not materialize a concurrency value; `tests/authoring_batch.rs#fn[ollama_batches_are_serial_by_default]` checks Ollama's serial default; `tests/authoring_batch.rs#fn[concurrent_assessments_keep_their_own_continuing_histories]` checks assessment-specific continuing histories; `tests/authoring_batch.rs#fn[throttled_assessment_retries_within_itself_while_others_proceed]` checks retry within the throttled assessment; and `tests/authoring_batch.rs#fn[failed_assessment_keeps_other_results_and_reports_failure]` checks the ordinary failure path. These obligations and attachments have no changed body or relationship reported here.\n\nOne previous premise remains too vague to verify from the stated evidence: that the unavailable-logical-CPU fallback cannot be forced in a test. The configuration tests mirror the fallback with `unwrap_or(1)`, but I cannot independently establish the untestability premise. No changed input bears on that premise, so it does not justify reversing the prior judgment."
+        "rationale": "I retain the prior positive judgment for `requirements.authoring.concurrency`. Its current obligation covers optional positive-integer configuration, the stated omitted defaults for Bedrock/OpenAI and Ollama, configured-value override, and rejecting zero; it states no exemption. The refining declaration `requirements.authoring.concurrency.execution` adds the observable simultaneous-assessment limit, while its fixed-worker-pool prescription is structural rather than an additional behavioral assertion this test review must establish.\n\nThe configuration tests still substantiate the defaults, override, and rejection obligations: `tests/configuration.rs#fn[authoring_concurrency_defaults_overrides_and_invalid_values]` checks all three backends, omitted-value resolution, configured value 7, and invalid values including zero; `tests/configuration.rs#fn[workspace_configurations_accept_validate_and_override_concurrency]` checks workspace overrides and omitted defaults across those backends and rejects the same invalid forms. `tests/configuration.rs#fn[backend_configuration_round_trips_without_materializing_defaults]` confirms omitted concurrency is not serialized as a materialized default. For observable use of the setting, `tests/authoring_batch.rs#fn[batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inputs]` configures 2 and asserts both that the first pair overlaps and peak in-flight requests equal 2; `tests/authoring_batch.rs#fn[ollama_batches_are_serial_by_default]` observes peak 1 for the Ollama default. The additional concurrency tests `tests/authoring_batch.rs#fn[throttled_assessment_retries_within_itself_while_others_proceed]` and `tests/authoring_batch.rs#fn[concurrent_assessments_keep_their_own_continuing_histories]` continue to exercise concurrency behavior without changing this requirement’s configuration obligations.\n\nThe changed secondary context does not defeat the prior overlap-test premise. Current `tests/authoring_batch.rs#fn[serve]` does route tracking and structural requests—and prompts containing `# Review roots`—through a separate early response path. But the ordinary prompt template at `md/requirements/authoring.md#section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/block@ec9e1a40d9ed` has no such marker, and `src/authoring/mod.rs#fn[initial_prompt_with_inputs]` supplies implementation roots only to the separate structural prompt. `tests/authoring_batch.rs#impl[Server]/fn[start]` selects ordinary `Behavior::Judgments` for the overlap test, whose assertions measure the ordinary request path. Thus the changed routing does not turn its overlap or peak assertions into structural-request observations. The other changed prompt context likewise does not alter the configuration obligations. The changed `tests/authoring_batch.rs#fn[a_denied_mandatory_input_aborts_only_its_assessment]` sets concurrency to 1 to serialize the denial case and makes no contrary concurrency observation.\n\nThe related definition `requirements.sdk.graph.running-criteria.validator` says a validator runs criteria against one borrowed domain and accumulates agent usage for the caller's operation; `requirements.sdk.graph.running-criteria.Validator.usage` similarly describes its usage accounting. Neither changes the authoring concurrency defaults or the overlap test, so they do not alter the conclusion. One premise remains too vague to verify: `tests/configuration.rs#fn[authoring_concurrency_defaults_overrides_and_invalid_values]` computes its expected Bedrock/OpenAI default using `available_parallelism().map(...).unwrap_or(1)`, but does not establish that the unavailable-CPU fallback branch actually ran. The current inputs leave that uncertainty unresolved and provide no concrete evidence invalidating the other grounds."
       }
-    }
+    },
+    "reused": [
+      "structural"
+    ]
   },
   "dependencies": [
     {
@@ -399,18 +431,7 @@
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "720e2c81849d7dc39f86f306c93aa2da4847c0edc6309753a52c4878e4ba2851"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Requirement": "requirements.authoring.provider_backoff"
-        },
-        {
-          "scheme": "habeas-input-v1",
-          "value": "094a1c1082cd15150a46703d3d023eebf82dbd16058264f9b17254777e7c21b0"
+          "value": "b32d97f8c4242171486acadee67fcaa09a85ff25d0c4d648e42804d5b76fda3b"
         }
       ]
     },
@@ -473,12 +494,12 @@
               "scheme": "repo",
               "location": "src/config.rs"
             },
-            "selector": ""
+            "selector": "struct[UserAuthoringConfig]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "7aa6097491e40bfd6f7ecdc336b38df737b0905a882b2161f28719f1b6a3c9e0"
+          "value": "d2e5b7da032551910106c5024d9b6a286b1603c0268a63b9a2b851fe3330153b"
         }
       ]
     },
@@ -490,12 +511,12 @@
               "scheme": "repo",
               "location": "src/config.rs"
             },
-            "selector": "impl[ResolvedAuthoringConfig]"
+            "selector": "struct[WorkspaceAuthoringConfig]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "3bffa69c308f25edd17ba102160a51a2742247ba2b484b5298334448116e79c2"
+          "value": "dc77877aa0ec14ccc3722764dc03c147573d21c90195f6398c6ccae78ce104c5"
         }
       ]
     },
@@ -505,14 +526,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "src/authoring/mod.rs"
+              "location": "src/config.rs"
             },
-            "selector": "fn[prepare_assessment]"
+            "selector": "fn[resolve_authoring_with_workspace_from]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "e1e59e84c56baec12811d43fc72c72e63272789e89fb729811e1130bdab9b57e"
+          "value": "78f64359f19af54cb5323bbe810082cbe8ccf6e628ae840ff81adca43e22c159"
         }
       ]
     },
@@ -539,14 +560,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "src/authoring/mod.rs"
+              "location": "src/authoring/batch.rs"
             },
-            "selector": "fn[configured_record]"
+            "selector": "fn[finish_corrections]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "cf3a138880e37cef097fc6da3854eddfa089d544cbe9579bca72785d53db3415"
+          "value": "09012b48a3b1b346f57f7c9c3e60aaba3137af3f4fb72fafccb0722e961d7b30"
         }
       ]
     },
@@ -558,12 +579,12 @@
               "scheme": "repo",
               "location": "src/authoring/mod.rs"
             },
-            "selector": "fn[configured_assessment]"
+            "selector": "fn[prepare_assessment]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "a3de048fee2e0d4cc10a6f8c8312d395b2c183ccca14d07a3fb1a80c692cb805"
+          "value": "e1e59e84c56baec12811d43fc72c72e63272789e89fb729811e1130bdab9b57e"
         }
       ]
     },
@@ -573,31 +594,62 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "src/authoring/mod.rs"
+              "location": "src/authoring/batch.rs"
             },
-            "selector": "struct[PendingAssessment]"
+            "selector": "fn[run_batch]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "7202a36a84b59542618f3a532d36de380266c8389845e71cec9d6e55737b3b6f"
+          "value": "8ae584199cced3928414316a60300e5e8538bd5621da92698175e29a91f07c76"
         }
       ]
     },
     {
-      "Node": [
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.concurrency"
+        },
+        "Implements",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "5b3aa41dea767f89be8e1c5c008712b936337c241c6459c0e1b06140caaed8d4"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
         {
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "src/authoring/mod.rs"
+              "location": "src/authoring/batch.rs"
             },
-            "selector": "fn[assess_subject]"
+            "selector": "fn[run_batch]"
           }
         },
+        "Cites",
         {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "4ff73543be1c65a416e8c5e5311734b2e4fb6214910be344456473f205cb9272"
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/batch.rs"
+            },
+            "selector": "fn[run_batch]"
+          }
+        },
+        "Acknowledges",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
         }
       ]
     },
@@ -631,7 +683,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "ab3be0beda9073fe769cf9965c6d6a3daac6d65614e3b147d04efc3e9ad76536"
+          "value": "cebf595b0ec497a9e48606ebaef6e591a722fc1dee92342d3906640bbbd01f69"
         }
       ]
     },
@@ -665,7 +717,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "3b2c3d51128f36eb4b7af67232316f5af8d25d7cde1dec2041ef8ac0a552fd79"
+          "value": "cc3308dc144ae10055f8615bb9064880b73a1c55463aafce262b3cf72df299b7"
         }
       ]
     },
@@ -682,7 +734,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "382860091c66388b65e93d42952ca1487224ee109a401c28b6b33da5e6e009e2"
+          "value": "e9bf5dc29f6c2ce7665fe9a80aa6afc1a2e682d907ce57611860949f633890c8"
         }
       ]
     },
@@ -733,7 +785,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "d9157619c97e291b1a269126850be87ca2eb863d5890aed80ad4fa1e462a7374"
+          "value": "2201d0d67161afcfcb2c62b403f49cf346227e8e88621daa96f574958ef87062"
         }
       ]
     },
@@ -801,24 +853,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "988cd5af01a2c820e6e9896c135042082ed3ecddb738353fa3ffc53758ed95ce"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "tests/authoring_batch.rs"
-            },
-            "selector": "impl[Server]/fn[start_with]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "1b354fd94cb0193f19cb5a86ceadc69d382a437dc6847142cb4aa91e7ad2cefb"
+          "value": "36ada66702a0cb406744ab792ac9bdcf265f5f2422011aaa2787205a087f92a7"
         }
       ]
     },
@@ -845,14 +880,239 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "tests/authoring_batch.rs"
+              "location": "src/authoring/mod.rs"
             },
-            "selector": "impl[Fixture]/fn[new]"
+            "selector": "fn[initial_prompt_with_inputs]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "4232a9d642af56c7f0602db994ae0c5ec034f0548d1eb34d695a9845328845c0"
+          "value": "82f9d6ea1db6a4bc1b3f724d35d4f17652febf4b37c862464f8b511a4dcbb9f5"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/authoring.md"
+            },
+            "selector": "section[Authoring%20evidence]/section[Initial%20prompt]/section[Prompt%20template]/block@b0c513412b50/block@ec9e1a40d9ed"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "ec9e1a40d9ed078e3f08a86f7d4a91920536424693bdd60972d0f0c868cfa450"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.authoring.concurrency.execution"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "5b5ed7243b2cc3eed90d172c15cd930fc03bd51ecb17b90d1343b73c4253aecd"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.concurrency"
+        },
+        "Tests",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "af34a071d15844a069eee02a16102ee8f11271c08d0fd031167adadffc06eb9f"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.concurrency"
+        },
+        "Mandatory",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "9f5e07ab29e981ff61d0d41d093e847f386fd6208001462af6edc04c6e529b81"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.concurrency.execution"
+        },
+        "Tests",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "01e684a7777fd1d58cf8b939fce8dc4079c121455356dbf0481ccee7738b72d2"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.concurrency.execution"
+        },
+        "Implements",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "ebca77f1b02515fa8af928c3afdeead43839a8ab470003c3a9e64db0805c4c10"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/authoring.md"
+            },
+            "selector": ""
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "0493fa3b0a8da636d4c0b5258d6e8c0d0ac4654dabd96b25e5825c0e3faf3ab3"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.concurrency"
+        },
+        "Cites",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "17e48f3ad0320357356fa04f3a95c10349625bbc808da8c973daeb12405e9c03"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/reference.md"
+            },
+            "selector": "section[How%20it%20works]/section[Authoring%20evidence%20with%20a%20model]/paragraph@a49b789537ff"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "a49b789537ff87e85e0199c5d7c0dbc7ed187b574bbf2f9ff221dcac0ebaee63"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.concurrency"
+        },
+        "Acknowledges",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.concurrency"
+        },
+        "AcknowledgedGap",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.concurrency"
+        },
+        "ContainsFixme",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/authoring.md"
+            },
+            "selector": "section[Authoring%20evidence]"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "8aa3afa24e8686427a7d90ab0583b9a104e87c38f19fcb435f9bc8639d2de1c4"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/authoring.md"
+            },
+            "selector": "section[Authoring%20evidence]/section[Configuration]"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "79020fd83751d16eabbf3d2359189b1ef4200b1a9f808a2918a3ee6b7f913b76"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.running-criteria.Validator"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "4392bfe8ff4fe5cd05462058d45e086e0a128514e55af0934c20de399cf3db02"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.sdk.graph.running-criteria.Validator.usage"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "18b7497e2bbb9b551446ecc95ce681171f9d5ccd9f6b5b8f9355c21c876de805"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Definition": "requirements.sdk.graph.running-criteria.validator"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "fccf7e4f4b7ad677067e7080c8396e547eb9e4b73d0a9455f6c5df4648d200a6"
         }
       ]
     }
@@ -860,7 +1120,7 @@
   "format_version": 3,
   "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "0e02ff1b48d4eaa5839d8d4cc64f844de08db6fc2ee84e3b2fca0e727134562d",
-    "behavioral": "30ff2b4109f67ac486207c23ba25e8c600286270f94d09fc01772ae6b67e9004"
+    "structural": "192b7ad6a308fddd7c924d3f652d78b5b8327e409b9387ef829d8786c1d7fcd1",
+    "behavioral": "bb9f728cd07f5a2590f1bede6239e049f269c37a9182374a89c7b00aff5f872c"
   }
 }

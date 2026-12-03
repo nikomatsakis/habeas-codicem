@@ -21,6 +21,9 @@ struct Requests {
     structural_requests: Vec<Value>,
     active: usize,
     peak: usize,
+    // Keep an assessment active between tool requests and provider retries.
+    assessments: std::collections::BTreeSet<String>,
+    assessment_peak: usize,
     first_pair_overlapped: bool,
     observed_source: Option<PathBuf>,
     source_snapshots: Vec<(String, String)>,
@@ -40,6 +43,7 @@ enum Behavior {
     },
     #[cfg_attr(not(unix), allow(dead_code))]
     MixedJudgments,
+    FalseOnly,
     #[cfg_attr(not(unix), allow(dead_code))]
     WaitAfterFirst,
     /// The subject's first request is throttled with HTTP 429.
@@ -51,6 +55,7 @@ enum Behavior {
     /// Hold the three post-warmup requirement requests until all arrive.
     WarmupBarrier,
     ReadEachSubject,
+    ReadGithubTwice,
     RepairReferences {
         file: &'static str,
         selector: &'static str,
@@ -189,12 +194,15 @@ fn serve(
         let result = if system.starts_with("Does each tracking issue") {
             json!([{"issue":"example/queue#125","related":true,"rationale":"Tracks the zero-capacity gap."}])
         } else {
-            requests
-                .0
-                .lock()
-                .unwrap()
-                .structural_requests
-                .push(request.clone());
+            let mut state = requests.0.lock().unwrap();
+            if let Some(subject) = prompt
+                .lines()
+                .find_map(|line| line.strip_prefix("Subject: "))
+            {
+                state.assessments.insert(subject.to_owned());
+                state.assessment_peak = state.assessment_peak.max(state.assessments.len());
+            }
+            state.structural_requests.push(request.clone());
             json!({"status":"success","rationale":"Structural review complete."})
         };
         let body = json!({"model":"fixture-model","created_at":"2026-01-01T00:00:00Z","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"submit_result","arguments":{"result":result}}}]},"done":true,"done_reason":"stop","prompt_eval_count":0,"eval_count":0}).to_string();
@@ -234,6 +242,8 @@ fn serve(
     let first_request = state.subjects.len() == 1;
     state.active += 1;
     state.peak = state.peak.max(state.active);
+    state.assessments.insert(subject.clone());
+    state.assessment_peak = state.assessment_peak.max(state.assessments.len());
     arrived.notify_all();
     if require_overlap && state.subjects.len() == 1 {
         let (next, _) = arrived
@@ -306,20 +316,26 @@ fn serve(
         || (matches!(behavior, Behavior::MixedJudgments)
             && subject == "example requirements.alpha_case");
     let determination = match (behavior, subject.as_str()) {
-        (Behavior::MixedJudgments, "requirement requirements.alpha") => json!(false),
+        (Behavior::MixedJudgments | Behavior::FalseOnly, "requirement requirements.alpha") => {
+            json!(false)
+        }
+        (Behavior::FalseOnly, "requirement requirements.beta") => json!(false),
         (Behavior::WaitAfterFirst, _) => json!(false),
         (Behavior::MixedJudgments, "requirement requirements.beta") => json!({"FIXME": ["#123"]}),
         (Behavior::ClosedIssueIsFalse, _) if prompt.contains("\"state\": \"closed\"") => {
             json!(false)
         }
         (Behavior::ClosedIssueIsFalse, _)
-            if system.contains("Revisit the recorded acknowledged gaps") =>
+            if system.contains("Trust the previous judgment")
+                && common::precedent(&prompt)["previous_judgment"]
+                    .get("FIXME")
+                    .is_some() =>
         {
-            json!({"FIXME":["example/queue#125"]})
+            common::precedent(&prompt)["previous_judgment"].clone()
         }
         _ => json!(true),
     };
-    let rationale = if matches!(behavior, Behavior::MixedJudgments)
+    let rationale = if matches!(behavior, Behavior::MixedJudgments | Behavior::FalseOnly)
         && subject == "requirement requirements.alpha"
     {
         "Fixture false rationale:\n\n- The implementation omits a boundary case.\n- Add an assertion for that case.".to_owned()
@@ -365,6 +381,16 @@ fn serve(
             )
         };
         json!({"model":"fixture-model","created_at":"2026-01-01T00:00:00Z","message":{"role":"assistant","content":"","tool_calls":[{"id":"fixture","type":"function","function":{"name":name,"arguments":arguments}}]},"done":true,"done_reason":"stop","prompt_eval_count":11,"eval_count":7})
+    } else if matches!(behavior, Behavior::ReadGithubTwice) && previous < 2 {
+        json!({
+            "model":"fixture-model", "created_at":"2026-01-01T00:00:00Z",
+            "message":{"role":"assistant", "content":"", "tool_calls":[{
+                "id":format!("github-{previous}"), "type":"function", "function":{
+                    "name":"github", "arguments":{"issue":"example/queue#125"}
+                }
+            }]},
+            "done":true, "done_reason":"stop", "prompt_eval_count":11, "eval_count":7
+        })
     } else if first_for_subject && matches!(behavior, Behavior::ReadEachSubject) {
         let name = subject.rsplit('.').next().unwrap();
         json!({
@@ -437,6 +463,16 @@ fn serve(
     }
     state.timeline[position].2 = Some(Instant::now());
     state.active -= 1;
+    let submitted = response["message"]["tool_calls"]
+        .as_array()
+        .is_some_and(|calls| {
+            calls
+                .iter()
+                .any(|call| call["function"]["name"] == "submit_result")
+        });
+    if failed || (!throttled && submitted) {
+        assert!(state.assessments.remove(&subject));
+    }
 }
 
 // {cite}`habeas:util`
@@ -620,6 +656,18 @@ raise SystemExit(process.returncode if process.returncode >= 0 else 128 - proces
     }
 }
 
+// {test}`requirements.authoring.assessment_kind.fixme`
+// {test}`requirements.authoring.batch.isolation`
+// {test}`requirements.authoring.usage_storage.destination`
+// {test}`requirements.authoring.batch.cleanup`
+// {test}`requirements.authoring.concurrency.execution`
+// {test}`requirements.authoring.concurrency.isolation`
+// {test}`requirements.authoring.persistence.outcomes`
+// {test}`requirements.authoring.refresh.current`
+// {test}`requirements.authoring.refresh.force`
+// {test}`requirements.authoring.refresh.no_work`
+// {test}`requirements.authoring.refresh.reporting`
+// {test}`requirements.authoring.reporting.stability`
 // {test}`requirements.authoring.assessment_kind.current_criterion`
 // {test}`requirements.authoring.batch`
 // {test}`requirements.authoring.concurrency`
@@ -693,11 +741,9 @@ fn batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inp
         .collect::<Vec<_>>();
     assessed.sort();
     assert_eq!(recorded, assessed);
-    assert!(
-        usage
-            .iter()
-            .all(|run| run["outcome"] == "completed" && run["evidence_written"] == true)
-    );
+    assert!(usage.iter().all(|run| run["outcome"] == "completed"
+        && run["evidence_written"] == true
+        && run["evidence_output"] == "file"));
     {
         let requests = server.requests.0.lock().unwrap();
         assert_eq!(
@@ -840,8 +886,20 @@ fn batch_fills_evidence_preserves_current_records_and_reauthors_only_changed_inp
     );
     assert_ne!(fixture.evidence("requirements.beta"), beta);
     assert_eq!(fixture.evidence("requirements.beta")["determination"], true);
+    for criterion in ["structural", "behavioral"] {
+        assert_eq!(
+            fixture.evidence("requirements.beta")["review_context"]["fresh"][criterion],
+            "Fresh assessment requested."
+        );
+    }
+    let state = server.requests.0.lock().unwrap();
+    let request = &state.conversations.last().unwrap().1;
+    let system = request["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("Form an independent judgment"));
+    assert!(!system.contains("Trust the previous judgment"));
 }
 
+// {test}`requirements.authoring.concurrency.execution`
 // {test}`requirements.authoring.concurrency`
 // {test}`requirements.authoring.batch`
 #[test]
@@ -858,6 +916,9 @@ fn ollama_batches_are_serial_by_default() {
     assert_eq!(server.requests.0.lock().unwrap().peak, 1);
 }
 
+// {test}`requirements.authoring.prompt_parts`
+// {test}`requirements.authoring.batch.isolation`
+// {test}`requirements.authoring.concurrency.isolation`
 // {test}`requirements.authoring.concurrency`
 #[test]
 // {test}`requirements.authoring.batch`
@@ -884,7 +945,21 @@ fn concurrent_assessments_keep_their_own_continuing_histories() {
             .map(|(_, r)| &r["messages"])
             .collect();
         assert_eq!(requests.len(), 2);
+        for request in &requests {
+            let messages = request.as_array().unwrap();
+            assert_eq!(messages.iter().filter(|m| m["role"] == "user").count(), 1);
+            for foreign in state.subjects.iter().filter(|other| *other != subject) {
+                assert!(
+                    !messages[1]["content"]
+                        .to_string()
+                        .contains(&format!("Subject: {foreign}"))
+                );
+            }
+        }
         let first = requests[0].as_array().unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0]["role"], "system");
+        assert_eq!(first[1]["role"], "user");
         let second = requests[1].as_array().unwrap();
         assert_eq!(&second[..first.len()], first);
         let continuation = &second[first.len()..];
@@ -907,6 +982,10 @@ fn concurrent_assessments_keep_their_own_continuing_histories() {
     }
 }
 
+// {test}`requirements.authoring.provider_backoff.accounting`
+// {test}`requirements.authoring.concurrency.execution`
+// {test}`requirements.authoring.concurrency.failures`
+// {test}`requirements.authoring.concurrency.isolation`
 // {test}`requirements.authoring.concurrency`
 // {test}`requirements.authoring.usage_requests.failures`
 #[test]
@@ -934,7 +1013,11 @@ fn throttled_assessment_retries_within_itself_while_others_proceed() {
             .count(),
         2
     );
-    assert!(server.requests.0.lock().unwrap().peak <= 2);
+    {
+        let state = server.requests.0.lock().unwrap();
+        assert!(state.assessment_peak <= 2);
+        assert!(state.assessments.is_empty());
+    }
     assert_eq!(
         fixture.evidence("requirements.alpha")["determination"],
         true
@@ -965,6 +1048,11 @@ fn throttled_assessment_retries_within_itself_while_others_proceed() {
     );
 }
 
+// {test}`requirements.authoring.batch.isolation`
+// {test}`requirements.authoring.batch.outcomes`
+// {test}`requirements.authoring.concurrency.failures`
+// {test}`requirements.authoring.progress.terminal`
+// {test}`requirements.authoring.reporting.stability`
 // {test}`requirements.authoring.concurrency`
 // {test}`requirements.authoring.batch`
 // {test}`requirements.authoring.reporting`
@@ -1034,6 +1122,9 @@ fn failed_assessment_keeps_other_results_and_reports_failure() {
     );
 }
 
+// {test}`requirements.authoring.refresh.reporting`
+// {test}`requirements.authoring.batch.outcomes`
+// {test}`requirements.authoring.progress.terminal`
 // {test}`requirements.authoring.batch`
 #[test]
 fn batch_reports_every_independent_connection_failure() {
@@ -1072,6 +1163,14 @@ fn batch_reports_every_independent_connection_failure() {
     );
 }
 
+// {test}`requirements.authoring.refresh.reporting`
+// {test}`requirements.authoring.batch.isolation`
+// {test}`requirements.authoring.batch.outcomes`
+// {test}`requirements.authoring.persistence.outcomes`
+// {test}`requirements.authoring.progress.inspection`
+// {test}`requirements.authoring.progress.lifecycle`
+// {test}`requirements.authoring.progress.terminal`
+// {test}`requirements.authoring.reporting.verbose`
 // {test}`requirements.authoring.progress`
 // {test}`requirements.authoring.persistence`
 // {test}`requirements.authoring.batch`
@@ -1085,6 +1184,14 @@ fn terminal_progress_distinguishes_judgments_from_authoring_errors() {
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(server.subjects().len(), 6);
     let terminal = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        terminal.match_indices("Authoring").any(|(index, _)| {
+            let screen = final_screen(&output.stderr[..index + "Authoring".len()]);
+            screen.contains("requirements.alpha: false") && screen.contains("Authoring")
+        }),
+        "report was not retained above active progress: {terminal}"
+    );
+
     assert!(terminal.contains('\x1b'), "no terminal redraw: {terminal}");
     assert!(
         !regex::Regex::new(r"\x1b\[[0-9;]*m")
@@ -1166,6 +1273,11 @@ fn terminal_progress_distinguishes_judgments_from_authoring_errors() {
     );
 }
 
+// {test}`requirements.authoring.refresh.reporting`
+// {test}`requirements.authoring.batch.outcomes`
+// {test}`requirements.authoring.progress.terminal`
+// {test}`requirements.authoring.reporting.stability`
+// {test}`requirements.authoring.reporting.verbose`
 // {test}`requirements.authoring.reporting`
 // {test}`requirements.authoring.progress`
 // {test}`requirements.authoring.batch`
@@ -1182,6 +1294,21 @@ fn batch_reports_false_rationales_only_when_verbose() {
         let output = fixture.run(&args);
         assert!(!output.status.success(), "{output:?}");
         assert_eq!(server.subjects().len(), 6);
+        for name in ["alpha", "beta", "gamma", "delta", "gamma_case"] {
+            assert!(
+                fixture
+                    .project
+                    .join(format!("evidence/requirements.{name}.json"))
+                    .is_file()
+            );
+            assert!(fixture.evidence(&format!("requirements.{name}"))["rationale"].is_string());
+        }
+        assert!(
+            !fixture
+                .project
+                .join("evidence/requirements.alpha_case.json")
+                .exists()
+        );
         let diagnostics = String::from_utf8_lossy(&output.stderr);
         assert!(!diagnostics.contains('\x1b'), "{diagnostics}");
         assert!(!diagnostics.contains(": true (usage:"), "{diagnostics}");
@@ -1215,6 +1342,9 @@ fn batch_reports_false_rationales_only_when_verbose() {
     }
 }
 
+// {test}`requirements.authoring.refresh.reporting`
+// {test}`requirements.authoring.progress.lifecycle`
+// {test}`requirements.authoring.reporting.verbose`
 // {test}`requirements.authoring.reporting`
 // {test}`requirements.authoring.progress`
 #[cfg(unix)]
@@ -1226,6 +1356,14 @@ fn verbose_false_rationale_is_readable_above_terminal_progress() {
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(server.subjects().len(), 6);
     let terminal = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        terminal.match_indices("Authoring").any(|(index, _)| {
+            let screen = final_screen(&output.stderr[..index + "Authoring".len()]);
+            screen.contains("Fixture false rationale") && screen.contains("Authoring")
+        }),
+        "report was not retained above active progress: {terminal}"
+    );
+
     let escape = regex::Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").unwrap();
     let plain = escape.replace_all(&terminal, "").replace('\r', "");
     let rationale = fixture.evidence("requirements.alpha")["rationale"]
@@ -1243,9 +1381,10 @@ fn verbose_false_rationale_is_readable_above_terminal_progress() {
     );
 }
 
+// {test}`requirements.authoring.refresh.reporting`
+// {test}`requirements.authoring.progress.terminal`
 // {test}`requirements.authoring.progress`
 // {test}`requirements.authoring.batch`
-// {test}`requirements.references.rust_item_coverage`
 #[cfg(unix)]
 #[test]
 fn dumb_terminal_keeps_plain_batch_diagnostics() {
@@ -1338,6 +1477,10 @@ fn dumb_terminal_keeps_plain_batch_diagnostics() {
     assert_eq!(server.subjects().len(), 6);
 }
 
+// {test}`requirements.authoring.usage_storage.destination`
+// {test}`requirements.authoring.batch.interruption`
+// {test}`requirements.authoring.corrections.apply.interruption`
+// {test}`requirements.authoring.progress.lifecycle`
 // {test}`requirements.authoring.progress`
 // {test}`requirements.authoring.usage_storage`
 // {test}`requirements.authoring.batch`
@@ -1494,6 +1637,8 @@ fn a_denied_read_returns_an_error_and_its_assessment_continues() {
     );
 }
 
+// {test}`requirements.authoring.batch.isolation`
+// {test}`requirements.authoring.batch.outcomes`
 // {test}`requirements.authoring.batch`
 // {test}`requirements.authoring.concurrency`
 // {test}`requirements.authoring.read_denial.mandatory`
@@ -1527,6 +1672,18 @@ fn a_denied_mandatory_input_aborts_only_its_assessment() {
     let diagnostic = String::from_utf8_lossy(&output.stderr);
     assert!(diagnostic.contains("private.txt"), "{diagnostic}");
     assert!(diagnostic.contains("excluded"), "{diagnostic}");
+    assert!(
+        server
+            .requests
+            .0
+            .lock()
+            .unwrap()
+            .structural_requests
+            .iter()
+            .all(|request| !request
+                .to_string()
+                .contains("requirement requirements.alpha"))
+    );
     // It made no request; the others ran and kept their evidence.
     let subjects = server.subjects();
     assert!(
@@ -1545,6 +1702,8 @@ fn a_denied_mandatory_input_aborts_only_its_assessment() {
         "requirements.alpha_case",
         "requirements.beta",
         "requirements.gamma",
+        "requirements.delta",
+        "requirements.gamma_case",
     ] {
         assert_eq!(fixture.evidence(name)["determination"], true, "{name}");
     }
@@ -1594,6 +1753,11 @@ fn an_untracked_mandatory_input_can_be_authored() {
     assert!(!server.subjects().is_empty());
 }
 
+// {test}`requirements.authoring.progress.terminal`
+// {test}`requirements.authoring.refresh.current`
+// {test}`requirements.authoring.refresh.force`
+// {test}`requirements.authoring.refresh.reporting`
+// {test}`requirements.authoring.stale_reassessment.retention`
 // {test}`requirements.authoring.batch`
 // {test}`requirements.ci.determination`
 // {test}`requirements.authoring.refresh`
@@ -1685,8 +1849,16 @@ fn batch_preserves_current_false_judgments_and_reauthors_stale_ones() {
         fixture.evidence("requirements.alpha")["determination"],
         true
     );
+    for criterion in ["structural", "behavioral"] {
+        assert_eq!(
+            fixture.evidence("requirements.alpha")["review_context"]["fresh"][criterion],
+            "Fresh assessment requested."
+        );
+    }
 }
 
+// {test}`requirements.authoring.refresh.reporting`
+// {test}`requirements.authoring.refresh.current`
 /// A new test reference changes the reference set and requires its source
 /// to be supplied on reassessment, even when the old assessment read no code.
 // {test}`requirements.authoring.batch`
@@ -1746,6 +1918,16 @@ fn batch_reauthors_a_false_judgment_when_its_reference_set_changes() {
     );
     assert!(errors[2].contains("no input covers {test}"), "{errors:?}");
 
+    for args in [
+        vec!["author", "requirements.delta", "--stale"],
+        vec!["author", "--all", "--stale"],
+    ] {
+        let skipped = fixture.run(&args);
+        assert!(skipped.status.success(), "{skipped:?}");
+        assert_eq!(server.subjects().len(), 6);
+        assert_eq!(fixture.evidence("requirements.delta"), record);
+    }
+
     let stale = fixture.run(&["author", "--all"]);
     assert!(
         stale.status.success(),
@@ -1767,6 +1949,13 @@ fn batch_reauthors_a_false_judgment_when_its_reference_set_changes() {
     assert!(report.errors.is_empty(), "{:?}", report.errors);
 }
 
+// {test}`requirements.authoring.refresh.current`
+// {test}`requirements.authoring.submission`
+// {test}`requirements.authoring.batch.cleanup`
+// {test}`requirements.authoring.refresh.filtered_preservation`
+// {test}`requirements.authoring.refresh.force`
+// {test}`requirements.authoring.refresh.no_work`
+// {test}`requirements.authoring.refresh.reporting`
 // {test}`requirements.references.site_review`
 // {test}`requirements.authoring.batch`
 // {test}`requirements.authoring.refresh`
@@ -1829,9 +2018,18 @@ fn site_reviews_are_authored_by_requirement_and_orphans_deleted_by_all() {
     before["rationale"] = json!("CURRENT_RECORD_BEFORE_FORCE");
     fs::write(&review, before.to_string()).unwrap();
     let output = fixture.run(&["author", site, "--force"]);
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("0 skipped as current"),
+        "{output:?}"
+    );
     assert!(output.status.success(), "{output:?}");
     assert_eq!(server.subjects().len(), 3);
     assert!(review.exists());
+    assert_eq!(
+        fixture.evidence("sites/requirements.spread/src/lib.rs/fn[alpha]")["review_context"]["fresh"]
+            ["review"],
+        "Fresh assessment requested."
+    );
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(&review).unwrap()).unwrap()["item"],
         "fn[alpha]"
@@ -1878,6 +2076,13 @@ fn site_reviews_are_authored_by_requirement_and_orphans_deleted_by_all() {
         .join("evidence/citations/removed.rs/fn[gone].json");
     fs::create_dir_all(orphan_citation.parent().unwrap()).unwrap();
     fs::write(&orphan_citation, "{}").unwrap();
+    let extra_orphans = [
+        "evidence/sites/requirements.spread/src/lib.rs/fn[gone_too].json",
+        "evidence/citations/removed.rs/fn[gone_too].json",
+    ];
+    for path in extra_orphans {
+        fs::write(fixture.project.join(path), "{}").unwrap();
+    }
 
     fs::remove_file(&fixture.config).unwrap();
     let requests_before = server.subjects().len();
@@ -1909,8 +2114,47 @@ fn site_reviews_are_authored_by_requirement_and_orphans_deleted_by_all() {
         "{output:?}"
     );
     assert!(review.exists());
+    for path in extra_orphans {
+        assert!(!fixture.project.join(path).exists());
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains(&format!("Deleted orphaned review {path}")),
+            "{output:?}"
+        );
+    }
+    fs::write(&fixture.config, &fixture.config_text).unwrap();
+    let before = fixture.evidence("sites/requirements.spread/src/lib.rs/fn[alpha]");
+    let requests_before = server.subjects().len();
+    let output = fixture.run(&[
+        "author",
+        "sites:requirements.spread/src/lib.rs#fn[alpha]",
+        "--stdout",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("0 skipped as current"),
+        "{output:?}"
+    );
+    assert_eq!(
+        printed["review_context"]["fresh"]["review"],
+        "Fresh assessment requested."
+    );
+    assert_eq!(printed["file"], "src/lib.rs");
+    assert_eq!(printed["item"], "fn[alpha]");
+    assert_eq!(server.subjects().len(), requests_before + 1);
+    assert_eq!(
+        fixture.evidence("sites/requirements.spread/src/lib.rs/fn[alpha]"),
+        before
+    );
 }
 
+// {test}`requirements.authoring.persistence.precedent`
+// {test}`requirements.authoring.stale_reassessment.scope`
+// {test}`requirements.authoring.refresh.force`
+// {test}`requirements.references.citation_review`
+// {test}`requirements.authoring.stale_inputs.roles`
+// {test}`requirements.authoring.stale_reassessment.retention`
 // {test}`requirements.authoring.stale_inputs`
 // {test}`requirements.authoring.prompt_parts`
 // {test}`requirements.references.site_review`
@@ -1949,6 +2193,18 @@ fn stale_site_and_citation_reviews_identify_their_inputs_and_prior_judgment() {
         let subject = request["messages"][1]["content"].as_str().unwrap();
         let payload: Value = common::precedent(&subject);
         assert!(system.contains("Trust the previous judgment") && !system.contains(name));
+        for instruction in [
+            "To reverse, identify the old premise, concrete current evidence or changed obligation, and why it defeats the justification.",
+            "Do not audit for missed tests, stronger assertions, edge cases or missed annotations on the original facts. Those concerns belong in a fresh audit.",
+            "A hypothetical alternative implementation accepted by the same tests is insufficient by itself to invalidate a premise.",
+            "Check whether the changed inputs invalidate a specific premise or conclusion under the current standard.",
+            "For changed obligations check whether the old rationale establishes them.",
+            "For attached roots check assumptions and assertions.",
+            "For changed secondary inputs or attachments, explain their bearing on the premises the rationale relied on.",
+            "Otherwise retain the decision, explicitly identifying any premise too vague to check.",
+        ] {
+            assert!(system.contains(instruction), "{system}");
+        }
         assert_eq!(payload["previous_judgment"], true);
         assert!(
             payload["previous_rationale"]
@@ -1966,8 +2222,24 @@ fn stale_site_and_citation_reviews_identify_their_inputs_and_prior_judgment() {
                 "{payload}"
             );
         }
+        let changes = payload["changes"].as_array().unwrap();
+        let selector = name.split_once(' ').unwrap().1;
+        let item = json!({"Source":{"resource":{"scheme":"repo","location":"src/lib.rs"},"selector":selector}});
+        assert!(
+            changes.iter().any(|change| change["node"] == item
+                && change["current_attachment_roles"] == json!(["reviewed item"])),
+            "{payload}"
+        );
+        assert!(
+            changes.iter().any(|change| change["node"]
+                == json!({"Requirement":"requirements.spread"})
+                && change["current_attachment_roles"] == json!(["cited or governing declaration"])),
+            "{payload}"
+        );
         assert!(subject.contains("same constant"));
         if system.contains("site applicability") {
+            // The governing requirement input includes its named site query.
+            assert!(subject.contains("public") && subject.contains("^pub fn (left|right)"));
             assert_eq!(payload["previous_applies"], true);
             site_prompts.push(system);
         }
@@ -1980,6 +2252,10 @@ fn stale_site_and_citation_reviews_identify_their_inputs_and_prior_judgment() {
     assert!(!record["inputs"].as_array().unwrap().is_empty());
 }
 
+// {test}`requirements.authoring.refresh.current`
+// {test}`requirements.authoring.refresh.filtered_preservation`
+// {test}`requirements.authoring.refresh.force`
+// {test}`requirements.authoring.refresh.reporting`
 // {test}`requirements.authoring.refresh`
 // {test}`requirements.references.site_review`
 #[test]
@@ -2006,6 +2282,10 @@ fn site_group_filters_preserve_current_reviews_and_force_reassesses_every_site()
     fs::remove_file(reviews.join("fn[beta].json")).unwrap();
     let output = fixture.run(&["author", group, "--stale", "--missing"]);
     assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("1 skipped as current"),
+        "{output:?}"
+    );
     let mut selected = server.subjects()[3..].to_vec();
     selected.sort();
     assert_eq!(selected, ["src/lib.rs fn[alpha]", "src/lib.rs fn[beta]"]);
@@ -2017,6 +2297,10 @@ fn site_group_filters_preserve_current_reviews_and_force_reassesses_every_site()
         assert_eq!(review["determination"], true);
     }
     let output = fixture.run(&["author", group, "--force"]);
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("0 skipped as current"),
+        "{output:?}"
+    );
     assert!(output.status.success(), "{output:?}");
     let mut selected = server.subjects()[5..].to_vec();
     selected.sort();
@@ -2028,11 +2312,18 @@ fn site_group_filters_preserve_current_reviews_and_force_reassesses_every_site()
             "src/lib.rs fn[gamma]"
         ]
     );
+
+    for name in ["alpha", "beta", "gamma"] {
+        let record = fixture.evidence(&format!("sites/requirements.spread/src/lib.rs/fn[{name}]"));
+        assert_eq!(
+            record["review_context"]["fresh"]["review"],
+            "Fresh assessment requested."
+        );
+    }
 }
 
 // {test}`requirements.authoring.batch`
 #[test]
-// {test}`requirements.authoring.batch`
 fn batch_stdout_is_rejected_before_authoring() {
     let server = Server::start(false, None);
     let fixture = Fixture::new(&server.endpoint, None);
@@ -2045,8 +2336,8 @@ fn batch_stdout_is_rejected_before_authoring() {
 
 // {test}`requirements.authoring.batch`
 // {test}`requirements.ci.definition_errors`
-// {test}`requirements.references.rust_item_coverage`
 #[test]
+// {test}`requirements.authoring.batch.discovery`
 fn discovery_errors_fail_before_configuration_or_inference() {
     for (declarations, source, location, diagnostic) in [
         (
@@ -2081,6 +2372,7 @@ fn discovery_errors_fail_before_configuration_or_inference() {
 // {test}`requirements.authoring.batch`
 #[cfg(unix)]
 #[test]
+// {test}`requirements.authoring.batch.discovery`
 fn unreadable_reference_sources_fail_the_batch_before_inference() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::new("http://127.0.0.1:9", None);
@@ -2108,6 +2400,7 @@ fn unreadable_reference_sources_fail_the_batch_before_inference() {
 // {test}`requirements.authoring.batch`
 #[cfg(unix)]
 #[test]
+// {test}`requirements.authoring.batch.discovery`
 fn an_unreadable_site_query_source_aborts_authoring_before_configuration() {
     use std::os::unix::fs::PermissionsExt;
     let fixture = Fixture::new("http://127.0.0.1:9", None);
@@ -2219,6 +2512,9 @@ fn final_screen(output: &[u8]) -> String {
         .join("\n")
 }
 
+// {test}`requirements.authoring.refresh.reporting`
+// {test}`requirements.authoring.progress.inspection`
+// {test}`requirements.authoring.progress.lifecycle`
 // {test}`requirements.authoring.progress`
 #[cfg(unix)]
 #[test]
@@ -2251,12 +2547,30 @@ fn empty_batches_and_early_errors_clear_the_terminal_display() {
                 "{case}: {transient} left on screen:\n{screen}\nraw: {raw:?}"
             );
         }
+        if case == "empty" {
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("0 skipped as current"),
+                "{output:?}"
+            );
+        }
+        let plain = fixture.run(&["author", "--all"]);
+        assert_eq!(
+            screen,
+            final_screen(&plain.stderr),
+            "{case}: only the ordinary diagnostic remains"
+        );
         if case != "empty" {
             assert!(!screen.is_empty(), "{case}: the error remains visible");
         }
     }
 }
 
+// {test}`requirements.authoring.refresh.current`
+// {test}`requirements.authoring.refresh.filtered_preservation`
+// {test}`requirements.authoring.refresh.force`
+// {test}`requirements.authoring.refresh.no_work`
+// {test}`requirements.authoring.refresh.reporting`
+// {test}`requirements.authoring.submission.citation`
 // {test}`requirements.references.citation_review`
 // {test}`requirements.authoring.batch`
 // {test}`requirements.authoring.refresh`
@@ -2314,6 +2628,8 @@ fn batch_authors_citation_reviews_and_preserves_current_ones() {
     for args in [
         &["author", citation][..],
         &["author", citation, "--missing"],
+        &["author", citation, "--stale"],
+        &["author", citation, "--stale", "--missing"],
     ] {
         let output = fixture.run(args);
         assert!(
@@ -2329,6 +2645,18 @@ fn batch_authors_citation_reviews_and_preserves_current_ones() {
         );
     }
     assert_eq!(server.subjects().len(), 7, "no model was invoked");
+    assert_eq!(
+        serde_json::from_slice::<Value>(
+            &fs::read(
+                fixture
+                    .project
+                    .join("evidence/citations/src/lib.rs/fn[helper].json")
+            )
+            .unwrap()
+        )
+        .unwrap(),
+        review
+    );
     fs::write(&fixture.config, &fixture.config_text).unwrap();
     let path = fixture
         .project
@@ -2339,6 +2667,10 @@ fn batch_authors_citation_reviews_and_preserves_current_ones() {
     let output = fixture.run(&["author", citation, "--force"]);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(server.subjects().len(), 8);
+    assert_eq!(
+        fixture.evidence("citations/src/lib.rs/fn[helper]")["review_context"]["fresh"]["review"],
+        "Fresh assessment requested."
+    );
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap()["item"],
         "fn[helper]"
@@ -2351,6 +2683,10 @@ fn batch_authors_citation_reviews_and_preserves_current_ones() {
     let output = fixture.run(&["author", "--all", "--force"]);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(server.subjects().len(), 15);
+    assert_eq!(
+        fixture.evidence("citations/src/lib.rs/fn[helper]")["review_context"]["fresh"]["review"],
+        "Fresh assessment requested."
+    );
     assert_eq!(
         server
             .subjects()
@@ -2368,6 +2704,11 @@ fn batch_authors_citation_reviews_and_preserves_current_ones() {
     );
     let printed: Value = serde_json::from_slice(&single.stdout).unwrap();
     assert_eq!(printed["item"], "fn[helper]");
+    assert_eq!(
+        printed["review_context"]["fresh"]["review"],
+        "Fresh assessment requested."
+    );
+    assert!(String::from_utf8_lossy(&single.stderr).contains("0 skipped as current"));
     // The coverage summary stays on stderr; stdout holds only the record.
     let stderr = String::from_utf8_lossy(&single.stderr);
     assert!(!stderr.contains("coverage warnings"), "{stderr}");
@@ -2376,12 +2717,45 @@ fn batch_authors_citation_reviews_and_preserves_current_ones() {
         "{stderr}"
     );
     assert_eq!(server.subjects().len(), 16);
+    fs::write(
+        fixture.project.join("md/notes.md"),
+        ":::{cite} requirements.alpha\nAlpha returns one.\n:::\n",
+    )
+    .unwrap();
+    let output = fixture.run(&["author", "--all"]);
+    assert!(output.status.success(), "{output:?}");
+    let requests = server.requests.0.lock().unwrap();
+    let (subject, request) = requests
+        .conversations
+        .iter()
+        .find(|(subject, _)| subject.starts_with("md/notes.md "))
+        .expect("the book passage was assessed");
+    let selector = subject.strip_prefix("md/notes.md ").unwrap();
+    let user = request["messages"][1]["content"].as_str().unwrap();
+    assert!(
+        user.contains("Review kind: book_commentary") && user.contains("Alpha returns one."),
+        "{user}"
+    );
+    let item = if selector == "<root>" { "" } else { selector };
+    let encoded = if item.is_empty() {
+        "_root".to_owned()
+    } else {
+        item.replace('%', "%25").replace('/', "%2F")
+    };
+    let path = fixture
+        .project
+        .join(format!("evidence/citations/md/notes.md/{encoded}.json"));
+    let record = common::subject_record(&path);
+    assert_eq!(record["file"], "md/notes.md");
+    assert_eq!(record["item"], item);
+    assert_eq!(record["determination"], true);
+    assert_eq!(record["citations"][0]["name"], "requirements.alpha");
 }
 
+// {test}`requirements.authoring.concurrency.isolation`
 // {test}`requirements.authoring.confirmation`
 // {test}`requirements.authoring.usage_storage`
 #[test]
-// {test}`requirements.authoring.usage_storage`
 fn confirm_runs_a_second_assessment_with_its_own_usage_record() {
     let server = Server::start(false, None);
     let fixture = Fixture::new(&server.endpoint, None);
@@ -2420,6 +2794,8 @@ fn confirm_runs_a_second_assessment_with_its_own_usage_record() {
     );
 }
 
+// {test}`requirements.authoring.concurrency.isolation`
+// {test}`requirements.authoring.batch.isolation`
 // {test}`requirements.authoring.confirmation`
 // {test}`requirements.authoring.batch`
 #[test]
@@ -2452,8 +2828,38 @@ fn confirm_with_all_runs_a_second_assessment_for_each_batch_subject() {
         .count();
     assert_eq!(seconds * 2, subjects.len(), "{usage:?}");
     assert_eq!(usage.len(), subjects.len(), "{usage:?}");
+    let state = server.requests.0.lock().unwrap();
+    for subject in subjects.iter().collect::<std::collections::BTreeSet<_>>() {
+        let conversations: Vec<_> = state
+            .conversations
+            .iter()
+            .filter(|(name, _)| name == subject)
+            .map(|(_, request)| &request["messages"])
+            .collect();
+        assert_eq!(conversations.len(), 2);
+        assert_eq!(conversations[0], conversations[1]);
+        assert_eq!(conversations[1].as_array().unwrap().len(), 2);
+        let prompt = conversations[1][1]["content"].as_str().unwrap();
+        assert!(prompt.contains(&format!("Subject: {subject}")));
+        for foreign in subjects.iter().filter(|other| *other != subject) {
+            assert!(!prompt.contains(&format!("Subject: {foreign}")));
+        }
+        let name = subject.split_once(' ').unwrap().1;
+        let evidence = fixture.evidence(name);
+        assert_eq!(evidence["determination"], true);
+        assert!(
+            evidence["rationale"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("Fixture judgment for {subject};"))
+        );
+    }
 }
 
+// {test}`requirements.authoring.invocation.alias`
+// {test}`requirements.authoring.refresh.current`
+// {test}`requirements.authoring.refresh.force`
+// {test}`requirements.authoring.refresh.reporting`
 // {test}`requirements.authoring.invocation`
 // {test}`requirements.authoring.refresh`
 #[test]
@@ -2476,7 +2882,8 @@ fn a_single_missing_or_stale_subject_is_assessed_under_default_or_explicit_stale
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(server.subjects(), ["requirement requirements.alpha"]);
-        let mut before = fixture.evidence("requirements.alpha");
+        let original = fixture.evidence("requirements.alpha");
+        let mut before = original.clone();
         before["determination"] = json!(false);
         before["criteria"]["behavioral"]["output"] = json!({"status":"failed","corrections":[{"kind":"manual","instruction":"Check the changed behavior.","rationale":"The expected behavior is not covered."}]});
         fs::write(
@@ -2490,6 +2897,21 @@ fn a_single_missing_or_stale_subject_is_assessed_under_default_or_explicit_stale
             .unwrap()
             .replace("alpha MUST return one.", "alpha MUST return exactly one.");
         fs::write(source, changed).unwrap();
+        for args in [
+            vec![command, "requirements.alpha", "--stale"],
+            vec![command, "--all", "--stale"],
+        ] {
+            let output = fixture.run(&args);
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(server.subjects(), ["requirement requirements.alpha"]);
+            assert_eq!(fixture.evidence("requirements.alpha"), before);
+        }
+        // The same changed input is eligible when its prior judgment was true.
+        fs::write(
+            fixture.project.join("evidence/requirements.alpha.json"),
+            original.to_string(),
+        )
+        .unwrap();
         let output = fixture.run(&[command, "requirements.alpha", "--stale"]);
         assert!(
             output.status.success(),
@@ -2533,10 +2955,24 @@ fn a_single_missing_or_stale_subject_is_assessed_under_default_or_explicit_stale
         assert_eq!(server.subjects().len(), 4);
         let printed: Value = serde_json::from_slice(&stdout.stdout).unwrap();
         assert_eq!(printed["determination"], true);
-        assert_eq!(fs::read(path).unwrap(), saved);
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        fs::write(&path, before.to_string()).unwrap();
+        let refreshed_false = fixture.run(&[command, "requirements.alpha"]);
+        assert!(refreshed_false.status.success(), "{refreshed_false:?}");
+        assert_eq!(server.subjects().len(), 5);
+        assert_eq!(
+            fixture.evidence("requirements.alpha")["determination"],
+            true
+        );
     }
 }
 
+// {test}`requirements.authoring.refresh.current`
+// {test}`requirements.authoring.refresh.filtered_preservation`
+// {test}`requirements.authoring.refresh.force`
+// {test}`requirements.authoring.refresh.no_work`
+// {test}`requirements.authoring.refresh.reporting`
+// {test}`requirements.authoring.submission.stdout`
 /// By default or under `--missing`, a named subject or `--all` keeps current
 /// records without a model or configuration; `--force` reassesses them, and
 /// `--stdout` implies it.
@@ -2621,7 +3057,17 @@ fn missing_keeps_current_records_and_force_reassesses_every_selected_subject() {
     assert_eq!(server.subjects().len(), 6);
 
     fs::write(&fixture.config, &fixture.config_text).unwrap();
+    let structural_before = server.requests.0.lock().unwrap().structural_requests.len();
     let forced = fixture.run(&["author", "requirements.alpha", "--force"]);
+    {
+        let requests = server.requests.0.lock().unwrap();
+        assert_eq!(requests.structural_requests.len(), structural_before + 1);
+        let system = requests.structural_requests.last().unwrap()["messages"][0]["content"]
+            .as_str()
+            .unwrap();
+        assert!(system.contains("Assess whether implementation roots support the requirement's stated structural obligations."));
+        assert!(system.contains("Form an independent judgment"));
+    }
     assert!(
         forced.status.success(),
         "{}",
@@ -2636,7 +3082,17 @@ fn missing_keeps_current_records_and_force_reassesses_every_selected_subject() {
     for criterion in ["structural", "behavioral"] {
         assert_eq!(context["fresh"][criterion], "Fresh assessment requested.");
     }
+    let structural_before = server.requests.0.lock().unwrap().structural_requests.len();
     let stdout = fixture.run(&["author", "requirements.alpha", "--stdout"]);
+    {
+        let requests = server.requests.0.lock().unwrap();
+        assert_eq!(requests.structural_requests.len(), structural_before + 1);
+        let system = requests.structural_requests.last().unwrap()["messages"][0]["content"]
+            .as_str()
+            .unwrap();
+        assert!(system.contains("Assess whether implementation roots support the requirement's stated structural obligations."));
+        assert!(system.contains("Form an independent judgment"));
+    }
     assert!(
         stdout.status.success(),
         "{}",
@@ -2644,6 +3100,12 @@ fn missing_keeps_current_records_and_force_reassesses_every_selected_subject() {
     );
     let printed: Value = serde_json::from_slice(&stdout.stdout).unwrap();
     assert_eq!(printed["requirement"], alpha["requirement"]);
+    for criterion in ["structural", "behavioral"] {
+        assert_eq!(
+            printed["review_context"]["fresh"][criterion],
+            "Fresh assessment requested."
+        );
+    }
     assert_eq!(server.subjects().len(), 8, "--stdout implies --force");
     let all = fixture.run(&["author", "--all", "--force"]);
     assert!(
@@ -2656,6 +3118,24 @@ fn missing_keeps_current_records_and_force_reassesses_every_selected_subject() {
         "6 authored; 0 skipped as current; 0 failed; policy once"
     );
     assert_eq!(server.subjects().len(), 14);
+    for name in [
+        "alpha",
+        "beta",
+        "gamma",
+        "delta",
+        "alpha_case",
+        "gamma_case",
+    ] {
+        let record = fixture.evidence(&format!("requirements.{name}"));
+        let fresh = record["review_context"]["fresh"].as_object().unwrap();
+        assert_eq!(fresh.len(), if name.ends_with("_case") { 1 } else { 2 });
+        assert!(
+            fresh
+                .values()
+                .all(|reason| reason == "Fresh assessment requested."),
+            "{record}"
+        );
+    }
     fs::write(
         fixture.project.join("evidence/requirements.alpha.json"),
         "{invalid",
@@ -2672,6 +3152,83 @@ fn missing_keeps_current_records_and_force_reassesses_every_selected_subject() {
 
     let report = habeas::validate_repository(&fixture.project).unwrap();
     assert!(report.errors.is_empty(), "{:?}", report.errors);
+    fs::write(&fixture.config, &fixture.config_text).unwrap();
+    let before = fixture.evidence("requirements.alpha_case");
+    let requests_before = server.subjects().len();
+    let output = fixture.run(&["author", "requirements.alpha_case", "--stdout"]);
+    assert!(output.status.success(), "{output:?}");
+    let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        printed["review_context"]["fresh"]["review"],
+        "Fresh assessment requested."
+    );
+    assert_eq!(printed["example"], before["example"]);
+    assert_eq!(server.subjects().len(), requests_before + 1);
+    assert_eq!(fixture.evidence("requirements.alpha_case"), before);
+}
+
+// {test}`requirements.authoring.refresh.force`
+// {test}`requirements.authoring.submission.stdout`
+#[test]
+// {test}`requirements.authoring.assessment_kind.fixme`
+fn force_and_stdout_use_fresh_tasks_for_stale_true_and_fixme_records() {
+    for stale in [false, true] {
+        for fixme in [false, true] {
+            for flag in ["--force", "--stdout"] {
+                let server = Server::start(false, None);
+                let fixture = Fixture::new(&server.endpoint, None);
+                let source = fixture.project.join("src/lib.rs");
+                let text = fs::read_to_string(&source).unwrap();
+                fs::write(&source, format!("{text}\n// {{test}}`requirements.alpha`\n#[test]\nfn alpha_requirement() {{ assert_eq!(alpha(), 1); }}\n// :::{{fixme}} requirements.alpha\n// Additional boundary coverage.\n// :::\nfn gap() {{}}\n")).unwrap();
+                assert!(
+                    fixture
+                        .run(&["author", "requirements.alpha"])
+                        .status
+                        .success()
+                );
+                let path = fixture.project.join("evidence/requirements.alpha.json");
+                if fixme {
+                    let mut record = fixture.evidence("requirements.alpha");
+                    record["determination"] = json!({"FIXME":["Additional boundary coverage."]});
+                    record["criteria"]["behavioral"]["output"] = json!({"status":"acknowledged_gap","entries":["Additional boundary coverage."],"rationale":"Fixture acknowledged gap."});
+                    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+                }
+                let before = fs::read(&path).unwrap();
+                if stale {
+                    fs::write(
+                        &source,
+                        fs::read_to_string(&source).unwrap().replace(
+                            "fn alpha_requirement() { assert_eq!(alpha(), 1); }",
+                            "fn alpha_requirement() { assert_eq!(alpha(), 1_u8); }",
+                        ),
+                    )
+                    .unwrap();
+                }
+                let output = fixture.run(&["author", "requirements.alpha", flag]);
+                assert!(output.status.success(), "{output:?}");
+                let record = if flag == "--stdout" {
+                    assert_eq!(fs::read(&path).unwrap(), before);
+                    serde_json::from_slice::<Value>(&output.stdout).unwrap()
+                } else {
+                    fixture.evidence("requirements.alpha")
+                };
+                for criterion in ["structural", "behavioral"] {
+                    assert_eq!(
+                        record["review_context"]["fresh"][criterion], "Fresh assessment requested.",
+                        "{record}"
+                    );
+                }
+                let state = server.requests.0.lock().unwrap();
+                assert_eq!(state.structural_requests.len(), 2);
+                assert_eq!(state.conversations.len(), 2);
+                for request in [&state.structural_requests[1], &state.conversations[1].1] {
+                    let system = request["messages"][0]["content"].as_str().unwrap();
+                    assert!(system.contains("Form an independent judgment"), "{system}");
+                    assert!(!system.contains("Trust the previous judgment"), "{system}");
+                }
+            }
+        }
+    }
 }
 
 // {test}`requirements.authoring.assessment_kind.invalid_evidence`
@@ -2693,6 +3250,7 @@ fn unreadable_subject_evidence_is_reported_in_named_and_batch_authoring() {
     }
 }
 
+// {test}`requirements.authoring.refresh.reporting`
 /// The policy comes from `--policy`, then the configuration's `policy`,
 /// then defaults to `confirm`; the report and every usage record name it,
 /// and an unknown name is rejected before any model request.
@@ -2824,6 +3382,7 @@ struct FakeGithub {
     endpoint: String,
     state: Arc<Mutex<&'static str>>,
     requests: Arc<Mutex<usize>>,
+    paths: Arc<Mutex<Vec<String>>>,
     headers: Arc<Mutex<Vec<String>>>,
 }
 
@@ -2834,6 +3393,8 @@ impl FakeGithub {
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let state = Arc::new(Mutex::new("open"));
         let requests = Arc::new(Mutex::new(0));
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let served_paths = paths.clone();
         let headers = Arc::new(Mutex::new(Vec::new()));
         let served_headers = headers.clone();
         let (served_state, served) = (state.clone(), requests.clone());
@@ -2843,6 +3404,10 @@ impl FakeGithub {
                 let mut reader = BufReader::new(&mut stream);
                 let mut request = String::new();
                 reader.read_line(&mut request).unwrap();
+                served_paths
+                    .lock()
+                    .unwrap()
+                    .push(request.trim_end().to_owned());
                 let mut request_headers = String::new();
                 loop {
                     let mut line = String::new();
@@ -2875,6 +3440,7 @@ impl FakeGithub {
             endpoint,
             state,
             requests,
+            paths,
             headers,
         }
     }
@@ -2885,47 +3451,69 @@ impl FakeGithub {
     }
 }
 
+// {test}`requirements.authoring.github_reads.acknowledgments`
 // {test}`requirements.authoring.fixme_inputs`
 // {test}`requirements.authoring.github_reads`
 #[test]
 fn initial_acknowledgments_supply_closed_and_missing_issue_states_without_source() {
-    let server = Server::start(false, None);
-    let github = FakeGithub::start();
-    *github.state.lock().unwrap() = "closed";
-    let fixture = Fixture::new(&server.endpoint, None);
-    let source = fixture.project.join("src/lib.rs");
-    // An acknowledgment alone supplies issue states, not implementation source.
-    fs::write(&source, fs::read_to_string(&source).unwrap()
+    for issue_state in ["closed", "open"] {
+        let server = Server::start(false, None);
+        let github = FakeGithub::start();
+        *github.state.lock().unwrap() = issue_state;
+        let fixture = Fixture::new(&server.endpoint, None);
+        let source = fixture.project.join("src/lib.rs");
+        // An acknowledgment alone supplies issue states, not implementation source.
+        fs::write(&source, fs::read_to_string(&source).unwrap()
         .replace("// {impl}`requirements.beta`\n", "")
         .replace(
         "pub fn beta()",
         "// :::{fixme} requirements.beta\n// :github: example/queue#125\n// :github: example/queue#404\n// Boundary cases are untested.\n// :::\npub fn beta()",
     )).unwrap();
-    let output = fixture
-        .command()
-        .env("HABEAS_GITHUB_API_URL", &github.endpoint)
-        .args(["author", "requirements.beta"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let state = server.requests.0.lock().unwrap();
-    let request = &state.conversations[0].1;
-    let user = request["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| m["role"] == "user")
-        .unwrap()["content"]
-        .as_str()
-        .unwrap();
-    for issue in ["example/queue#125", "example/queue#404"] {
-        let expected = format!("\"reference\": \"{issue}\",\n        \"state\": \"closed\"");
-        assert!(user.contains(&expected), "{user}");
+        let output = fixture
+            .command()
+            .env("HABEAS_GITHUB_API_URL", &github.endpoint)
+            .args(["author", "requirements.beta"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let state = server.requests.0.lock().unwrap();
+        let request = &state.conversations[0].1;
+        let user = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "user")
+            .unwrap()["content"]
+            .as_str()
+            .unwrap();
+        for issue in ["example/queue#125", "example/queue#404"] {
+            let expected_state = if issue.ends_with("#404") {
+                "closed"
+            } else {
+                issue_state
+            };
+            let expected =
+                format!("\"reference\": \"{issue}\",\n        \"state\": \"{expected_state}\"");
+            assert!(user.contains(&expected), "{user}");
+        }
+        let paths = github.paths.lock().unwrap();
+        for issue in [125, 404] {
+            assert!(
+                paths.contains(&format!("GET /repos/example/queue/issues/{issue} HTTP/1.1")),
+                "{paths:?}"
+            );
+        }
+        assert!(user.contains("Boundary cases are untested."), "{user}");
+        assert!(!user.contains("pub fn beta()"), "{user}");
     }
-    assert!(user.contains("Boundary cases are untested."), "{user}");
-    assert!(!user.contains("pub fn beta()"), "{user}");
 }
 
+// {test}`requirements.authoring.github_reads.acknowledgments`
+// {test}`requirements.authoring.refresh.force`
+// {test}`requirements.authoring.stale_reassessment.retention`
+// {test}`requirements.authoring.github_reads.cache`
+// {test}`requirements.authoring.persistence.precedent`
+// {test}`requirements.authoring.stale_inputs.roles`
 // {test}`requirements.authoring.persistence`
 // {test}`requirements.authoring.assessment_kind.fixme`
 // {test}`requirements.authoring.prompt_parts`
@@ -2951,6 +3539,8 @@ fn closing_an_acknowledged_issue_makes_the_fixme_record_stale_and_reassessed() {
         ),
     )
     .unwrap();
+    let text = fs::read_to_string(&source).unwrap();
+    fs::write(&source, format!("{text}\n// :::{{fixme}} requirements.beta\n// Second acknowledged gap.\n// :::\nfn another_gap() {{}}\n")).unwrap();
     let run = |args: &[&str]| {
         let output = fixture
             .command()
@@ -2976,7 +3566,7 @@ fn closing_an_acknowledged_issue_makes_the_fixme_record_stale_and_reassessed() {
     // The issue was open, so record the acknowledged gap as current FIXME
     // evidence.
     let mut beta = fixture.evidence("requirements.beta");
-    beta["determination"] = json!({"FIXME": ["example/queue#125"]});
+    beta["determination"] = json!({"FIXME": ["example/queue#125", "Second acknowledged gap."]});
     beta["criteria"]["behavioral"]["output"] = json!({"status":"acknowledged_gap", "entries":beta["determination"]["FIXME"], "rationale":"Acknowledged test gap."});
     fs::write(
         fixture.project.join("evidence/requirements.beta.json"),
@@ -2992,7 +3582,9 @@ fn closing_an_acknowledged_issue_makes_the_fixme_record_stale_and_reassessed() {
         cache.exists(),
         "GitHub reads are cached under the state root"
     );
+    let initial_github_reads = github.requests();
     let status = run(&["status", "--verbose"]);
+    assert_eq!(github.requests(), initial_github_reads);
     assert!(!status.contains("stale"), "{status}");
     let chapter = fixture.project.join("md/requirements.md");
     let before = fs::read_to_string(&chapter).unwrap();
@@ -3010,6 +3602,10 @@ fn closing_an_acknowledged_issue_makes_the_fixme_record_stale_and_reassessed() {
     assert_eq!(decision["decision"], "retained");
     assert_eq!(retained["determination"], beta["determination"]);
     let previous_reason = decision["rationale"].as_str().unwrap();
+    assert_eq!(
+        previous_reason,
+        "Fixture judgment for requirement requirements.beta; src/lib.rs supplies the implementation and test inputs."
+    );
     let open_request = server
         .requests
         .0
@@ -3034,6 +3630,8 @@ fn closing_an_acknowledged_issue_makes_the_fixme_record_stale_and_reassessed() {
             .to_string()
             .contains("criterion standard")
     );
+    assert_eq!(open_payload["previous_judgment"], beta["determination"]);
+    assert!(open_system.contains("A {fixme} describing a gap that your review establishes\n  no longer exists within its task's scope is itself a gap."));
     let source_text = fs::read_to_string(&source).unwrap();
     fs::write(
         &source,
@@ -3108,7 +3706,7 @@ fn closing_an_acknowledged_issue_makes_the_fixme_record_stale_and_reassessed() {
     assert_eq!(beta["determination"], json!(false), "{beta}");
     assert_eq!(
         beta["review_context"]["decisions"]["behavioral"]["previous_judgment"],
-        json!({"FIXME":["example/queue#125"]})
+        json!({"FIXME":["example/queue#125", "Second acknowledged gap."]})
     );
     assert_eq!(
         beta["review_context"]["decisions"]["behavioral"]["decision"],
@@ -3124,15 +3722,40 @@ fn closing_an_acknowledged_issue_makes_the_fixme_record_stale_and_reassessed() {
         .unwrap()
         .1
         .clone();
+    assert_eq!(
+        beta["review_context"]["decisions"]["behavioral"]["rationale"],
+        "Fix the missing check. — Fixture judgment for requirement requirements.beta; src/lib.rs supplies the implementation and test inputs."
+    );
     let messages = &request["messages"];
+    assert_eq!(
+        messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["role"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["system", "user"]
+    );
+    assert!(
+        messages[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Use only manual corrections")
+    );
     assert!(messages[0]["content"].as_str().unwrap().contains(
         "Revisit the recorded acknowledged gaps and the validity of each acknowledgment"
     ));
+    assert!(
+        messages[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("a {fixme} naming a\n  closed issue no longer acknowledges its gap.")
+    );
     let subject = messages[1]["content"].as_str().unwrap();
     let payload: Value = common::precedent(&subject);
     assert_eq!(
         payload["previous_judgment"],
-        json!({"FIXME":["example/queue#125"]})
+        json!({"FIXME":["example/queue#125", "Second acknowledged gap."]})
     );
     assert_eq!(payload["previous_rationale"], previous_reason);
     assert!(
@@ -3151,6 +3774,38 @@ fn closing_an_acknowledged_issue_makes_the_fixme_record_stale_and_reassessed() {
             .to_string()
             .contains("Zero capacity is untested")
     );
+    for context in [&open_payload, &payload] {
+        let acknowledgments = context["acknowledgments"].as_array().unwrap();
+        assert!(
+            acknowledgments.iter().any(|ack| ack["body"]
+                .to_string()
+                .contains("Zero capacity is untested")),
+            "{context}"
+        );
+        assert!(
+            acknowledgments.iter().any(|ack| ack["file"] == "src/lib.rs"
+                && ack["item"] == "fn[another_gap]"
+                && ack["body"].to_string().contains("Second acknowledged gap.")
+                && ack["issues"] == json!([])),
+            "{context}"
+        );
+        let inputs = context["mandatory_inputs"].as_array().unwrap();
+        let declaration = inputs
+            .iter()
+            .find(|input| input["data"]["Requirement"] == "requirements.beta")
+            .unwrap_or_else(|| panic!("{inputs:?}"));
+        assert!(!declaration["node"].is_null());
+    }
+    for text in [
+        open_request["messages"][1]["content"].as_str().unwrap(),
+        subject,
+    ] {
+        assert!(
+            text.contains("Preserve the zero-capacity check.")
+                && text.contains("beta MUST return two."),
+            "{text}"
+        );
+    }
     let system = messages[0]["content"].as_str().unwrap();
     assert!(system.contains("submit_result") && system.contains("Reassess test adequacy"));
     assert!(
@@ -3163,6 +3818,8 @@ fn closing_an_acknowledged_issue_makes_the_fixme_record_stale_and_reassessed() {
     }
 }
 
+// {test}`requirements.authoring.github_reads.acknowledgments`
+// {test}`requirements.authoring.github_reads.cache`
 // {test}`requirements.cli.status`
 // {test}`requirements.cli.fixme_issues`
 #[test]
@@ -3304,6 +3961,7 @@ fn status_reports_an_unnamed_declaration_fixme_and_its_containing_requirement() 
     }
 }
 
+// {test}`requirements.authoring.github_reads.cache`
 /// A state root inside the project, directly or through a symlink, is not
 /// used for the GitHub cache: `status` still reads GitHub, uncached, and
 /// `author` refuses the location before writing anything there.
@@ -3503,23 +4161,27 @@ fn mock_server_waits_for_remaining_request_headers() {
     assert_eq!(server.subjects(), ["requirement requirements.alpha"]);
 }
 
+// {test}`requirements.authoring.assessment_kind.fixme`
+// {test}`requirements.authoring.reassessment.assessment_kind`
+// {test}`requirements.authoring.reassessment.iteration`
 // {test}`requirements.authoring.refresh`
 // {test}`requirements.authoring.batch`
 // {test}`requirements.authoring.submission`
 #[test]
 // {test}`requirements.authoring.reassessment`
 fn reference_edits_reassess_a_skipped_subject_sharing_the_changed_input() {
-    let server = Server::start_with(
-        false,
-        Behavior::RepairReferences {
-            file: "src/lib.rs",
-            selector: "fn[shared]",
-        },
-    );
-    let fixture = Fixture::new(&server.endpoint, Some(2));
-    fs::write(
-        fixture.project.join("md/requirements.md"),
-        r#":::{req} alpha
+    for prior in ["true", "false", "FIXME"] {
+        let server = Server::start_with(
+            false,
+            Behavior::RepairReferences {
+                file: "src/lib.rs",
+                selector: "fn[shared]",
+            },
+        );
+        let fixture = Fixture::new(&server.endpoint, Some(2));
+        fs::write(
+            fixture.project.join("md/requirements.md"),
+            r#":::{req} alpha
 Alpha.
 :::
 
@@ -3545,79 +4207,118 @@ no_match: ['// unrelated']
 ::::
 :::::
 "#,
-    )
-    .unwrap();
-    fs::write(
-        fixture.project.join("src/lib.rs"),
-        "// {test}`requirements.beta`\n#[test]\nfn shared() {}\n",
-    )
-    .unwrap();
-    fs::write(
-        &fixture.config,
-        fixture
-            .config_text
-            .replace("policy = 'once'", "policy = 'confirm'"),
-    )
-    .unwrap();
-    let first = fixture.run(&["author", "requirements.beta", "--policy", "once"]);
-    assert!(first.status.success(), "{first:?}");
-    let site = fixture.run(&["author", "sites:requirements.beta", "--policy", "once"]);
-    assert!(site.status.success(), "{site:?}");
-    let output = fixture.run(&[
-        "author",
-        "requirements.alpha",
-        "--force",
-        "--policy",
-        "once",
-    ]);
-    assert!(output.status.success(), "{output:?}");
-    let seen = server.subjects();
-    assert_eq!(seen.len(), 6, "{seen:?} {output:?}");
-    assert_eq!(
-        &seen[0..4],
-        [
-            "requirement requirements.beta",
-            "src/lib.rs fn[shared]",
-            "requirement requirements.alpha",
-            "requirement requirements.alpha"
-        ]
-    );
-    let state = server.requests.0.lock().unwrap();
-    for (name, request) in &state.conversations[4..] {
-        let messages = &request["messages"];
-        let prior_true = name == "src/lib.rs fn[shared]";
+        )
+        .unwrap();
+        fs::write(
+            fixture.project.join("src/lib.rs"),
+            if prior == "FIXME" {
+                "// {test}`requirements.beta`\n#[test]\nfn shared() {\n// :::{fixme} requirements.beta\n// :github: example/queue#125\n// Known gap.\n// :::\n}\n"
+            } else {
+                "// {test}`requirements.beta`\n#[test]\nfn shared() {}\n"
+            },
+        )
+        .unwrap();
+        fs::write(
+            &fixture.config,
+            fixture
+                .config_text
+                .replace("policy = 'once'", "policy = 'confirm'"),
+        )
+        .unwrap();
+        let first = fixture.run(&["author", "requirements.beta", "--policy", "once"]);
+        assert!(first.status.success(), "{first:?}");
+        let site = fixture.run(&["author", "sites:requirements.beta", "--policy", "once"]);
+        assert!(site.status.success(), "{site:?}");
+        let site_path = fixture
+            .project
+            .join("evidence/sites/requirements.beta/src/lib.rs/fn[shared].json");
+        let mut previous: Value = serde_json::from_slice(&fs::read(&site_path).unwrap()).unwrap();
+        previous["determination"] = match prior {
+            "false" => json!(false),
+            "FIXME" => json!({"FIXME":["example/queue#125"]}),
+            _ => json!(true),
+        };
+        previous["rationale"] = json!(format!("Immediately preceding {prior} reasoning."));
+        fs::write(&site_path, previous.to_string()).unwrap();
+        let output = fixture.run(&[
+            "author",
+            "requirements.alpha",
+            "--force",
+            "--policy",
+            "once",
+        ]);
+        assert!(output.status.success(), "{output:?}");
+        let seen = server.subjects();
+        assert_eq!(seen.len(), 6, "{prior}: {seen:?} {output:?}");
         assert_eq!(
-            messages[0]["content"]
-                .as_str()
-                .unwrap()
-                .contains("Trust the previous judgment"),
-            prior_true
+            &seen[0..4],
+            [
+                "requirement requirements.beta",
+                "src/lib.rs fn[shared]",
+                "requirement requirements.alpha",
+                "requirement requirements.alpha"
+            ]
         );
+        let state = server.requests.0.lock().unwrap();
+        for (name, request) in &state.conversations[4..] {
+            let messages = &request["messages"];
+            let prior_true = name == "src/lib.rs fn[shared]" && prior != "false";
+            assert_eq!(
+                messages[0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Trust the previous judgment"),
+                prior_true
+            );
+            assert_eq!(
+                messages[1]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("previous_rationale"),
+                prior_true
+            );
+            let system = messages[0]["content"].as_str().unwrap();
+            let subject = messages[1]["content"].as_str().unwrap();
+            assert!(subject.contains("requirements.alpha") && subject.contains("fn shared()"));
+            assert!(
+                subject.contains("// {test}`requirements.alpha`"),
+                "{subject}"
+            );
+            if prior_true {
+                let context = common::precedent(subject);
+                assert_eq!(context["previous_judgment"], previous["determination"]);
+                assert_eq!(context["previous_rationale"], previous["rationale"]);
+                assert!(system.contains(
+                    "For a previous FIXME judgment: Revisit the recorded acknowledged gaps"
+                ));
+            } else {
+                assert!(system.contains("Form an independent judgment"));
+            }
+        }
+        drop(state);
+        assert!(seen[4..].contains(&"src/lib.rs fn[shared]".into()));
+        assert!(seen[4..].contains(&"requirement requirements.alpha".into()));
         assert_eq!(
-            messages[1]["content"]
-                .as_str()
-                .unwrap()
-                .contains("previous_rationale"),
-            prior_true
+            fixture.evidence("requirements.alpha")["determination"],
+            true
         );
+        assert!(
+            habeas::validate_repository(&fixture.project)
+                .unwrap()
+                .errors
+                .is_empty()
+        );
+        assert_eq!(fixture.usage().len(), 5);
+        assert!(fixture.usage().iter().all(|run| run["policy"] == "once"));
     }
-    drop(state);
-    assert!(seen[4..].contains(&"src/lib.rs fn[shared]".into()));
-    assert!(seen[4..].contains(&"requirement requirements.alpha".into()));
-    assert_eq!(
-        fixture.evidence("requirements.alpha")["determination"],
-        true
-    );
-    assert!(
-        habeas::validate_repository(&fixture.project)
-            .unwrap()
-            .errors
-            .is_empty()
-    );
-    assert_eq!(fixture.usage().len(), 5);
-    assert!(fixture.usage().iter().all(|run| run["policy"] == "once"));
 }
 
+// {test}`requirements.authoring.reporting.corrections`
+// {test}`requirements.authoring.concurrency.execution`
+// {test}`requirements.authoring.corrections.apply.preservation`
+// {test}`requirements.authoring.corrections.apply.selection`
+// {test}`requirements.authoring.reassessment.assessment_kind`
+// {test}`requirements.authoring.reassessment.iteration`
 // {test}`requirements.authoring.refresh`
 // {test}`requirements.authoring.submission`
 #[test]
@@ -3651,6 +4352,15 @@ fn batch_collects_all_shared_file_findings_before_editing() {
             assert!(screen.contains(text), "missing {text}: {screen}");
         }
     }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for name in ["alpha", "beta", "delta", "gamma"] {
+        assert!(
+            stderr.contains(&format!(
+                "requirements.{name}: Add `{{test}}` to `src/lib.rs#fn[shared]` (applied)"
+            )),
+            "{stderr}"
+        );
+    }
     let edited = fs::read_to_string(source).unwrap();
     let markers = ["alpha", "beta", "delta", "gamma"]
         .map(|name| format!("// {{test}}`requirements.{name}`\n"))
@@ -3658,6 +4368,8 @@ fn batch_collects_all_shared_file_findings_before_editing() {
     assert_eq!(edited, format!("{markers}{original}"));
     let state = server.requests.0.lock().unwrap();
     assert_eq!(state.peak, 2);
+    assert_eq!(state.assessment_peak, 2);
+    assert!(state.assessments.is_empty());
     let (initial, retries) = state.source_snapshots.split_at(subjects.len() * 2);
     assert!(initial.iter().all(|(_, text)| text == original));
     assert_eq!(retries.len(), subjects.len());
@@ -3680,6 +4392,19 @@ fn batch_collects_all_shared_file_findings_before_editing() {
     );
     for name in subjects {
         let label = format!("requirement requirements.{name}");
+        let request = &state
+            .conversations
+            .iter()
+            .rev()
+            .find(|(subject, _)| subject == &label)
+            .unwrap()
+            .1;
+        let message = request["messages"][1]["content"].as_str().unwrap();
+        assert!(
+            message.contains("fn shared() {}")
+                && message.contains(&format!("{{test}}`requirements.{name}`")),
+            "{message}"
+        );
         assert!(
             retries
                 .iter()
@@ -3698,6 +4423,9 @@ fn batch_collects_all_shared_file_findings_before_editing() {
     }
 }
 
+// {test}`requirements.authoring.reassessment.paused`
+// {test}`requirements.authoring.reporting.corrections`
+// {test}`requirements.authoring.reassessment.iteration`
 // {test}`requirements.authoring.refresh`
 // {test}`requirements.authoring.reassessment`
 #[test]
@@ -3723,6 +4451,29 @@ fn a_changed_shared_input_does_not_resume_a_paused_subject() {
             }),
             "{stderr}"
         );
+        assert!(
+            stderr.contains("requirements.beta: Add `{test}` to `src/lib.rs#fn[shared]` (applied)"),
+            "{stderr}"
+        );
+        if unreachable {
+            let line = stderr
+                .lines()
+                .find(|line| {
+                    line.starts_with("requirements.alpha: paused with unapplied correction:")
+                })
+                .unwrap();
+            assert!(
+                line.contains("fn[removed]") && line.contains("no outline node matches"),
+                "{line}"
+            );
+        } else {
+            assert!(
+                stderr.contains(
+                    "requirements.alpha: paused for manual work: Assert the missing boundary."
+                ),
+                "{stderr}"
+            );
+        }
         let seen = server.subjects();
         assert_eq!(
             seen.iter().filter(|s| s.ends_with("alpha")).count(),
@@ -3747,6 +4498,8 @@ fn a_changed_shared_input_does_not_resume_a_paused_subject() {
     }
 }
 
+// {test}`requirements.references.citation_review`
+// {test}`requirements.authoring.reassessment.iteration`
 // {test}`requirements.authoring.refresh`
 // {test}`requirements.authoring.reassessment`
 #[test]
@@ -3813,6 +4566,9 @@ fn a_named_reference_edit_refreshes_a_definition_and_a_citation_that_read_the_sa
     assert!(report.errors.is_empty(), "{:?}", report.errors);
 }
 
+// {test}`requirements.authoring.refresh.current`
+// {test}`requirements.authoring.refresh.reporting`
+// {test}`requirements.authoring.refresh.filtered_preservation`
 // {test}`requirements.authoring.refresh`
 // {test}`requirements.authoring.batch`
 #[test]
@@ -3828,6 +4584,7 @@ fn standalone_category_filters_assess_only_the_selected_union() {
         let server = Server::start(false, None);
         let fixture = Fixture::new(&server.endpoint, None);
         assert!(fixture.run(&["author", "--all"]).status.success());
+        let current_before = fixture.evidence("requirements.delta");
         let stale_path = fixture.project.join("evidence/requirements.alpha.json");
         let stale_before = fs::read_to_string(&stale_path).unwrap();
         let source = fixture.project.join("src/lib.rs");
@@ -3861,6 +4618,8 @@ fn standalone_category_filters_assess_only_the_selected_union() {
             .join("evidence/sites/requirements.gone/removed.rs/fn[gone].json");
         fs::create_dir_all(orphan_site.parent().unwrap()).unwrap();
         fs::write(&orphan_site, "orphaned site review").unwrap();
+        let orphan_requirement = fixture.project.join("evidence/requirements.removed.json");
+        fs::write(&orphan_requirement, "orphaned requirement review").unwrap();
         let structural_before = server.requests.0.lock().unwrap().structural_requests.len();
         let mut args = vec!["author"];
         args.extend_from_slice(&flags);
@@ -3870,6 +4629,7 @@ fn standalone_category_filters_assess_only_the_selected_union() {
             String::from_utf8_lossy(&output.stdout).contains("4 skipped as current"),
             "{output:?}"
         );
+        assert_eq!(fixture.evidence("requirements.delta"), current_before);
         let subjects = server.subjects();
         let mut selected = subjects[6..].to_vec();
         selected.sort();
@@ -3890,6 +4650,10 @@ fn standalone_category_filters_assess_only_the_selected_union() {
             assert_eq!(fs::read_to_string(stale_path).unwrap(), stale_before);
         }
         assert_eq!(missing_path.exists(), flags.contains(&"--missing"));
+        assert_eq!(
+            fs::read_to_string(orphan_requirement).unwrap(),
+            "orphaned requirement review"
+        );
         assert_eq!(fs::read_to_string(orphan).unwrap(), "orphaned review");
         assert_eq!(
             fs::read_to_string(orphan_site).unwrap(),
@@ -3899,6 +4663,8 @@ fn standalone_category_filters_assess_only_the_selected_union() {
     }
 }
 
+// {test}`requirements.authoring.refresh.current`
+// {test}`requirements.authoring.refresh.filtered_preservation`
 // {test}`requirements.authoring.refresh`
 // {test}`requirements.references.citation_review`
 // {test}`requirements.references.site_review`
@@ -4034,5 +4800,169 @@ fn category_filters_select_missing_and_stale_citation_and_site_reviews() {
             let record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
             assert_eq!(record["determination"], true);
         }
+    }
+}
+
+// {test}`requirements.authoring.refresh.reporting`
+// {test}`requirements.authoring.reporting.stability`
+// {test}`requirements.authoring.batch.outcomes`
+// {test}`requirements.authoring.persistence.outcomes`
+#[test]
+// {test}`requirements.authoring.reporting.verbose`
+fn completed_false_results_preserve_all_records_and_exit_successfully_in_both_verbosity_modes() {
+    for verbose in [false, true] {
+        let server = Server::start_with(false, Behavior::FalseOnly);
+        let fixture = Fixture::new(&server.endpoint, Some(2));
+        let mut args = vec!["author", "--all"];
+        if verbose {
+            args.push("--verbose");
+        }
+        let output = fixture.run(&args);
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains("6 authored; 0 skipped as current; 0 failed")
+        );
+        for name in [
+            "alpha",
+            "beta",
+            "gamma",
+            "delta",
+            "alpha_case",
+            "gamma_case",
+        ] {
+            assert_eq!(
+                fixture.evidence(&format!("requirements.{name}"))["determination"],
+                !matches!(name, "alpha" | "beta")
+            );
+        }
+        for name in ["alpha", "beta"] {
+            let record = fixture.evidence(&format!("requirements.{name}"));
+            assert_eq!(
+                String::from_utf8_lossy(&output.stderr)
+                    .contains(record["rationale"].as_str().unwrap()),
+                verbose
+            );
+        }
+        let errors = habeas::validate_repository(&fixture.project)
+            .unwrap()
+            .errors;
+        assert!(errors.iter().any(|e| e.starts_with("evidence/requirements.alpha.json: determination is false:")), "{errors:?}");
+    }
+}
+
+// {test}`requirements.authoring.refresh.reporting`
+// {test}`requirements.authoring.progress.terminal`
+// {test}`requirements.authoring.reporting`
+#[cfg(unix)]
+#[test]
+fn dumb_terminal_preserves_mixed_outcomes_and_summary_without_controls() {
+    let server = Server::start_with(false, Behavior::MixedJudgments);
+    let fixture = Fixture::new(&server.endpoint, Some(2));
+    let output = fixture.run_in_pty(false, "dumb");
+    assert!(!output.status.success());
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(!text.contains('\x1b'));
+    assert!(!text.replace("\r\n", "\n").contains('\r'));
+    for expected in [
+        "requirements.alpha: false",
+        "requirements.beta: FIXME",
+        "fixture model rejected",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("5 authored; 0 skipped as current; 1 failed")
+    );
+}
+
+// {test}`requirements.authoring.github_reads.cache`
+// {test}`requirements.authoring.github_reads.acknowledgments`
+#[test]
+fn source_acknowledgments_and_github_tools_share_the_state_root_cache() {
+    for (issue_state, offline) in [("closed", false), ("open", false), ("open", true)] {
+        let server = Server::start_with(
+            false,
+            if offline {
+                Behavior::Judgments {
+                    failing_subject: None,
+                }
+            } else {
+                Behavior::ReadGithubTwice
+            },
+        );
+        let github = FakeGithub::start();
+        *github.state.lock().unwrap() = issue_state;
+        let fixture = Fixture::new(&server.endpoint, None);
+        let path = fixture.project.join("src/lib.rs");
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(&path, original.replace("pub fn beta()", "// :::{fixme} requirements.beta\n// :github: example/queue#125\n// :github: example/queue#404\n// A boundary assertion is missing.\n// :::\npub fn beta()")).unwrap();
+        let output = fixture
+            .command()
+            .env(
+                "HABEAS_GITHUB_API_URL",
+                if offline {
+                    "http://127.0.0.1:9"
+                } else {
+                    &github.endpoint
+                },
+            )
+            .args(["author", "requirements.beta"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            github.requests(),
+            if offline { 0 } else { 2 },
+            "two acknowledgment lookups, with both tool reads reusing the cache"
+        );
+        let cache = fixture.state.join(if cfg!(windows) {
+            "habeas/state/github/example+queue+125.json"
+        } else {
+            "habeas/github/example+queue+125.json"
+        });
+        assert_eq!(cache.is_file(), !offline);
+        let requests = server.requests.0.lock().unwrap();
+        assert_eq!(requests.conversations.len(), if offline { 1 } else { 3 });
+        for (_, request) in &requests.conversations[1..] {
+            let messages = request["messages"].as_array().unwrap();
+            let tool = messages
+                .iter()
+                .rev()
+                .find(|message| message["role"] == "tool")
+                .unwrap();
+            let content: Value = serde_json::from_str(tool["content"].as_str().unwrap()).unwrap();
+            assert_eq!(content["state"], issue_state);
+            assert_eq!(content["reference"], "example/queue#125");
+        }
+        let structural = requests.structural_requests.first().unwrap();
+        let message = structural["messages"][1]["content"].as_str().unwrap();
+        let json_text = message.split_once("# Mandatory inputs\n\n").unwrap().1;
+        let inputs: Value = serde_json::Deserializer::from_str(json_text)
+            .into_iter()
+            .next()
+            .unwrap()
+            .unwrap();
+        let input = inputs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|input| {
+                input["data"]["Source"]["resource"]["location"] == "src/lib.rs"
+                    && input["data"]["Source"]["selector"] == "fn[beta]"
+            })
+            .unwrap_or_else(|| panic!("{inputs}"));
+        assert_eq!(
+            input["github_issues"],
+            json!([{"issue":"example/queue#125","state":if offline { "open" } else { issue_state }},{"issue":"example/queue#404","state":if offline { "open" } else { "closed" }}])
+        );
+        assert!(
+            fixture.evidence("requirements.beta")["inputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|input| input.get("github_issues").is_none())
+        );
     }
 }

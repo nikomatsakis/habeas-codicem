@@ -236,6 +236,8 @@ pub(super) struct Repairs {
     pub outstanding: Vec<(String, String)>,
 }
 
+// {impl}`requirements.authoring.corrections.apply.deduplication`
+// {impl}`requirements.authoring.corrections.apply.preservation`
 pub(super) async fn apply(
     inspection: &crate::evidence::RepositoryInspection,
     edits: &[ReferenceEdit],

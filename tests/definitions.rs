@@ -346,6 +346,7 @@ fn globs_exclude_terms_but_capture_referenced_terms_outside_the_glob() {
     );
 }
 
+// {test}`requirements.cli.info`
 // {test}`requirements.cli.status`
 // {test}`requirements.definitions.selection`
 // {test}`requirements.references.definition_globs`

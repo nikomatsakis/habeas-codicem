@@ -879,7 +879,6 @@ no_match:
     // {test}`requirements.authoring.redaction`
     // {test}`requirements.authoring.site_prompt`
     #[test]
-    // {test}`requirements.authoring.site_prompt`
     fn violation_text_reaches_the_model_redacted() {
         let token = ["ghp_", "abcdefghijklmnopqrstuvwxyz0123456789"].concat();
         let found = |kind, text: &str| SiteMatch {
@@ -1627,6 +1626,7 @@ no_match: ["struct S;"]
         );
     }
 
+    // {test}`requirements.authoring.progress.inspection`
     // {test}`requirements.authoring.progress`
     #[test]
     fn site_review_validation_reports_counted_progress() {

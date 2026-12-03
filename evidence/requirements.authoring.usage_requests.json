@@ -1,8 +1,8 @@
 {
   "requirement": "HC MUST use one {term}`requirements.sdk.graph.running-criteria.validator` per assessment. Its usage record MUST report that validator’s attempt and token totals under {cite}`requirements.sdk.graph.running-criteria.Validator.usage` and its failure and retry counts under {cite}`requirements.authoring.usage_requests.failures`. The record MUST distinguish partial or unavailable token measurements from complete totals and preserve the available cache and reasoning breakdowns. The assessment MUST also report elapsed time.",
   "determination": true,
-  "rationale": "structural: The change to `src/authoring/sdk.rs#fn[run]` does not invalidate the earlier judgment. The premises the old rationale relied on still hold in the current body.\n\n1. One validator per assessment. `run` still builds a single `trust_but_verify::graph::Validator::new(&graph)` inside `AssessmentUsage`. Every `verify` call in the kinds loop goes through `assessment.validator`. `review_tracking_issues` receives `&mut assessment.validator`. No second validator is created and none is shared across assessments.\n\n2. Attempt, token, failure and retry totals. `Drop for AssessmentUsage` still calls `self.log.observe_usage(self.validator.usage())`. `UsageLog::observe_usage` stores the whole `UsageStats` clone in `UsageRecord.provider_usage`. That carries the SDK counts, including failures and retries, and the partial, unavailable, cache and reasoning distinctions. The counting itself belongs to `requirements.sdk.graph.running-criteria.Validator.usage`. On the terminal-failure path, `run` still does `drop(assessment)` and `usage.save()?` before it maps and propagates the error. The accumulated counts are therefore retained on failure.\n\n3. Elapsed time. `UsageRecord.elapsed_ms` is set in `UsageLog::finish`. The text doesn't prescribe how it is measured, so this stays an observable behavior, not a structural obligation.\n\nThe `{impl}` markers on `run` and `src/authoring/usage.rs#struct[UsageRecord]` are still in place.\n\nbehavioral: I found no test-adequacy gap in the marked tests. I did not read the implementation or any other tests, and I did not search for further tests.\n\nObligations and the tests that cover them:\n\n- **One validator per assessment, with attempt and token totals.** `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]` runs one assessment with several tool turns. It asserts one usage record with `attempts` = 4, `input_tokens.reported` = 33, `output_tokens.reported` = 21 and `missing_attempts` = 0. `fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]` does the same for Bedrock: `attempts` = 3, 38 input tokens and 10 output tokens. `fn[openai_responses_replays_tool_calls_and_records_usage]` asserts `attempts` = 3 and the summed tokens (22 and 14). All three assert one accumulated total across the whole run.\n- **Failure and retry counts, including a failure recovered by a retry.** `fn[a_successful_retry_reports_partial_token_measurements]` has a 503 followed by a success. It asserts `failed_attempts` = 1, `retries` = 1 and `attempts` = 3.\n- **A terminal failure keeps the accumulated counts.** `fn[terminal_provider_failure_retains_the_retry_and_undelivered_inputs]` has a 503 followed by a 400. It asserts `outcome` = failed, `attempts` = 3, `failed_attempts` = 2 and `retries` = 1.\n- **Partial or unavailable token measurements are distinct from complete totals.** In the successful-retry test, `input_tokens` is `{reported:11, missing_attempts:1}` and `output_tokens` is `{reported:0, missing_attempts:2}`. In the terminal-failure test, `input_tokens.missing_attempts` = 2. The Ollama test asserts `missing_attempts` = 0 for a complete run.\n- **Available cache and reasoning breakdowns are preserved.** `fn[openai_responses_replays_tool_calls_and_records_usage]` asserts `cached_input_tokens.reported` = 6 and `reasoning_tokens.reported` = 4. `fn[claude_requests_carry_cache_checkpoints_and_record_cache_usage]` asserts `cached_input_tokens.reported` = 1000 and `cache_creation_input_tokens.reported` = 1200.\n- **Elapsed time is reported.** The successful-retry test and the terminal-failure test both assert `elapsed_ms` > 0, so it is covered for a success and for a failure.\n\nThe remaining marked tests, `fn[bedrock_sdk_retries_are_disabled]` and `fn[explicit_ignored_reads_return_an_error_and_the_assessment_continues]`, add consistent support. The second asserts `attempts` = 5 across a run with several tool errors.\n\nThe behaviour in the cited `Validator.usage` requirement, such as counting usage from calls that return an error, belongs to that requirement and is not reassessed here.",
-  "references": "9d148a6f2fb73d322f41a0ea9829af9ed5f292544cb6ae5d5d49e924b748be31",
+  "rationale": "structural: Retain the prior true judgment. The obligations in `requirements.authoring.usage_requests` and `requirements.authoring.usage_requests.failures`, and the cumulative-usage obligation in `requirements.sdk.graph.running-criteria.Validator.usage`, are unchanged. In `src/authoring/sdk.rs#fn[run]`, each assessment constructs one `Validator`; the criteria loop and `review_tracking_issues` both use that same validator. `crates/trust-but-verify/src/graph.rs#struct[Validator]` owns its `UsageStats`, `#impl[Validator<'d,%20D>]/fn[execute]` connects those counters to the validation context, and `#impl[Validator<'d,%20D>]/fn[verify]` delegates through `execute`. Thus the implementation supports the required per-assessment cumulative accounting.\n\nThe current attempt path also supports the required distinctions: `crates/trust-but-verify/src/agent.rs#fn[converse]` creates usage for each provider attempt, including retry and failure state, while `#impl[ProviderAttempt<'_,%20'_,%20D>/Drop]/fn[drop]` records it. `crates/trust-but-verify/src/graph.rs#impl[UsageStats]/fn[attempt]` populates the attempt, retry, failure, and token-category counts; `#impl[TokenCount]/fn[measurement]` and `#impl[TokenCount]/fn[accumulate]` preserve reported totals separately from missing measurements. `#struct[UsageStats]` includes cached-input, cache-creation, and reasoning token counts. `src/authoring/sdk.rs#impl[AssessmentUsage<'_,%20'_>/Drop]/fn[drop]` publishes the validator counters, and `src/authoring/usage.rs#impl[UsageLog]/fn[observe_usage]` clones them into the serializable `UsageRecord`. `src/authoring/sdk.rs#fn[run]` saves after dropping the assessment and before propagating a validation error; `src/authoring/mod.rs#fn[author_evidence_with_options]` calls `finish`, which records elapsed time and saves the outcome. The source-level configuration in `crates/trust-but-verify/src/agent/providers.rs#fn[bedrock_sdk_loader]` still disables Bedrock SDK retries.\n\nThe changed input is a `ReferenceSet`; its current outgoing `Cites` and `Implements` targets are empty, and the change metadata reports no attachment roles on either side. It therefore supplies no changed implementation root that defeats these premises. The prior rationale's test-reference transition does not alter this structural conclusion; test adequacy is outside this criterion and is not reassessed. The external SDK's runtime interpretation of its retry configuration is not independently established by the adapter source, but no changed obligation depends on a new premise about that behavior.\n\nbehavioral: Retain the previous success judgment. The changed inputs are attachment/reference relationships, not a newly changed usage-test body, and do not defeat the prior behavioral-coverage premise.\n\n`requirements.authoring.usage_requests` requires attempt and token totals, distinguishing partial/unavailable measurements, preserving available cache/reasoning breakdowns, and elapsed time; `requirements.authoring.usage_requests.failures` requires failed-attempt and retry counts for recovered failures and their retention on terminal failure. The cited `requirements.sdk.graph.running-criteria.Validator.usage` refines cumulative usage, including usage from agent calls returning errors. The one-validator-per-assessment clause is a prescribed structural choice, not an additional observable-usage assertion for this behavioral review.\n\nThe current tests still assert the behavioral facts relied on previously: `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]` checks attempts, reported input/output totals, and missing input measurements; `tests/authoring_cli.rs#fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]` checks attempts and accumulated input/output totals. `tests/authoring_cli.rs#fn[a_successful_retry_reports_partial_token_measurements]` checks failed and total attempts, retries after recovery, partial token measurements, and elapsed time. `tests/authoring_cli.rs#fn[terminal_provider_failure_retains_the_retry_and_undelivered_inputs]` checks retained terminal-failure/retry counts and elapsed time. Breakdown evidence remains in `tests/authoring_cli.rs#fn[openai_responses_replays_tool_calls_and_records_usage]` for cached and reasoning tokens, and `tests/authoring_cli.rs#fn[claude_requests_carry_cache_checkpoints_and_record_cache_usage]` for cached-input and cache-creation totals. I also checked the current `tests/authoring_cli.rs#fn[bedrock_run]` and `tests/authoring_cli.rs#fn[bedrock_exchange_with_limit]` helpers: they return the fixture usage record used by the cache test.\n\nThe changed attachment is to `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[bedrock_sdk_retries_are_disabled]`, whose assertion sets SDK `max_attempts()` to 1. The changed reference set also brings in `requirements.authoring.provider_backoff.accounting`: counting provider attempts, including retries, is behavioral and remains supported by the recovery and terminal-failure tests above; disabling hidden SDK retries is a prescribed implementation choice for the structural criterion. Thus the new attached test concerns that structural constraint, rather than supplying or removing the behavioral usage assertions. The prior attachment’s retry-delay parsing/bounds focus did not establish a usage-record obligation.\n\nOne previous premise is too vague to check as stated: `tests/authoring_cli.rs#fn[explicit_ignored_reads_return_an_error_and_the_assessment_continues]` was characterized as general multi-tool-run support. Its current body asserts a provider-attempt count and continuation after tool errors, but that characterization does not map it to a particular usage-record obligation. I do not rely on it; the specific usage assertions above support the retained judgment.",
+  "references": "a870262e2fac192647627d50707355f0d97ddb81146917b0de091da258cd8c7d",
   "inputs": [
     {
       "requirements": "requirements.authoring.usage_requests",
@@ -68,16 +68,6 @@
     },
     {
       "file": "src/authoring/sdk.rs",
-      "item": "struct[AssessmentUsage]",
-      "hash": "3998e8e008872a235ecc35726fae13c93b5e6250d96d7bdaf547bc73e4023344"
-    },
-    {
-      "file": "src/authoring/sdk.rs",
-      "item": "impl[AssessmentUsage<'_,%20'_>/Drop]",
-      "hash": "a7f623e986436b0ece4d02b7805df5db327e2ab12664525b692e6614db2012aa"
-    },
-    {
-      "file": "src/authoring/sdk.rs",
       "item": "impl[AssessmentUsage<'_,%20'_>/Drop]/fn[drop]",
       "hash": "d3767f3479ee1c1f7457031c3bfb7ec9095bcc097794e4b1a63d44958c31cf46"
     },
@@ -92,6 +82,121 @@
       "hash": "c00e8415ee262d33aabe14d23c4d1f206c16e6f72e675cc2d316c27f4321c348"
     },
     {
+      "file": "src/authoring/mod.rs",
+      "item": "fn[author_evidence_with_options]",
+      "hash": "49f25d58a4559afaf31867c1e320ff6ffbe60bf55546467cf868ac3346b5a1a8"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "fn[bedrock_sdk_loader]",
+      "hash": "00149b3270a8dd337fa000357dd3b4d553b3cc65fc102a921444757205b85be3"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "struct[Validator]",
+      "hash": "d90727e1b0872aad81bb82e69b079f8a1c110387ba7e0fd7b3f7e9057d44543e"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[Validator<'d,%20D>]/fn[execute]",
+      "hash": "807a5015afd77dd876f866ed3e422875eef8103383fe82adb04d64b7c839be51"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[Validator<'d,%20D>]/fn[verify]",
+      "hash": "3a2bbdb3f06a33cbff7a1af2c5d08a4f87b3be750b183eba7c1b204ee1e50203"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "struct[UsageStats]",
+      "hash": "47585df12ee63f2905fabc2be40e0f34ccfdb0f88fa577b947a66176c34112e1"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "struct[TokenCount]",
+      "hash": "7d54791be502d7ebaf54b0ac35aafcb6cbb32f7d274b97abe809cac6c0dbc8f8"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent.rs",
+      "item": "fn[converse]",
+      "hash": "b664f957f4a77588596c6224d8175ec50ee6a2012013b9bfb7dc82a46e3ee241"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#2/fn[record_usage]",
+      "hash": "ec37af703933baa6c4357ed5eb41a88375f557bde29253a65e7e5085cb898ee5"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[TokenCount]/fn[accumulate]",
+      "hash": "4691dc7dc0223a65fd5dd8ee41298bd63b60a1544c228e20faa4ad43f7ad5f3f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[UsageStats]/fn[accumulate]",
+      "hash": "1114517da311f7fbbd01799afe39cf2af6e57e56e510a00d4ab1e3faa3f80928"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[Validator<'d,%20D>]/fn[usage]",
+      "hash": "7a17b4f210316b9881a095d948aa987882257b06cc1b3cfd6e121a789d6f8d45"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#2/fn[update_usage]",
+      "hash": "974d173b1030308bda89861b3531381e857bf60d7bfa45a00eca6055a6a620e4"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent.rs",
+      "item": "struct[ProviderAttempt]",
+      "hash": "6935d93667de79c4bba7c5aa00f935415f86f4902a5fb55784e80091ba9ae24c"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent.rs",
+      "item": "impl[ProviderAttempt<'_,%20'_,%20D>/Drop]/fn[drop]",
+      "hash": "4481ecc2392ea7ac3a89da06c0c78928b7fbb1d2fdad32957785a54ff30cdf9d"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[TokenCount]/fn[measurement]",
+      "hash": "19a19b283ba3f3968058d4cabd4a81191e1db2c36cc98499f3e47f25afe1507f"
+    },
+    {
+      "file": "src/authoring/usage.rs",
+      "item": "impl[UsageLog]/fn[save]",
+      "hash": "f00786722bf0d63b6d266cb3f4ce87e53bd9699565315e5733d9de8d21fccbff"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[Validator<'d,%20D>]/fn[new]",
+      "hash": "7e247bfebce520f9b910d850f6d4a41b894e8e6927ea9872cb6ce26acb35efee"
+    },
+    {
+      "file": "src/authoring/sdk.rs",
+      "item": "fn[review_tracking_issues]",
+      "hash": "57bd0429dca52de572eedf000c7d9901b8698d9fedf7a5de9b78b9b0616771e5"
+    },
+    {
+      "file": "src/authoring/sdk.rs",
+      "item": "struct[AssessmentUsage]",
+      "hash": "3998e8e008872a235ecc35726fae13c93b5e6250d96d7bdaf547bc73e4023344"
+    },
+    {
+      "file": "src/authoring/sdk.rs",
+      "item": "impl[Review<'_>]/fn[ask]",
+      "hash": "188e10275978d6fd90085e2f92b7ed0a34c4e406357fce7bac9a98e7d19909ae"
+    },
+    {
+      "file": "src/authoring/sdk.rs",
+      "item": "impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]",
+      "hash": "d110cfa94b2d0b850295c90417438a852c1561c3c999e479bccae5b85ddb5062"
+    },
+    {
+      "file": "crates/trust-but-verify/src/graph.rs",
+      "item": "impl[UsageStats]/fn[attempt]",
+      "hash": "8c11f2510afbaaf54f119e8cb92ea5f6ab7d093a140cd2a5857205dfd2a7cffb"
+    },
+    {
       "file": "crates/trust-but-verify/src/agent/providers.rs",
       "item": "mod[tests]/fn[bedrock_sdk_retries_are_disabled]",
       "hash": "843d31090f51e321289a9fc32bd4f4a4734f693ee195c896035374308fb2e66f"
@@ -99,7 +204,7 @@
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]",
-      "hash": "8f945f0f3bc778f21e5d2a1d0c25a6e867e2239a71a25cbf0346dda2cc5d8e31"
+      "hash": "75349d5ab99405881a9754b2d8a149b81148a88abf771fea920b0ad02b3ba67b"
     },
     {
       "file": "tests/authoring_cli.rs",
@@ -119,7 +224,7 @@
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]",
-      "hash": "f8520cf9ca546d090f86229eb654348be29397ea2fd3d3b462f205fd51145712"
+      "hash": "764a219487a435e74068481cf4198a2ee6115f5068f213e78b7c26eed041fc17"
     },
     {
       "file": "tests/authoring_cli.rs",
@@ -130,6 +235,33 @@
       "file": "tests/authoring_cli.rs",
       "item": "fn[openai_responses_replays_tool_calls_and_records_usage]",
       "hash": "eec0229912407844fab6244fd0268fc9a8554f246029eb2539c7548881e7c7d1"
+    },
+    {
+      "file": "tests/authoring_cli.rs",
+      "item": "fn[bedrock_run]",
+      "hash": "da7d4cbb28e1fafc479c9556b2c960870889a88e668f77f32eb0a97a91b87bc4"
+    },
+    {
+      "file": "tests/authoring_cli.rs",
+      "item": "fn[bedrock_exchange_with_limit]",
+      "hash": "e0c1b5b8ee790c63a0374ba6bb2f3fda105f176c184be96556f3b875f515ed3c"
+    },
+    {
+      "requirements": "requirements.authoring.provider_backoff.accounting",
+      "matches": [
+        "requirements.authoring.provider_backoff.accounting"
+      ],
+      "text": [
+        ":::{req} provider_backoff.accounting",
+        "Each provider completion attempt, including transient-failure retries, MUST count toward the assessment totals under {cite}`requirements.authoring.usage_requests`.",
+        "Hidden SDK retries MUST remain disabled so the harness can account for attempts.",
+        ":::"
+      ]
+    },
+    {
+      "file": "md/requirements/sdk/habeas.md",
+      "item": "section[Putting%20it%20together%20in%20Habeas%20Codicem]/section[Supply%20data%20and%20validation%20policy]/paragraph@81c92ac5d967",
+      "hash": "81c92ac5d9674e148196ff419b1a62d0dddd5a71a57a3793ecef195d50e70771"
     }
   ],
   "review_context": {
@@ -259,12 +391,14 @@
       "structural": {
         "previous_judgment": true,
         "decision": "retained",
-        "rationale": "The change to `src/authoring/sdk.rs#fn[run]` does not invalidate the earlier judgment. The premises the old rationale relied on still hold in the current body.\n\n1. One validator per assessment. `run` still builds a single `trust_but_verify::graph::Validator::new(&graph)` inside `AssessmentUsage`. Every `verify` call in the kinds loop goes through `assessment.validator`. `review_tracking_issues` receives `&mut assessment.validator`. No second validator is created and none is shared across assessments.\n\n2. Attempt, token, failure and retry totals. `Drop for AssessmentUsage` still calls `self.log.observe_usage(self.validator.usage())`. `UsageLog::observe_usage` stores the whole `UsageStats` clone in `UsageRecord.provider_usage`. That carries the SDK counts, including failures and retries, and the partial, unavailable, cache and reasoning distinctions. The counting itself belongs to `requirements.sdk.graph.running-criteria.Validator.usage`. On the terminal-failure path, `run` still does `drop(assessment)` and `usage.save()?` before it maps and propagates the error. The accumulated counts are therefore retained on failure.\n\n3. Elapsed time. `UsageRecord.elapsed_ms` is set in `UsageLog::finish`. The text doesn't prescribe how it is measured, so this stays an observable behavior, not a structural obligation.\n\nThe `{impl}` markers on `run` and `src/authoring/usage.rs#struct[UsageRecord]` are still in place."
+        "rationale": "Retain the prior true judgment. The obligations in `requirements.authoring.usage_requests` and `requirements.authoring.usage_requests.failures`, and the cumulative-usage obligation in `requirements.sdk.graph.running-criteria.Validator.usage`, are unchanged. In `src/authoring/sdk.rs#fn[run]`, each assessment constructs one `Validator`; the criteria loop and `review_tracking_issues` both use that same validator. `crates/trust-but-verify/src/graph.rs#struct[Validator]` owns its `UsageStats`, `#impl[Validator<'d,%20D>]/fn[execute]` connects those counters to the validation context, and `#impl[Validator<'d,%20D>]/fn[verify]` delegates through `execute`. Thus the implementation supports the required per-assessment cumulative accounting.\n\nThe current attempt path also supports the required distinctions: `crates/trust-but-verify/src/agent.rs#fn[converse]` creates usage for each provider attempt, including retry and failure state, while `#impl[ProviderAttempt<'_,%20'_,%20D>/Drop]/fn[drop]` records it. `crates/trust-but-verify/src/graph.rs#impl[UsageStats]/fn[attempt]` populates the attempt, retry, failure, and token-category counts; `#impl[TokenCount]/fn[measurement]` and `#impl[TokenCount]/fn[accumulate]` preserve reported totals separately from missing measurements. `#struct[UsageStats]` includes cached-input, cache-creation, and reasoning token counts. `src/authoring/sdk.rs#impl[AssessmentUsage<'_,%20'_>/Drop]/fn[drop]` publishes the validator counters, and `src/authoring/usage.rs#impl[UsageLog]/fn[observe_usage]` clones them into the serializable `UsageRecord`. `src/authoring/sdk.rs#fn[run]` saves after dropping the assessment and before propagating a validation error; `src/authoring/mod.rs#fn[author_evidence_with_options]` calls `finish`, which records elapsed time and saves the outcome. The source-level configuration in `crates/trust-but-verify/src/agent/providers.rs#fn[bedrock_sdk_loader]` still disables Bedrock SDK retries.\n\nThe changed input is a `ReferenceSet`; its current outgoing `Cites` and `Implements` targets are empty, and the change metadata reports no attachment roles on either side. It therefore supplies no changed implementation root that defeats these premises. The prior rationale's test-reference transition does not alter this structural conclusion; test adequacy is outside this criterion and is not reassessed. The external SDK's runtime interpretation of its retry configuration is not independently established by the adapter source, but no changed obligation depends on a new premise about that behavior."
+      },
+      "behavioral": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "Retain the previous success judgment. The changed inputs are attachment/reference relationships, not a newly changed usage-test body, and do not defeat the prior behavioral-coverage premise.\n\n`requirements.authoring.usage_requests` requires attempt and token totals, distinguishing partial/unavailable measurements, preserving available cache/reasoning breakdowns, and elapsed time; `requirements.authoring.usage_requests.failures` requires failed-attempt and retry counts for recovered failures and their retention on terminal failure. The cited `requirements.sdk.graph.running-criteria.Validator.usage` refines cumulative usage, including usage from agent calls returning errors. The one-validator-per-assessment clause is a prescribed structural choice, not an additional observable-usage assertion for this behavioral review.\n\nThe current tests still assert the behavioral facts relied on previously: `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]` checks attempts, reported input/output totals, and missing input measurements; `tests/authoring_cli.rs#fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]` checks attempts and accumulated input/output totals. `tests/authoring_cli.rs#fn[a_successful_retry_reports_partial_token_measurements]` checks failed and total attempts, retries after recovery, partial token measurements, and elapsed time. `tests/authoring_cli.rs#fn[terminal_provider_failure_retains_the_retry_and_undelivered_inputs]` checks retained terminal-failure/retry counts and elapsed time. Breakdown evidence remains in `tests/authoring_cli.rs#fn[openai_responses_replays_tool_calls_and_records_usage]` for cached and reasoning tokens, and `tests/authoring_cli.rs#fn[claude_requests_carry_cache_checkpoints_and_record_cache_usage]` for cached-input and cache-creation totals. I also checked the current `tests/authoring_cli.rs#fn[bedrock_run]` and `tests/authoring_cli.rs#fn[bedrock_exchange_with_limit]` helpers: they return the fixture usage record used by the cache test.\n\nThe changed attachment is to `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[bedrock_sdk_retries_are_disabled]`, whose assertion sets SDK `max_attempts()` to 1. The changed reference set also brings in `requirements.authoring.provider_backoff.accounting`: counting provider attempts, including retries, is behavioral and remains supported by the recovery and terminal-failure tests above; disabling hidden SDK retries is a prescribed implementation choice for the structural criterion. Thus the new attached test concerns that structural constraint, rather than supplying or removing the behavioral usage assertions. The prior attachment’s retry-delay parsing/bounds focus did not establish a usage-record obligation.\n\nOne previous premise is too vague to check as stated: `tests/authoring_cli.rs#fn[explicit_ignored_reads_return_an_error_and_the_assessment_continues]` was characterized as general multi-tool-run support. Its current body asserts a provider-attempt count and continuation after tool errors, but that characterization does not map it to a particular usage-record obligation. I do not rely on it; the specific usage assertions above support the retained judgment."
       }
-    },
-    "reused": [
-      "behavioral"
-    ]
+    }
   },
   "dependencies": [
     {
@@ -274,7 +408,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "9d148a6f2fb73d322f41a0ea9829af9ed5f292544cb6ae5d5d49e924b748be31"
+          "value": "a870262e2fac192647627d50707355f0d97ddb81146917b0de091da258cd8c7d"
         }
       ]
     },
@@ -357,36 +491,50 @@
       ]
     },
     {
-      "Node": [
+      "OutgoingEdges": [
         {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/authoring/sdk.rs"
-            },
-            "selector": "struct[AssessmentUsage]"
-          }
+          "Requirement": "requirements.authoring.usage_requests"
         },
+        "Cites",
         {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "3998e8e008872a235ecc35726fae13c93b5e6250d96d7bdaf547bc73e4023344"
+          "scheme": "node-path-set-sha256-v1",
+          "value": "c290021a13d9e87d4771f64918fdada2996f52c5ca312d48e0ea7b45c8155113"
         }
       ]
     },
     {
-      "Node": [
+      "OutgoingEdges": [
         {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/authoring/sdk.rs"
-            },
-            "selector": "impl[AssessmentUsage<'_,%20'_>/Drop]"
-          }
+          "Requirement": "requirements.authoring.usage_requests"
         },
+        "Implements",
         {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "cb77bb569c213f55ab044fd156d7ca79d913f9430c51eccd1bcf21063bfd5db2"
+          "scheme": "node-path-set-sha256-v1",
+          "value": "e6f70e7b834a8acfb327818940406222a2d713c412952b8bacac6fa3366665e7"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.usage_requests"
+        },
+        "Tests",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "a568cfec18238d1694a76a760ee1bb9c589f70654c4f7aae478fa4912089d1cb"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.usage_requests"
+        },
+        "Acknowledges",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
         }
       ]
     },
@@ -447,6 +595,451 @@
           "Source": {
             "resource": {
               "scheme": "repo",
+              "location": "src/authoring/mod.rs"
+            },
+            "selector": "fn[author_evidence_with_options]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "49f25d58a4559afaf31867c1e320ff6ffbe60bf55546467cf868ac3346b5a1a8"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "fn[bedrock_sdk_loader]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "00149b3270a8dd337fa000357dd3b4d553b3cc65fc102a921444757205b85be3"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "struct[Validator]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d90727e1b0872aad81bb82e69b079f8a1c110387ba7e0fd7b3f7e9057d44543e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Validator<'d,%20D>]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "807a5015afd77dd876f866ed3e422875eef8103383fe82adb04d64b7c839be51"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Validator<'d,%20D>]/fn[verify]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "3a2bbdb3f06a33cbff7a1af2c5d08a4f87b3be750b183eba7c1b204ee1e50203"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "struct[UsageStats]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "47585df12ee63f2905fabc2be40e0f34ccfdb0f88fa577b947a66176c34112e1"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "struct[TokenCount]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7d54791be502d7ebaf54b0ac35aafcb6cbb32f7d274b97abe809cac6c0dbc8f8"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent.rs"
+            },
+            "selector": "fn[converse]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "b664f957f4a77588596c6224d8175ec50ee6a2012013b9bfb7dc82a46e3ee241"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[record_usage]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ec37af703933baa6c4357ed5eb41a88375f557bde29253a65e7e5085cb898ee5"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.provider_backoff.accounting"
+        },
+        "Cites",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/sdk/habeas.md"
+            },
+            "selector": "section[Putting%20it%20together%20in%20Habeas%20Codicem]/section[Supply%20data%20and%20validation%20policy]/paragraph@81c92ac5d967"
+          }
+        },
+        "Cites",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[TokenCount]/fn[accumulate]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4691dc7dc0223a65fd5dd8ee41298bd63b60a1544c228e20faa4ad43f7ad5f3f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[UsageStats]/fn[accumulate]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1114517da311f7fbbd01799afe39cf2af6e57e56e510a00d4ab1e3faa3f80928"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Validator<'d,%20D>]/fn[usage]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7a17b4f210316b9881a095d948aa987882257b06cc1b3cfd6e121a789d6f8d45"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[update_usage]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "974d173b1030308bda89861b3531381e857bf60d7bfa45a00eca6055a6a620e4"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "ReferenceSet": "a870262e2fac192647627d50707355f0d97ddb81146917b0de091da258cd8c7d"
+        },
+        "Cites",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "ReferenceSet": "a870262e2fac192647627d50707355f0d97ddb81146917b0de091da258cd8c7d"
+        },
+        "Implements",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent.rs"
+            },
+            "selector": "struct[ProviderAttempt]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "6935d93667de79c4bba7c5aa00f935415f86f4902a5fb55784e80091ba9ae24c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent.rs"
+            },
+            "selector": "impl[ProviderAttempt<'_,%20'_,%20D>/Drop]/fn[drop]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4481ecc2392ea7ac3a89da06c0c78928b7fbb1d2fdad32957785a54ff30cdf9d"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[TokenCount]/fn[measurement]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "19a19b283ba3f3968058d4cabd4a81191e1db2c36cc98499f3e47f25afe1507f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/usage.rs"
+            },
+            "selector": "impl[UsageLog]/fn[save]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f00786722bf0d63b6d266cb3f4ce87e53bd9699565315e5733d9de8d21fccbff"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Validator<'d,%20D>]/fn[new]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7e247bfebce520f9b910d850f6d4a41b894e8e6927ea9872cb6ce26acb35efee"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "fn[review_tracking_issues]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "57bd0429dca52de572eedf000c7d9901b8698d9fedf7a5de9b78b9b0616771e5"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "struct[AssessmentUsage]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "3998e8e008872a235ecc35726fae13c93b5e6250d96d7bdaf547bc73e4023344"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "impl[Review<'_>]/fn[ask]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "188e10275978d6fd90085e2f92b7ed0a34c4e406357fce7bac9a98e7d19909ae"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/authoring/sdk.rs"
+            },
+            "selector": "impl[Review<'_>/Criterion<HabeasDomain>]/fn[execute]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d110cfa94b2d0b850295c90417438a852c1561c3c999e479bccae5b85ddb5062"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[UsageStats]/fn[attempt]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "8c11f2510afbaaf54f119e8cb92ea5f6ab7d093a140cd2a5857205dfd2a7cffb"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
               "location": "crates/trust-but-verify/src/agent/providers.rs"
             },
             "selector": "mod[tests]/fn[bedrock_sdk_retries_are_disabled]"
@@ -471,7 +1064,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "8f945f0f3bc778f21e5d2a1d0c25a6e867e2239a71a25cbf0346dda2cc5d8e31"
+          "value": "75349d5ab99405881a9754b2d8a149b81148a88abf771fea920b0ad02b3ba67b"
         }
       ]
     },
@@ -539,7 +1132,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "f8520cf9ca546d090f86229eb654348be29397ea2fd3d3b462f205fd51145712"
+          "value": "764a219487a435e74068481cf4198a2ee6115f5068f213e78b7c26eed041fc17"
         }
       ]
     },
@@ -576,12 +1169,86 @@
           "value": "f57589b2e5b4f8c6b27ed9a4b5eeef341b62db04398c059076185cee372271f3"
         }
       ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[bedrock_run]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "da7d4cbb28e1fafc479c9556b2c960870889a88e668f77f32eb0a97a91b87bc4"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[bedrock_exchange_with_limit]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "e0c1b5b8ee790c63a0374ba6bb2f3fda105f176c184be96556f3b875f515ed3c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Requirement": "requirements.authoring.provider_backoff.accounting"
+        },
+        {
+          "scheme": "habeas-input-v1",
+          "value": "751e7e0f932fee74f41cd7dbccdde73d3986e79d70c9bc29412a735bacf02a12"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "md/requirements/sdk/habeas.md"
+            },
+            "selector": "section[Putting%20it%20together%20in%20Habeas%20Codicem]/section[Supply%20data%20and%20validation%20policy]/paragraph@81c92ac5d967"
+          }
+        },
+        {
+          "scheme": "markdown-structural-v1:own-v1",
+          "value": "81c92ac5d9674e148196ff419b1a62d0dddd5a71a57a3793ecef195d50e70771"
+        }
+      ]
+    },
+    {
+      "OutgoingEdges": [
+        {
+          "Requirement": "requirements.authoring.usage_requests"
+        },
+        "Mandatory",
+        {
+          "scheme": "node-path-set-sha256-v1",
+          "value": "093ea80c3c6dc46df0873f2f312b9d12c1f692cc6d4420a436f8e2405368c529"
+        }
+      ]
     }
   ],
   "format_version": 3,
   "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "8404e2685faa6dc323eaaea707efa64b0e68bfcc604e074371d796a3b33bd909",
-    "behavioral": "a82ce0d92c55e92ab4611d747ef76a3134542651133ed582bb1817bb5e4c4dd9"
+    "structural": "31a7d4fa8d28c55b66a515944bb4f4f534105563cb4d90542d45c77859489cb1",
+    "behavioral": "53e3c924e0dd7941cbc236bcd8180d1adc1ead81674edaf12d4a07c2fb9046e7"
   }
 }

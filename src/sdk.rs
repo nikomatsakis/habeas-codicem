@@ -439,6 +439,7 @@ impl Domain for HabeasDomain {
 
     type NodeContent = HabeasNodeContent;
 
+    // {impl}`requirements.authoring.github_reads.cache`
     // {impl}`requirements.sdk.habeas.github_nodes`
     fn node_content(&self, node: &NodeId<Self>) -> std::io::Result<HabeasNodeContent> {
         let data = self

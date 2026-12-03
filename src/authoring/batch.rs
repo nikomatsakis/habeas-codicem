@@ -102,7 +102,8 @@ async fn run_batch(
             let path = subject.evidence_path(&root);
             let relative = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy();
             options.filter.matches(
-                LoadedDetailEvidence::load_path(&root, &relative, &inspection.report).state(),
+                LoadedDetailEvidence::load_path(&root, &relative, &inspection.report)
+                    .category_state(),
             )
         });
     }
@@ -275,6 +276,9 @@ pub(super) async fn finish_corrections(
     Ok(())
 }
 
+// {impl}`requirements.authoring.batch.interruption`
+// {impl}`requirements.authoring.batch.isolation`
+// {impl}`requirements.authoring.concurrency.isolation`
 // {impl}`requirements.authoring.concurrency`
 async fn assess_round(
     root: &Path,
@@ -571,10 +575,9 @@ pub(super) fn subject_matches_filter(
     }
     let path = subject.evidence_path(root);
     let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
-    Ok(
-        filter
-            .matches(LoadedDetailEvidence::load_path(root, &relative, &inspection.report).state()),
-    )
+    Ok(filter.matches(
+        LoadedDetailEvidence::load_path(root, &relative, &inspection.report).category_state(),
+    ))
 }
 
 /// Whether one named subject's evidence is current, so default authoring
@@ -813,6 +816,7 @@ mod tests {
 
     // {test}`requirements.authoring.batch`
     // {test}`requirements.authoring.persistence`
+    // {test}`requirements.authoring.batch.interruption`
     #[test]
     fn cancellation_after_staging_prevents_replacement_but_preserves_committed_evidence() {
         let root = tempfile::tempdir().unwrap();
@@ -924,6 +928,7 @@ mod tests {
         assert!(queue.is_empty());
     }
 
+    // {test}`requirements.authoring.progress.inspection`
     // {test}`requirements.authoring.progress`
     // {test}`requirements.authoring.batch`
     #[test]
@@ -982,6 +987,9 @@ mod tests {
         );
     }
 
+    // {test}`requirements.references.citation_review`
+    // {test}`requirements.authoring.batch.cleanup`
+    // {test}`requirements.authoring.refresh.current`
     // {test}`requirements.references.citation_review.book_commentary`
     // {test}`requirements.authoring.batch`
     #[test]
@@ -1042,6 +1050,8 @@ mod tests {
         assert!(!path.exists());
     }
 
+    // {test}`requirements.authoring.progress.inspection`
+    // {test}`requirements.authoring.refresh.current`
     // {test}`requirements.authoring.batch`
     // {test}`requirements.references.site_review`
     #[test]
@@ -1057,7 +1067,30 @@ mod tests {
                 .map(AuthoringSubject::label)
                 .collect::<Vec<_>>()
         };
-        let (subjects, unchanged) = select_subjects(root, &inspection, None, false, &mut |_| {});
+        let mut updates = Vec::new();
+        let (subjects, unchanged) =
+            select_subjects(root, &inspection, None, false, &mut |update| {
+                updates.push(update)
+            });
+        assert!(
+            updates
+                .iter()
+                .all(|update| update.stage == "selecting assessments")
+        );
+        assert_eq!(
+            updates
+                .iter()
+                .map(|u| (u.completed, u.total))
+                .collect::<Vec<_>>(),
+            [
+                (0, None),
+                (0, Some(4)),
+                (1, Some(4)),
+                (2, Some(4)),
+                (3, Some(4)),
+                (4, Some(4))
+            ]
+        );
         assert_eq!(
             labels(subjects),
             [
@@ -1084,6 +1117,7 @@ mod tests {
         assert_eq!(unchanged, 1);
     }
 
+    // {test}`requirements.authoring.batch.cleanup`
     // {test}`requirements.authoring.batch`
     // {test}`requirements.references.site_review`
     // {test}`requirements.references.citation_review`

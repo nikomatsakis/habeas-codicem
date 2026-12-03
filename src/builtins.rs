@@ -102,6 +102,7 @@ fn quoted_text(chapter: &str, marker: &str) -> String {
 mod tests {
     use super::*;
 
+    // {test}`requirements.test-coverage.check.exceptions.reviews`
     // {test}`requirements.test-coverage.check.exceptions.anchor`
     #[test]
     // {test}`requirements.references.builtin_definitions`

@@ -631,6 +631,7 @@ mod tests {
         );
     }
 
+    // {test}`requirements.authoring.configuration_precedence.ollama`
     // {test}`requirements.sdk.graph.agent-harness.agent_config`
     // {test}`requirements.sdk.graph.agent-harness.OptionValue`
     // {test}`requirements.sdk.graph.agent-harness.OpenAiConfig`

@@ -24,7 +24,6 @@ fn project() -> TempDir {
     temp
 }
 
-// {test}`requirements.references.rust_item_coverage`
 // {test}`requirements.cli.status`
 // {test}`requirements.references.coverage.tests`
 // {test}`requirements.references.procedure`
@@ -228,7 +227,6 @@ fn obsolete_coverage_history_table_is_rejected_by_all_workspace_loaders() {
     }
 }
 
-// {test}`requirements.references.rust_item_coverage`
 // {test}`requirements.references.coverage.examples`
 #[test]
 fn untracked_examples_are_checked_as_cargo_targets() {

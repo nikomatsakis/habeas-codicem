@@ -584,7 +584,6 @@ mod tests {
     }
 
     // {test}`requirements.references.rust_item_coverage.parsing`
-    // {test}`requirements.references.rust_item_coverage`
     #[test]
     fn reports_all_files_and_parse_failures() {
         let project = TempDir::new().unwrap();
@@ -637,6 +636,7 @@ mod tests {
         }
     }
 
+    // {test}`requirements.authoring.progress.inspection`
     // {test}`requirements.authoring.progress`
     #[test]
     fn rust_function_coverage_reports_counted_progress_per_file() {

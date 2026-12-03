@@ -117,6 +117,8 @@ fn tool_error(call: &ToolCall, text: impl Into<String>) -> ToolResult {
     }
 }
 
+// {impl}`requirements.authoring.provider_backoff.accounting`
+// {impl}`requirements.authoring.submission.acceptance`
 // {impl}`requirements.sdk.graph.agent-harness.submission_count`
 #[doc(hidden)]
 pub async fn converse<P: CompletionProvider, C: Conversation, D: crate::domain::Domain, T>(

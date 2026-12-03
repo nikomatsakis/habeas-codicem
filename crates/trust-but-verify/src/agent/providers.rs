@@ -78,6 +78,7 @@ impl RigProvider {
     }
 }
 
+// {impl}`requirements.authoring.configuration_precedence.bedrock`
 async fn bedrock_sdk_config(config: &BedrockConfig) -> aws_config::SdkConfig {
     bedrock_sdk_loader(
         config,
@@ -87,6 +88,7 @@ async fn bedrock_sdk_config(config: &BedrockConfig) -> aws_config::SdkConfig {
     .await
 }
 
+// {impl}`requirements.authoring.provider_backoff.accounting`
 /// Applies a Bedrock record to an SDK loader, leaving every omitted value to
 /// the loader's standard resolution.
 fn bedrock_sdk_loader(
@@ -350,6 +352,7 @@ mod tests {
         error.with_response_headers(Some(headers))
     }
 
+    // {test}`requirements.authoring.provider_backoff.permanent`
     // {test}`requirements.authoring.provider_backoff`
     #[test]
     fn retries_throttling_unavailability_and_timeouts_but_not_permanent_errors() {
@@ -395,6 +398,7 @@ mod tests {
         );
     }
 
+    // {test}`requirements.authoring.provider_backoff.permanent`
     // {test}`requirements.authoring.provider_backoff`
     #[test]
     fn transient_bedrock_codes_retry_whatever_their_http_status() {
@@ -411,22 +415,64 @@ mod tests {
                 "{status:?} {code}"
             );
         }
-        // A permanent code does not override a transient status.
-        assert!(
-            ProviderBackoff::default()
-                .next_delay(&io::Error::other(provider_error(
-                    Some(503),
-                    Some("ValidationException")
-                )))
-                .is_some()
-        );
     }
 
+    // {test}`requirements.authoring.provider_backoff`
+    // {test}`requirements.authoring.provider_backoff.permanent`
+    #[test]
+    fn explicit_permanent_codes_override_transient_statuses() {
+        for code in [
+            "ValidationException",
+            "AccessDeniedException",
+            "UnrecognizedClientException",
+            "InvalidSignatureException",
+            "ExpiredTokenException",
+            "InvalidParameterException",
+            "invalid_request_error",
+            "invalid_request",
+            "context_length_exceeded",
+            "invalid_api_key",
+            "authentication_error",
+            "permission_denied",
+        ] {
+            for status in [None, Some(429), Some(500), Some(502), Some(503), Some(504)] {
+                let error = io::Error::other(provider_error(status, Some(code)));
+                assert!(
+                    matches!(
+                        ProviderBackoff::default().retry(error, Instant::now()),
+                        Retry::Stop(_)
+                    ),
+                    "{status:?} {code}"
+                );
+            }
+        }
+        let timed_out = io::Error::new(
+            io::ErrorKind::TimedOut,
+            provider_error(Some(503), Some("ValidationException")),
+        );
+        assert!(ProviderBackoff::default().next_delay(&timed_out).is_none());
+        for code in [None, Some("unrecognized_code")] {
+            assert!(
+                ProviderBackoff::default()
+                    .next_delay(&io::Error::other(provider_error(Some(503), code)))
+                    .is_some()
+            );
+        }
+    }
+
+    // {test}`requirements.authoring.provider_backoff`
+    // {test}`requirements.authoring.provider_backoff.delay`
+    // {test}`requirements.authoring.provider_backoff.permanent`
     // {test}`requirements.authoring.provider_backoff.limit`
     #[test]
     fn retrying_stops_once_a_request_has_failed_for_a_minute() {
         let throttled = || io::Error::other(provider_error(Some(429), Some("ThrottlingException")));
         let start = Instant::now();
+        let denied = io::Error::other(provider_error(Some(403), Some("AccessDeniedException")));
+        assert!(matches!(
+            ProviderBackoff::default().retry(denied, start),
+            Retry::Stop(_)
+        ));
         let mut backoff = ProviderBackoff::default();
         let mut now = start;
         let mut attempts = 0;
@@ -471,6 +517,21 @@ mod tests {
         );
         assert!(
             message.contains("HTTP 429 ThrottlingException"),
+            "{message}"
+        );
+        let mut later = ProviderBackoff::default();
+        assert!(matches!(later.retry(throttled(), start), Retry::Wait(_)));
+        let failure = io::Error::other(with_retry_after(
+            provider_error(Some(503), Some("ServiceUnavailableException")),
+            "51",
+        ));
+        let Retry::Stop(error) = later.retry(failure, start + Duration::from_secs(10)) else {
+            panic!("later Retry-After exceeded the budget");
+        };
+        let message = error.to_string();
+        assert!(message.contains("after 2 attempts"), "{message}");
+        assert!(
+            message.contains("HTTP 503 ServiceUnavailableException"),
             "{message}"
         );
         // A Retry-After past the minute stops at once.
@@ -549,6 +610,7 @@ mod tests {
         );
     }
 
+    // {test}`requirements.authoring.provider_backoff.delay`
     // {test}`requirements.authoring.provider_backoff`
     #[test]
     fn jittered_backoff_grows_to_a_ceiling() {
@@ -565,8 +627,23 @@ mod tests {
             }
         }
         assert!(capped_draws.len() > 1);
+        for attempt in 0..6 {
+            let mut draws = std::collections::BTreeSet::new();
+            let window = Duration::from_secs(1 << attempt);
+            for _ in 0..32 {
+                let mut backoff = ProviderBackoff::default();
+                for _ in 0..attempt {
+                    backoff.next_delay(&error).unwrap();
+                }
+                let delay = backoff.next_delay(&error).unwrap();
+                assert!((window / 2..=window).contains(&delay));
+                draws.insert(delay);
+            }
+            assert!(draws.len() > 1);
+        }
     }
 
+    // {test}`requirements.authoring.provider_backoff.delay`
     // {test}`requirements.authoring.provider_backoff`
     #[test]
     fn retry_after_accepts_seconds_and_dates_without_shortening_provider_delay() {
@@ -587,6 +664,10 @@ mod tests {
             ProviderBackoff::default().next_delay(&error),
             Some(Duration::from_secs(90))
         );
+        let future = httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(120));
+        let dated = io::Error::other(with_retry_after(provider_error(Some(429), None), &future));
+        let delay = ProviderBackoff::default().next_delay(&dated).unwrap();
+        assert!(delay >= Duration::from_secs(119));
         for minimum in ["0", "5", "45"] {
             let mut backoff = ProviderBackoff::default();
             let throttled = io::Error::other(provider_error(Some(429), None));
@@ -603,6 +684,7 @@ mod tests {
         }
     }
 
+    // {test}`requirements.authoring.provider_backoff.accounting`
     // {test}`requirements.authoring.provider_backoff`
     // {test}`requirements.authoring.usage_requests`
     #[tokio::test]

@@ -104,6 +104,8 @@ impl AssessmentSources {
         )
     }
 
+    // {impl}`requirements.authoring.fixme_inputs`
+    // {impl}`requirements.authoring.submission.criteria`
     // {impl}`requirements.authoring.github_reads`
     pub(crate) fn prepare_with_context(
         mut domain: crate::sdk::HabeasDomain,
@@ -1588,6 +1590,7 @@ pub(crate) mod tests {
         );
     }
 
+    // {test}`requirements.authoring.github_reads.acknowledgments`
     // {test}`requirements.authoring.fixme_inputs`
     #[test]
     fn acknowledgment_metadata_is_ordered_and_deduplicates_issue_options() {
@@ -1727,6 +1730,7 @@ pub(crate) mod tests {
         assert!(error.to_string().contains("private/skill.md"), "{error}");
     }
 
+    // {test}`requirements.authoring.adaptive.acknowledgments`
     // {test}`requirements.references.authoring_inputs`
     // {test}`requirements.references.builtin_definitions`
     // {test}`requirements.references.site_review`

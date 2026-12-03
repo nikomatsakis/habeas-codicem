@@ -54,6 +54,7 @@ fn unknown_command_fails_with_usage() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("Usage: habeas"));
 }
 
+// {test}`requirements.authoring.invocation.alias`
 // {test}`requirements.cli.clap`
 // {test}`requirements.authoring.invocation`
 #[test]

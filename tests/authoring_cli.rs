@@ -476,6 +476,12 @@ fn behavioral_review_discovers_implementation_locations_without_receiving_their_
     );
 }
 
+// {test}`requirements.authoring.configuration_precedence.credentials`
+// {test}`requirements.authoring.invocation.completion`
+// {test}`requirements.authoring.persistence.outcomes`
+// {test}`requirements.authoring.usage_storage.destination`
+// {test}`requirements.authoring.github_reads.acknowledgments`
+// {test}`requirements.authoring.usage_storage.privacy`
 // {test}`requirements.authoring.submission`
 // {test}`requirements.authoring.persistence.destination`
 // {test}`requirements.authoring.complete_initial_bundle`
@@ -493,7 +499,6 @@ fn behavioral_review_discovers_implementation_locations_without_receiving_their_
 // {test}`requirements.authoring.usage_requests`
 // {test}`requirements.authoring.mandatory_inputs`
 // {test}`requirements.authoring.github_reads`
-// {test}`requirements.authoring.invocation`
 // {test}`requirements.configuration.serialization`
 // {test}`requirements.ci.fixme_implementation_gap`
 // {test}`requirements.sdk.habeas.assessment_policy`
@@ -526,10 +531,19 @@ fn ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free() {
         reply(vec![call(
             "submit",
             "submit_result",
-            json!({"result":{"status":"acknowledged_gap","entries":["example/app#125"],"rationale":"SECRET_RATIONALE: `src/lib.rs#fn[ready]` documents the gap."}}),
+            json!({"result":{"status":"acknowledged_gap","entries":["example/app#125"],"rationale":"SECRET_RATIONALE: `src/lib.rs#fn[ready_test]` has no assertion of the returned result; the acknowledgment at `src/lib.rs#fn[ready]` names this testing gap."}}),
         )]),
     ]);
     let fixture = Fixture::new(&server.endpoint);
+    let source = fixture.project.join("src/lib.rs");
+    fs::write(
+        &source,
+        fs::read_to_string(&source).unwrap().replace(
+            "One acknowledged gap.",
+            "The readiness test has no assertion of the returned result.",
+        ),
+    )
+    .unwrap();
     let user_config = fixture.config.join("habeas/config.toml");
     let configured = fs::read(&user_config).unwrap();
     let output = fixture.run(&["author-evidence", SUBJECT]);
@@ -635,7 +649,7 @@ fn ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free() {
     );
     assert_eq!(
         evidence["criteria"]["behavioral"]["output"]["rationale"],
-        "SECRET_RATIONALE: `src/lib.rs#fn[ready]` documents the gap."
+        "SECRET_RATIONALE: `src/lib.rs#fn[ready_test]` has no assertion of the returned result; the acknowledgment at `src/lib.rs#fn[ready]` names this testing gap."
     );
     assert_eq!(evidence["requirement"], REQUIREMENT);
     let inputs = evidence["inputs"].as_array().unwrap();
@@ -654,7 +668,7 @@ fn ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free() {
     }
     // The acknowledgment has its own metadata alongside the implementation root.
     assert!(prompt.contains(":github: example/app#125"));
-    assert!(prompt.contains("One acknowledged gap."));
+    assert!(prompt.contains("The readiness test has no assertion of the returned result."));
     // GitHub is unreachable, so the issue is supplied as open, but the state
     // is not recorded.
     assert!(
@@ -722,6 +736,14 @@ fn ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free() {
     );
 
     let usage = fixture.usage();
+    for private in [
+        "The readiness test has no assertion of the returned result.",
+        "Assess only the requirement's observable behavioral obligations.",
+        "review complete",
+    ] {
+        assert!(!usage.to_string().contains(private));
+    }
+
     assert_eq!(usage["outcome"], "completed");
     assert_eq!(usage["determination"], "FIXME");
     assert_eq!(usage["evidence_written"], true);
@@ -829,6 +851,8 @@ fn ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free() {
     );
 }
 
+// {test}`requirements.authoring.persistence.outcomes`
+// {test}`requirements.authoring.submission`
 // {test}`requirements.authoring.acknowledged_gap`
 #[test]
 fn acknowledged_empty_input_boundary_is_explained_and_accepted() {
@@ -878,6 +902,7 @@ fn acknowledged_empty_input_boundary_is_explained_and_accepted() {
     assert!(report.errors.is_empty(), "{:?}", report.errors);
 }
 
+// {test}`requirements.authoring.configuration_precedence.workspace_only`
 // {test}`requirements.configuration.workspace_location`
 // {test}`requirements.authoring.configuration`
 // {test}`requirements.configuration.workspace_structure`
@@ -953,6 +978,7 @@ fn authoring_uses_nearest_workspace_configuration_without_a_user_file() {
     }
 }
 
+// {test}`requirements.authoring.invocation.completion`
 // {test}`requirements.authoring.invocation`
 // {test}`requirements.authoring.configuration`
 #[test]
@@ -993,6 +1019,7 @@ fn an_explicit_configuration_selects_the_nondefault_workspace_profile() {
 
 // {test}`requirements.authoring.configuration`
 #[test]
+// {test}`requirements.authoring.configuration_precedence.errors`
 fn version_only_configurations_cannot_author_needed_evidence() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -1007,6 +1034,18 @@ fn version_only_configurations_cannot_author_needed_evidence() {
             String::from_utf8_lossy(&output.stderr).contains("no authoring configuration"),
             "{output:?}"
         );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for expected in [
+            fixture
+                .config
+                .join("habeas/config.toml")
+                .display()
+                .to_string(),
+            fixture.project.join("habeas.toml").display().to_string(),
+            "editing-the-file".into(),
+        ] {
+            assert!(stderr.contains(&expected), "{stderr}");
+        }
         assert_eq!(fs::read(&fixture.evidence).unwrap(), before);
         assert!(
             matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
@@ -1020,11 +1059,9 @@ fn version_only_configurations_cannot_author_needed_evidence() {
 // {test}`requirements.authoring.persistence`
 // {test}`requirements.authoring.usage_storage`
 // {test}`requirements.authoring.usage_requests`
-// {test}`requirements.authoring.read_denial`
 // {test}`requirements.authoring.tool_descriptions.special_cases`
 #[test]
 // {test}`requirements.authoring.no_line_numbers`
-// {test}`requirements.authoring.source_tools`
 // {test}`requirements.authoring.tool_descriptions.common_case`
 fn explicit_ignored_reads_return_an_error_and_the_assessment_continues() {
     let tool = "read_node";
@@ -1323,6 +1360,10 @@ fn source_tool_results_use_selectors_and_keep_locations_inside_quoted_code() {
     }
 }
 
+// {test}`requirements.authoring.persistence.outcomes`
+// {test}`requirements.authoring.reporting.stability`
+// {test}`requirements.authoring.reporting.verbose`
+// {test}`requirements.authoring.submission`
 // {test}`requirements.authoring.invocation`
 // {test}`requirements.authoring.persistence.destination`
 // {test}`requirements.authoring.negative_assessment`
@@ -1336,11 +1377,11 @@ fn false_is_a_completed_assessment() {
     let server = Server::start(vec![reply(vec![call(
         "submit",
         "submit_result",
-        json!({"result":{"status":"failed","corrections":[{"kind":"manual","instruction":"Fix the reported gap.","rationale":"The test checks refusal for a full positive-capacity queue, without acknowledging missing checks for preservation and zero capacity."}]}}),
+        json!({"result":{"status":"failed","corrections":[{"kind":"manual","instruction":"Fix the reported gap.","rationale":"The test at `src/lib.rs#fn[full_queue]` checks refusal for a full positive-capacity queue without acknowledging its missing preservation assertion; `src/lib.rs` has no zero-capacity test."}]}}),
     )])]);
     let fixture = Fixture::new(&server.endpoint);
     fs::write(fixture.project.join("md/requirements.md"), ":::{req} ready\nInserting into a full queue MUST return false without overwriting its entries, including at zero capacity.\n:::\n").unwrap();
-    fs::write(fixture.project.join("src/lib.rs"), "// {impl}`requirements.ready`\n// FIXME(#125): zero-capacity insertion panics.\npub fn push(queue: &mut [u8], value: u8) -> bool {\n    queue[0] = value;\n    true\n}\n\n// {test}`requirements.ready`\n#[test]\nfn full_queue() { let mut queue = [1]; assert!(!push(&mut queue, 2)); }\n").unwrap();
+    fs::write(fixture.project.join("src/lib.rs"), "// {impl}`requirements.ready`\n// :::{fixme} requirements.ready\n// :github: example/app#125\n// The zero-capacity insertion test is missing.\n// :::\npub fn push(queue: &mut [u8], value: u8) -> bool {\n    queue[0] = value;\n    true\n}\n\n// {test}`requirements.ready`\n#[test]\nfn full_queue() { let mut queue = [1]; assert!(!push(&mut queue, 2)); }\n").unwrap();
     let output = fixture.run(&["author-evidence", SUBJECT, "--config", "mock"]);
     assert!(
         output.status.success(),
@@ -1362,6 +1403,13 @@ fn false_is_a_completed_assessment() {
             .unwrap()
             .contains("without acknowledging")
     );
+    for gap in [
+        "src/lib.rs#fn[full_queue]",
+        "missing preservation assertion",
+        "`src/lib.rs` has no zero-capacity test",
+    ] {
+        assert!(evidence["rationale"].as_str().unwrap().contains(gap));
+    }
     // Outline inputs record selectors and hashes, never the source text.
     assert!(
         evidence["inputs"]
@@ -1399,6 +1447,10 @@ fn false_is_a_completed_assessment() {
     assert!(rejection.contains("without acknowledging"), "{rejection}");
 }
 
+// {test}`requirements.authoring.reassessment.paused`
+// {test}`requirements.authoring.persistence.outcomes`
+// {test}`requirements.authoring.reporting.corrections`
+// {test}`requirements.authoring.submission`
 // {test}`requirements.authoring.negative_assessment`
 // {test}`requirements.sdk.habeas.assessment_policy`
 #[test]
@@ -1466,6 +1518,7 @@ fn negative_assessment_records_additional_reads_and_fails_validation() {
     );
 }
 
+// {test}`requirements.authoring.submission`
 // {test}`requirements.authoring.negative_assessment`
 // {test}`requirements.sdk.habeas.assessment_policy`
 // {test}`requirements.sdk.graph.criteria.result_interpretation`
@@ -1542,6 +1595,10 @@ fn approved_text(name: &str, index: usize) -> &'static str {
     block.split("\n```").next().unwrap()
 }
 
+// {test}`requirements.sdk.habeas.assessment_policy`
+// {test}`requirements.authoring.submission`
+// {test}`requirements.authoring.invocation.completion`
+// {test}`requirements.authoring.github_reads.acknowledgments`
 // {test}`requirements.authoring.initial_prompt`
 // {test}`requirements.authoring.prompt_parts`
 // {test}`requirements.authoring.habeas_background`
@@ -1549,13 +1606,40 @@ fn approved_text(name: &str, index: usize) -> &'static str {
 // {test}`requirements.authoring.invocation`
 #[test]
 fn initial_prompt_substitutes_subject_and_mandatory_inputs_into_the_template() {
-    for (subject, kind, template) in [
-        (SUBJECT, "requirement", "initial_prompt"),
-        ("requirements.ready_case", "example", "initial_prompt"),
+    for (subject, kind, template, gap, failed) in [
+        (SUBJECT, "requirement", "initial_prompt", false, false),
+        (
+            "requirements.ready_case",
+            "example",
+            "initial_prompt",
+            false,
+            false,
+        ),
+        (
+            "requirements.ready_case",
+            "example",
+            "initial_prompt",
+            true,
+            false,
+        ),
+        (
+            "requirements.ready_case",
+            "example",
+            "initial_prompt",
+            false,
+            true,
+        ),
     ] {
         let subject_template = approved_text(template, 1);
         let template = approved_text(template, 0);
-        let result = json!({"status":"success","rationale":"covered"});
+        let entries = json!(["Known boundary gap", "Known failure gap"]);
+        let result = if failed {
+            json!({"status":"failed", "corrections":[{"kind":"manual", "instruction":"Add the missing scenario check.", "rationale":"Scenario gap remains."}]})
+        } else if gap {
+            json!({"status":"acknowledged_gap","entries":entries,"rationale":"Acknowledged scenario gaps."})
+        } else {
+            json!({"status":"success","rationale":"covered"})
+        };
         let server = Server::start(vec![reply(vec![call(
             "submit",
             "submit_result",
@@ -1569,6 +1653,17 @@ fn initial_prompt_substitutes_subject_and_mandatory_inputs_into_the_template() {
             ),
         )
         .unwrap();
+        if kind == "example" {
+            let path = fixture.project.join("src/lib.rs");
+            let mut source = fs::read_to_string(&path).unwrap().replace(
+                "fn ready_test()",
+                "// {test}`requirements.ready_case`\nfn ready_test()",
+            );
+            if gap {
+                source = source.replace("fn ready_test()", "// :::{fixme} requirements.ready_case\n// Known boundary gap\n// :::\n// :::{fixme} requirements.ready_case\n// Known failure gap\n// :::\nfn ready_test()");
+            }
+            fs::write(path, source).unwrap();
+        }
         let output = fixture.run(&["author", subject]);
         assert!(output.status.success(), "{output:?}");
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1585,6 +1680,35 @@ fn initial_prompt_substitutes_subject_and_mandatory_inputs_into_the_template() {
             fixture.project.join(format!("evidence/{subject}.json"))
         );
         let record: Value = serde_json::from_slice(&fs::read(evidence_path).unwrap()).unwrap();
+        assert_eq!(
+            record["determination"],
+            if failed {
+                json!(false)
+            } else if gap {
+                json!({"FIXME":entries})
+            } else {
+                json!(true)
+            }
+        );
+        if kind == "example" {
+            let report = habeas::validate_repository(&fixture.project).unwrap();
+            let label = format!("evidence/{subject}.json:");
+            let errors = report
+                .errors
+                .iter()
+                .filter(|error| error.starts_with(&label))
+                .collect::<Vec<_>>();
+            if failed {
+                assert_eq!(errors.len(), 1, "{errors:?}");
+                assert!(
+                    errors[0].contains("determination is false")
+                        && errors[0].contains("Scenario gap remains."),
+                    "{errors:?}"
+                );
+            } else {
+                assert!(errors.is_empty(), "{errors:?}");
+            }
+        }
         let field = if kind == "requirement" {
             "requirement"
         } else {
@@ -1657,6 +1781,16 @@ fn initial_prompt_substitutes_subject_and_mandatory_inputs_into_the_template() {
                     "item": "fn[ready]",
                 }])
             );
+        } else if gap {
+            let acknowledgments = acknowledgments.as_array().unwrap();
+            assert_eq!(acknowledgments.len(), 2);
+            for expected in ["Known boundary gap", "Known failure gap"] {
+                assert!(
+                    acknowledgments
+                        .iter()
+                        .any(|entry| entry["body"].as_str().unwrap().trim() == expected)
+                );
+            }
         } else {
             assert_eq!(acknowledgments, json!([]));
         }
@@ -1734,6 +1868,7 @@ fn author_rejects_unknown_subjects_and_conflicting_targets() {
     );
 }
 
+// {test}`requirements.authoring.usage_storage.destination`
 // {test}`requirements.authoring.usage_storage`
 #[cfg(unix)]
 #[test]
@@ -1815,31 +1950,39 @@ fn usage_record_identifies_its_run_and_unusable_state_is_reported() {
 
 // {test}`requirements.authoring.usage_storage`
 #[test]
+// {test}`requirements.authoring.usage_storage.destination`
 fn usage_record_of_an_early_failure_identifies_its_subject_kind() {
     // The configuration selection fails before sources are prepared or a
     // provider is connected.
-    let fixture = Fixture::new("http://127.0.0.1:1");
-    let output = fixture
-        .command()
-        .args(["author", SUBJECT, "--force", "--config", "missing"])
-        .output()
-        .unwrap();
-    assert!(!output.status.success(), "{output:?}");
-    let directory = fixture.state.join("habeas/authoring/usage");
-    let files = fs::read_dir(&directory)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect::<Vec<_>>();
-    assert_eq!(files.len(), 1, "{output:?}");
-    let usage: Value = serde_json::from_slice(&fs::read(&files[0]).unwrap()).unwrap();
-    assert_eq!(usage["subject"], SUBJECT);
-    assert!(usage["backend"].is_null() && usage["model"].is_null());
-    assert_eq!(usage["subject_kind"], "requirement", "{usage}");
-    assert_eq!(usage["outcome"], "failed", "{usage}");
-    assert_eq!(usage["evidence_written"], false, "{usage}");
-    assert!(usage["end_time_ms"].as_u64().is_some(), "{usage}");
+    for stdout in [false, true] {
+        let fixture = Fixture::new("http://127.0.0.1:1");
+        let mut args = vec!["author", SUBJECT, "--force", "--config", "missing"];
+        if stdout {
+            args.push("--stdout");
+        }
+        let output = fixture.command().args(args).output().unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        let directory = fixture.state.join("habeas/authoring/usage");
+        let files = fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        assert_eq!(files.len(), 1, "{output:?}");
+        let usage: Value = serde_json::from_slice(&fs::read(&files[0]).unwrap()).unwrap();
+        assert_eq!(usage["subject"], SUBJECT);
+        assert!(usage["backend"].is_null() && usage["model"].is_null());
+        assert_eq!(usage["subject_kind"], "requirement", "{usage}");
+        assert_eq!(usage["outcome"], "failed", "{usage}");
+        assert_eq!(usage["evidence_written"], false, "{usage}");
+        assert_eq!(
+            usage["evidence_output"],
+            if stdout { "stdout" } else { "file" }
+        );
+        assert!(usage["end_time_ms"].as_u64().is_some(), "{usage}");
+    }
 }
 
+// {test}`requirements.authoring.usage_storage.destination`
 // {test}`requirements.authoring.usage_storage`
 #[test]
 fn usage_state_inside_the_project_is_refused_before_creating_it() {
@@ -1868,13 +2011,20 @@ fn usage_state_inside_the_project_is_refused_before_creating_it() {
     );
 }
 
+// {test}`requirements.authoring.reporting.stability`
+// {test}`requirements.authoring.reporting.verbose`
 // {test}`requirements.authoring.reporting`
 // {test}`requirements.authoring.invocation`
 // {test}`requirements.authoring.persistence`
 #[test]
 // {test}`requirements.sdk.habeas.assessment_policy`
 fn verbose_single_author_reports_only_false_rationale_without_source_inputs() {
-    for (determination, flag) in [(false, "-v"), (false, "--verbose"), (true, "-v")] {
+    for (determination, flag) in [
+        (false, "-v"),
+        (false, "--verbose"),
+        (true, "-v"),
+        (false, ""),
+    ] {
         let rationale = "REVIEW_RATIONALE_ONLY:\n\n- The captured test misses an interesting boundary.\n- Add an assertion for that boundary.";
         let server = Server::start(vec![reply(vec![call(
             "submit",
@@ -1883,7 +2033,11 @@ fn verbose_single_author_reports_only_false_rationale_without_source_inputs() {
         )])]);
         let fixture = Fixture::new(&server.endpoint);
         common::coverage_setup(&fixture.project);
-        let output = fixture.run(&["author", SUBJECT, flag]);
+        let mut args = vec!["author", SUBJECT];
+        if !flag.is_empty() {
+            args.push(flag);
+        }
+        let output = fixture.run(&args);
         assert!(output.status.success(), "{output:?}");
         assert_eq!(server.finish().len(), 1);
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1893,12 +2047,17 @@ fn verbose_single_author_reports_only_false_rationale_without_source_inputs() {
             !determination,
             "{stderr}"
         );
-        assert_eq!(stderr.contains(rationale), !determination, "{stderr}");
+        assert_eq!(
+            stderr.contains(rationale),
+            !determination && !flag.is_empty(),
+            "{stderr}"
+        );
         assert!(!stdout.contains(rationale), "{stdout}");
         for text in [&stdout, &stderr] {
             assert!(!text.contains("SECRET_REQUIREMENT_TEXT"), "{text}");
             assert!(!text.contains("SECRET_DEFINITION_TEXT"), "{text}");
             assert!(!text.contains("pub fn ready()"), "{text}");
+            assert!(!text.contains("fn ready_test() {}"), "{text}");
             assert!(!text.contains("— true"), "{text}");
             assert!(!text.contains(&format!("{SUBJECT}: true")), "{text}");
         }
@@ -1906,6 +2065,11 @@ fn verbose_single_author_reports_only_false_rationale_without_source_inputs() {
         assert!(stdout.contains("Usage:"), "{stdout}");
         let evidence: Value =
             serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
+        assert_eq!(
+            stderr.contains(evidence["rationale"].as_str().unwrap()),
+            !determination && !flag.is_empty(),
+            "{stderr}"
+        );
         assert_eq!(evidence["determination"], determination);
         assert!(evidence["rationale"].as_str().unwrap().ends_with(rationale));
         let errors = habeas::validate_repository(&fixture.project)
@@ -1924,6 +2088,13 @@ fn verbose_single_author_reports_only_false_rationale_without_source_inputs() {
     }
 }
 
+// {test}`requirements.authoring.invocation.completion`
+// {test}`requirements.authoring.persistence.outcomes`
+// {test}`requirements.authoring.usage_storage.destination`
+// {test}`requirements.authoring.reporting.stability`
+// {test}`requirements.authoring.reporting.stdout`
+// {test}`requirements.authoring.reporting.verbose`
+// {test}`requirements.authoring.submission.stdout`
 // {test}`requirements.authoring.invocation`
 // {test}`requirements.authoring.persistence`
 // {test}`requirements.authoring.delivered_inputs`
@@ -1955,6 +2126,19 @@ fn stdout_emits_only_evidence_json_without_changing_project_files() {
         if !existing_evidence {
             fs::remove_dir_all(fixture.project.join("evidence")).unwrap();
         }
+        fn tree(path: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+            let mut result = Vec::new();
+            if path.is_dir() {
+                for entry in fs::read_dir(path).unwrap() {
+                    result.extend(tree(&entry.unwrap().path()));
+                }
+            } else if path.exists() {
+                result.push((path.to_owned(), fs::read(path).unwrap()));
+            }
+            result.sort();
+            result
+        }
+        let project_before = tree(&fixture.project);
         let mut args = vec!["author-evidence", SUBJECT, "--stdout"];
         if verbose {
             args.push("--verbose");
@@ -1968,6 +2152,9 @@ fn stdout_emits_only_evidence_json_without_changing_project_files() {
         assert_eq!(server.finish().len(), 1);
         let evidence: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert!(output.stdout.ends_with(b"\n"));
+        assert_eq!(tree(&fixture.project), project_before);
+        assert!(evidence["criteria"].get("structural").is_some());
+        assert!(evidence["criteria"].get("behavioral").is_some());
         assert_eq!(evidence["requirement"], REQUIREMENT);
         assert_eq!(evidence["determination"], determination);
         assert!(evidence["rationale"].as_str().unwrap().ends_with(rationale));
@@ -2114,6 +2301,9 @@ fn keeping_a_rejected_rationale_waits_for_search_and_preserves_the_original_verd
     assert!(!record.to_string().contains(uuid));
 }
 
+// {test}`requirements.authoring.provider_backoff`
+// {test}`requirements.authoring.provider_backoff.accounting`
+// {test}`requirements.authoring.concurrency.failures`
 // {test}`requirements.authoring.usage_requests`
 // {test}`requirements.authoring.usage_requests.failures`
 #[test]
@@ -2170,6 +2360,8 @@ fn a_successful_retry_reports_partial_token_measurements() {
     assert!(log["elapsed_ms"].as_u64().unwrap() > 0);
 }
 
+// {test}`requirements.authoring.provider_backoff.accounting`
+// {test}`requirements.authoring.concurrency.failures`
 // {test}`requirements.authoring.usage_inputs`
 // {test}`requirements.authoring.usage_requests`
 // {test}`requirements.authoring.usage_requests.failures`
@@ -2198,6 +2390,7 @@ fn terminal_provider_failure_retains_the_retry_and_undelivered_inputs() {
     assert_eq!(stats["delivered_inputs"], 3);
 }
 
+// {test}`requirements.authoring.submission.acceptance`
 // {test}`requirements.sdk.graph.agent-harness.submission.acceptance`
 #[test]
 fn outstanding_search_preserves_the_prior_missing_submission_reminder() {
@@ -2221,6 +2414,11 @@ fn outstanding_search_preserves_the_prior_missing_submission_reminder() {
     let fixture = Fixture::new(&server.endpoint);
     let output = fixture.run(&["author", SUBJECT]);
     assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("model must invoke submit_result exactly once, even after a reminder; 0 submissions received"), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(&fixture.evidence).unwrap(),
+        fixture.original
+    );
     let requests = server.finish();
     assert_eq!(requests.len(), 4);
     assert!(
@@ -2606,6 +2804,7 @@ fn relying_on_a_helper_excerpt_makes_edits_to_that_helper_stale() {
     );
 }
 
+// {test}`requirements.authoring.submission.acceptance`
 // {test}`requirements.sdk.graph.search.recovery`
 // {test}`requirements.authoring.submission`
 #[test]
@@ -2882,6 +3081,9 @@ fn outstanding_search_preserves_the_rationale_correction_attempt() {
     );
 }
 
+// {test}`requirements.authoring.usage_storage.destination`
+// {test}`requirements.authoring.submission.acceptance`
+// {test}`requirements.authoring.submission.rationale`
 // {test}`requirements.sdk.habeas.assessment_policy`
 // {test}`requirements.sdk.graph.agent-harness.submission_count`
 // {test}`requirements.authoring.submission`
@@ -2889,10 +3091,12 @@ fn outstanding_search_preserves_the_rationale_correction_attempt() {
 #[test]
 // {test}`requirements.authoring.invocation`
 // {test}`requirements.authoring.line_numbers.rejection`
+// {test}`requirements.authoring.corrections.rationale`
 fn missing_duplicate_and_invalid_submissions_preserve_existing_evidence() {
     let valid = json!({"status":"success","rationale":"The reviewed sources support the subject."});
     for calls in [
         vec![],
+        vec![call("extra", "submit_result", json!({"result":valid,"extra":true}))],
         vec![
             call("one", "submit_result", json!({"result":valid})),
             call("two", "submit_result", json!({"result":valid})),
@@ -2921,6 +3125,16 @@ fn missing_duplicate_and_invalid_submissions_preserve_existing_evidence() {
             json!({"result":{"status":"acknowledged_gap","entries":[],"rationale":"No gap identified."}}),
         )],
     ].into_iter().chain([
+        json!({"status":"failed"}),
+        json!({"status":"failed","corrections":[]}),
+        json!({"status": "failed", "corrections": [{"kind": "manual", "rationale": "", "instruction": "Exercise the boundary."}]}),
+        json!({"status": "failed", "corrections": [{"kind": "manual", "instruction": "Check readiness.", "rationale": "A boundary is missing."}, {"kind": "manual", "rationale": "", "instruction": "Exercise the boundary."}]}),
+        json!({"status": "failed", "corrections": [{"kind": "manual", "rationale": "  ", "instruction": "Exercise the boundary."}]}),
+        json!({"status": "failed", "corrections": [{"kind": "manual", "instruction": "Check readiness.", "rationale": "A boundary is missing."}, {"kind": "manual", "rationale": "  ", "instruction": "Exercise the boundary."}]}),
+        json!({"status": "failed", "corrections": [{"kind": "add_reference", "rationale": "", "role": "test", "file": "src/lib.rs", "selector": "fn[ready_test]"}]}),
+        json!({"status": "failed", "corrections": [{"kind": "manual", "instruction": "Check readiness.", "rationale": "A boundary is missing."}, {"kind": "add_reference", "rationale": "", "role": "test", "file": "src/lib.rs", "selector": "fn[ready_test]"}]}),
+        json!({"status": "failed", "corrections": [{"kind": "add_reference", "rationale": "  ", "role": "test", "file": "src/lib.rs", "selector": "fn[ready_test]"}]}),
+        json!({"status": "failed", "corrections": [{"kind": "manual", "instruction": "Check readiness.", "rationale": "A boundary is missing."}, {"kind": "add_reference", "rationale": "  ", "role": "test", "file": "src/lib.rs", "selector": "fn[ready_test]"}]}),
         json!({"result":{"status":"success","rationale":"Double wrapper."}}),
         json!({"status":"success","rationale":"  "}),
         json!({"status":"acknowledged_gap","entries":["One acknowledged gap."],"rationale":""}),
@@ -2970,6 +3184,7 @@ fn missing_duplicate_and_invalid_submissions_preserve_existing_evidence() {
     }
 }
 
+// {test}`requirements.authoring.submission.acceptance`
 // {test}`requirements.sdk.graph.agent-harness.submission_count`
 #[test]
 fn the_agent_can_submit_after_the_missing_submission_reminder() {
@@ -3153,6 +3368,7 @@ fn missing_or_stale_evidence_fails_validation_without_contacting_the_provider() 
     );
 }
 
+// {test}`requirements.authoring.configuration_precedence.bedrock`
 // {test}`requirements.authoring.provider`
 // {test}`requirements.authoring.usage_storage`
 // {test}`requirements.authoring.rig_configuration_mapping`
@@ -3166,7 +3382,12 @@ fn missing_or_stale_evidence_fails_validation_without_contacting_the_provider() 
 // {test}`requirements.authoring.output_limit`
 #[test]
 fn bedrock_cli_uses_selected_profile_region_and_converse_tools() {
-    for typed in [false, true] {
+    for (typed, explicit_profile, explicit_region) in [
+        (false, true, true),
+        (true, true, true),
+        (false, true, false),
+        (false, false, true),
+    ] {
         let mut read_call = json!({"toolUseId":"bedrock-read","name":"read_node",
         "input":{"path":"extra.txt","location":"line@36a3bca8a276"}});
         let mut submit_call = json!({"toolUseId":"bedrock-submit","name":"submit_result",
@@ -3198,6 +3419,15 @@ fn bedrock_cli_uses_selected_profile_region_and_converse_tools() {
         fs::write(&credentials, "[default]\naws_access_key_id = WRONG_DEFAULT_ACCESS_KEY\naws_secret_access_key = wrong-default-secret\n[habeas-test]\naws_access_key_id = FAKE_PROFILE_ACCESS_KEY\naws_secret_access_key = fake-profile-secret-for-local-test-only\n").unwrap();
         fs::write(&aws_config, "[profile habeas-test]\nregion = eu-west-1\n").unwrap();
         fs::write(fixture.config.join("habeas/config.toml"), "version = 1\n[authoring]\ndefault = 'cloud'\n[authoring.configs.cloud]\npolicy = 'once'\nbackend = 'bedrock'\nmodel = 'fixture-bedrock-model'\naws_profile = 'habeas-test'\nregion = 'us-west-2'\n[authoring.configs.cloud.options]\ntemperature = 0.25\nmaxTokens = 321\ntopP = 0.75\nstopSequences = ['END']\ntop_k = 12\n").unwrap();
+        let profile_path = fixture.config.join("habeas/config.toml");
+        let mut profile_text = fs::read_to_string(&profile_path).unwrap();
+        if !explicit_profile {
+            profile_text = profile_text.replace("aws_profile = 'habeas-test'\n", "");
+        }
+        if !explicit_region {
+            profile_text = profile_text.replace("region = 'us-west-2'\n", "");
+        }
+        fs::write(profile_path, profile_text).unwrap();
         let mut command = fixture.command();
         for key in [
             "AWS_ACCESS_KEY_ID",
@@ -3215,6 +3445,8 @@ fn bedrock_cli_uses_selected_profile_region_and_converse_tools() {
             command.env_remove(key);
         }
         let output = command
+            .env("AWS_PROFILE", "default")
+            .env("AWS_REGION", "us-east-2")
             .env("AWS_CONFIG_FILE", aws_config)
             .env("AWS_SHARED_CREDENTIALS_FILE", credentials)
             .env("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", &server.endpoint)
@@ -3239,17 +3471,20 @@ fn bedrock_cli_uses_selected_profile_region_and_converse_tools() {
                 .headers
                 .starts_with("POST /model/fixture-bedrock-model/converse HTTP/1.1\r\n")
         );
-        assert!(
-            requests[0]
-                .headers
-                .contains("Credential=FAKE_PROFILE_ACCESS_KEY/")
+        assert!(requests[0].headers.contains(if explicit_profile {
+            "Credential=FAKE_PROFILE_ACCESS_KEY/"
+        } else {
+            "Credential=WRONG_DEFAULT_ACCESS_KEY/"
+        }));
+        assert!(requests[0].headers.contains(if explicit_region {
+            "/us-west-2/bedrock/aws4_request"
+        } else {
+            "/us-east-2/bedrock/aws4_request"
+        }));
+        assert_eq!(
+            !requests[0].headers.contains("WRONG_DEFAULT_ACCESS_KEY"),
+            explicit_profile
         );
-        assert!(
-            requests[0]
-                .headers
-                .contains("/us-west-2/bedrock/aws4_request")
-        );
-        assert!(!requests[0].headers.contains("WRONG_DEFAULT_ACCESS_KEY"));
         let body = &requests[0].body;
         assert_eq!(
             body["inferenceConfig"],
@@ -3468,7 +3703,6 @@ fn without_cache_points(body: &Value) -> Value {
 // {test}`requirements.authoring.usage_requests`
 // {test}`requirements.authoring.prompt_parts`
 #[test]
-// {test}`requirements.authoring.usage_requests`
 fn claude_requests_carry_cache_checkpoints_and_record_cache_usage() {
     let checkpoint = json!({"cachePoint":{"type":"default"}});
     let (cached, usage) = bedrock_run("us.anthropic.claude-sonnet-4-5-20250929-v1:0");
@@ -3518,6 +3752,8 @@ fn bedrock_continues_when_the_model_refuses_a_checkpoint_after_reasoning() {
     for model in ["us.amazon.nova-pro-v1:0", "us.anthropic.claude-unlisted"] {
         let (bodies, _) = bedrock_run(model);
         assert_eq!(bodies.len(), 2, "{model}");
+        assert_eq!(bodies[0]["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(bodies[0]["messages"][0]["role"], "user");
         assert!(bodies[0].to_string().contains("cachePoint"), "{model}");
         let follow_up = &bodies[1];
         assert_eq!(follow_up["system"], bodies[0]["system"], "{model}");
@@ -3732,6 +3968,7 @@ fn ollama_cut_off_reply() -> Value {
     cut
 }
 
+// {test}`requirements.authoring.submission.acceptance`
 // {test}`requirements.authoring.output_limit`
 #[test]
 fn a_stop_at_an_output_limit_that_is_not_known_fails_the_assessment() {
@@ -3855,6 +4092,7 @@ fn reject_once(status: &'static str, body: &'static str) -> (String, JoinHandle<
     (endpoint, thread)
 }
 
+// {test}`requirements.authoring.submission.acceptance`
 // {test}`requirements.authoring.configuration_storage`
 #[test]
 fn provider_rejection_of_inference_options_is_reported() {
@@ -3936,6 +4174,8 @@ fn prompt_and_tools(body: &Value) -> (String, Vec<(String, String, Value)>) {
     (prompt_text(body), tools)
 }
 
+// {test}`requirements.authoring.configuration_precedence.bedrock`
+// {test}`requirements.authoring.configuration_precedence.openai`
 // {test}`requirements.authoring.rig_configuration_mapping`
 // {test}`requirements.authoring.provider`
 // {test}`requirements.authoring.configuration_precedence`
@@ -4124,6 +4364,7 @@ fn authoring_uses_the_same_user_config_path_in_different_projects() {
     }
 }
 
+// {test}`requirements.authoring.submission.acceptance`
 // {test}`requirements.configuration.state_location`
 #[cfg(unix)]
 #[test]
@@ -4233,6 +4474,8 @@ fn usage_write_failures_are_reported_without_claiming_recorded_history() {
     }
 }
 
+// {test}`requirements.authoring.configuration_precedence.credentials`
+// {test}`requirements.authoring.submission.acceptance`
 // {test}`requirements.authoring.configuration_precedence`
 // {test}`requirements.authoring.credentials`
 #[test]
@@ -4273,6 +4516,7 @@ fn missing_or_empty_api_key_env_fails_before_any_model_request() {
     }
 }
 
+// {test}`requirements.authoring.submission.acceptance`
 // {test}`requirements.authoring.mandatory_inputs`
 #[test]
 fn unresolvable_mandatory_inputs_fail_before_any_model_request() {
@@ -4876,6 +5120,7 @@ fn the_habeas_skill_is_home_of_routing_inspection_syntax_and_shared_gotchas() {
 
 // {test}`requirements.cli.skill_structure.requirements`
 #[test]
+// {test}`requirements.cli.behavior_review_guidance`
 fn the_requirements_skill_is_home_of_drafting_review_references_and_criteria() {
     let raw = skill_md("habeas-requirements");
     for (phrase, topic) in [
@@ -4899,7 +5144,7 @@ fn the_requirements_skill_is_home_of_drafting_review_references_and_criteria() {
         "what the review checks",
         &section(raw, "## What the review checks"),
         &[
-            "obligations, boundaries, and failure cases no test runs and asserts",
+            "obligations, relevant input classes, condition combinations, state transitions, boundaries, and failure cases no test runs and asserts",
             "The supervising agent must still check that the code fulfills each applicable requirement",
         ],
     );
@@ -4914,6 +5159,7 @@ fn the_requirements_skill_is_home_of_drafting_review_references_and_criteria() {
     assert_home("habeas-requirements");
 }
 
+// {test}`requirements.authoring.batch.skills`
 // {test}`requirements.authoring.batch`
 // {test}`requirements.cli.skill_structure.evidence`
 #[test]
@@ -5139,6 +5385,7 @@ fn bundled_skills_open_with_their_workflow_as_ordered_steps() {
     }
 }
 
+// {test}`requirements.authoring.batch.skills`
 // {test}`requirements.authoring.batch`
 // {test}`requirements.cli.skill_conventions.next`
 #[test]
@@ -5354,6 +5601,7 @@ fn the_habeas_skill_is_used_at_the_start_of_any_work_in_a_habeas_project() {
     }
 }
 
+// {test}`requirements.authoring.batch.skills`
 // {test}`requirements.authoring.batch`
 // {test}`requirements.cli.overview_skill.routing`
 #[test]
@@ -5459,6 +5707,7 @@ fn the_requirements_skill_is_used_for_design_and_before_any_change() {
 
 // {test}`requirements.cli.requirements_review_skill`
 #[test]
+// {test}`requirements.cli.behavior_review_guidance`
 fn the_requirements_skill_commits_agreed_requirements_before_code() {
     const SKILL: &str = "habeas-requirements";
     assert_phrases(
@@ -6128,6 +6377,7 @@ fn the_evidence_skill_reports_findings_expected_while_implementation_is_pending(
     );
 }
 
+// {test}`requirements.authoring.batch.skills`
 // {test}`requirements.cli.pending_evidence_guidance.no_placeholder`
 #[test]
 fn the_evidence_skill_never_writes_placeholder_evidence_for_pending_work() {
@@ -6147,9 +6397,9 @@ fn the_evidence_skill_never_writes_placeholder_evidence_for_pending_work() {
     );
 }
 
+// {test}`requirements.authoring.batch.skills`
 // {test}`requirements.authoring.batch`
 #[test]
-// {test}`requirements.authoring.batch`
 fn bundled_skills_direct_the_agent_to_the_authoring_harness() {
     // habeas-evidence is the home of the authoring workflow.
     assert_phrases(
@@ -6182,6 +6432,10 @@ fn bundled_skills_direct_the_agent_to_the_authoring_harness() {
 // {test}`requirements.cli.info`
 #[test]
 fn bundled_skills_inspect_definitions_with_habeas_info() {
+    assert_phrases(
+        "habeas",
+        &["Use `habeas info <selection>` to inspect requirements and examples."],
+    );
     assert_phrases(
         "habeas",
         &[
@@ -6228,7 +6482,7 @@ fn bundled_skills_direct_the_reference_procedure_and_allow_unmarked_helpers() {
         &[
             "a type does when the requirement constrains its fields, variants, serialized form, or validation",
             "For each requirement or example an item could reference",
-            "1. A test designed to verify it gets `{test}`",
+            "1. A test designed to verify it gets `{test}` in a comment belonging to that test source item",
             "Mark roots for stated structural obligations with `{impl}`",
             "when writing the code or when a structural reviewer recommends it",
             "3. Otherwise, code that should be re-checked when the requirement changes gets `{cite}`",
@@ -6288,13 +6542,24 @@ fn bundled_skills_direct_the_reference_procedure_and_allow_unmarked_helpers() {
 // {test}`requirements.references.procedure`
 #[test]
 fn bundled_skills_direct_behavior_review_against_requirements() {
+    assert_phrases(
+        "habeas-requirements",
+        &[
+            "A mock's prewritten verdict is an input to the test, not evidence that a real model reaches the right answer",
+            "Test those operations with controlled responses",
+        ],
+    );
+    assert!(
+        skill_file("habeas-evidence", "references/fixme.md")
+            .contains("A `{fixme}` counts only while each issue it names is open.")
+    );
     // The three outcomes.
     assert_phrases(
         "habeas-evidence",
         &[
             "A judgment is one of three outcomes",
             "`true`: every applicable structural and behavioral obligation is supported",
-            "`false`: there is a gap that no `{fixme}` reference acknowledges",
+            "`false`: supporting information is missing, sources do not support the subject, or there is a gap that no `{fixme}` reference acknowledges",
             "FIXME: `{fixme}` references acknowledge every remaining gap",
         ],
     );
@@ -6339,7 +6604,7 @@ fn bundled_skills_direct_behavior_review_against_requirements() {
             "Identify delegated obligations and established testing exemptions separately",
             "a standalone test designed to verify the subject without `{test}`",
             "The supervising agent must still check that the code fulfills each applicable requirement",
-            "obligations, boundaries, and failure cases no test runs and asserts",
+            "obligations, relevant input classes, condition combinations, state transitions, boundaries, and failure cases no test runs and asserts",
             "A test may be omitted only for code with no logic of its own, or code that needs network services, real time, or process-wide state no project test sets up",
             "an obligation that a value stays unchanged, distinct, or present always needs a test",
             "An example's review checks that tests' setup and assertions cover its scenario and each expected outcome",
@@ -6357,6 +6622,7 @@ fn bundled_skills_direct_behavior_review_against_requirements() {
     assert_phrases(
         "habeas-evidence",
         &[
+            "supporting information is missing, sources do not support the subject, or there is a gap that no `{fixme}` reference acknowledges",
             "| false judgment | read the rationale",
             "A FIXME judgment, such as `{\"FIXME\": [\"rust-lang/rust#123\"]}`, means `{fixme}` references to the definition acknowledge every remaining gap",
             "Validation accepts it like `true` when all other checks pass",
@@ -6373,7 +6639,7 @@ fn bundled_skills_direct_behavior_review_against_requirements() {
         "choosing references",
         &section(skill_md("habeas-requirements"), "## Choosing references"),
         &[
-            "1. A test designed to verify it gets `{test}`",
+            "1. A test designed to verify it gets `{test}` in a comment belonging to that test source item",
             "Mark roots for stated structural obligations with `{impl}`",
             "`{cite}` implements nothing. For source items outside the book, citation reviews check project citations' roles and built-ins' stated criteria",
             "fence outside a requirement or example opts a book passage into concordance review",
@@ -6766,10 +7032,12 @@ fn the_refactor_skill_is_used_for_moves_and_requirement_renames() {
     }
 }
 
+// {test}`requirements.authoring.batch.skills`
 // {test}`requirements.authoring.batch`
 // {test}`requirements.cli.refactor_skill.workflow`
 #[test]
 fn the_refactor_skill_moves_first_then_updates_evidence_with_habeas_refactor() {
+    assert!(skill_md("habeas-refactor").contains("Never edit evidence files by hand"));
     assert_in_order(
         "habeas-refactor",
         &[
@@ -6802,6 +7070,8 @@ fn the_refactor_skill_never_hand_edits_evidence_and_a_rename_is_not_a_move() {
     );
 }
 
+// {test}`requirements.authoring.configuration_precedence.credentials`
+// {test}`requirements.authoring.configuration_precedence.openai`
 // {test}`requirements.authoring.provider`
 // {test}`requirements.authoring.rig_configuration_mapping`
 // {test}`requirements.authoring.usage_requests`
@@ -6810,8 +7080,6 @@ fn the_refactor_skill_never_hand_edits_evidence_and_a_rename_is_not_a_move() {
 // {test}`requirements.authoring.configuration_precedence`
 // {test}`requirements.authoring.cache_checkpoints`
 #[test]
-// {test}`requirements.authoring.usage_storage`
-// {test}`requirements.authoring.usage_requests`
 fn openai_responses_replays_tool_calls_and_records_usage() {
     fn assert_no_checkpoints(value: &Value) {
         match value {
@@ -6994,6 +7262,12 @@ fn mock_server_waits_for_remaining_request_headers() {
     assert_eq!(requests[0].body, json!({}));
 }
 
+// {test}`requirements.authoring.configuration_precedence.credentials`
+// {test}`requirements.authoring.adaptive.configuration`
+// {test}`requirements.authoring.adaptive.acknowledgments`
+// {test}`requirements.authoring.adaptive.confirmation`
+// {test}`requirements.authoring.adaptive.independence`
+// {test}`requirements.authoring.adaptive.usage`
 // {test}`requirements.authoring.adaptive`
 // {test}`requirements.authoring.openai_defaults`
 // {test}`requirements.authoring.policy`
@@ -7048,6 +7322,13 @@ fn adaptive_routes_fresh_assessments_and_records_each_model() {
         ),
         (
             false,
+            json!({"status":"failed","corrections":[{"kind":"manual","instruction":"Check this.","rationale":"MINI_ONLY_RATIONALE_SENTINEL"}]}),
+            "policy = 'confirm'\n",
+            vec!["gpt-5.4-mini", "gpt-6.1-sol", "gpt-5.4-mini"],
+            Some("mini_false"),
+        ),
+        (
+            false,
             json!({"status":"success","rationale":"FIRST_AGREEMENT_RATIONALE"}),
             "policy = 'confirm'\n",
             vec!["gpt-5.4-mini", "gpt-5.4-mini"],
@@ -7067,7 +7348,7 @@ fn adaptive_routes_fresh_assessments_and_records_each_model() {
         } else {
             vec![response(first)]
         };
-        if expected_models.len() == 2 {
+        for _ in 1..expected_models.len() {
             replies.push(response(json!({"status":"success","rationale":"Good."})));
         }
         let server = Server::start(replies);
@@ -7114,12 +7395,28 @@ fn adaptive_routes_fresh_assessments_and_records_each_model() {
                 1,
                 "fresh conversation"
             );
+            assert_eq!(request.body["input"][0]["role"], "user");
             assert_eq!(request.body["reasoning"]["effort"], "medium");
             assert_eq!(request.body["max_output_tokens"], 8192);
         }
         let evidence = common::subject_record(&fixture.evidence);
         assert_eq!(evidence["determination"], true);
-        if !policy.is_empty() {
+        assert!(
+            !evidence
+                .to_string()
+                .contains("MINI_ONLY_RATIONALE_SENTINEL")
+        );
+        for intermediate in ["Fix the reported gap.", "Check this.", "\"Gap\""] {
+            assert!(!evidence.to_string().contains(intermediate), "{evidence}");
+        }
+        if reason.is_some() {
+            assert_eq!(
+                evidence["criteria"]["behavioral"]["output"],
+                json!({"status":"success","rationale":"Good."})
+            );
+        }
+
+        if !policy.is_empty() && reason.is_none() {
             assert_eq!(
                 evidence["criteria"]["behavioral"]["output"]["rationale"],
                 "FIRST_AGREEMENT_RATIONALE"
@@ -7150,18 +7447,30 @@ fn adaptive_routes_fresh_assessments_and_records_each_model() {
             .map(|log| log["run_id"].as_str().unwrap())
             .collect();
         assert_eq!(ids.len(), actual.len());
-        let links: Vec<_> = logs
+        let links: Vec<_> = parent["attempts"]
+            .as_array()
+            .unwrap()
             .iter()
-            .flat_map(|log| log["attempts"].as_array().into_iter().flatten())
             .filter_map(Value::as_str)
             .collect();
         for id in ids {
-            assert!(
-                links
-                    .iter()
-                    .any(|path| path.ends_with(&format!("{id}.json")))
-            );
+            let path = fixture
+                .state
+                .join("habeas/authoring/usage")
+                .join(format!("{id}.json"));
+            assert!(links.iter().any(|link| std::path::Path::new(link) == path));
+            let linked: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            assert_eq!(linked["run_id"], id);
+            assert!(actual.iter().any(|log| **log == linked));
         }
+        let mut recorded_models = actual
+            .iter()
+            .map(|log| log["model"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        let mut expected_sorted = expected_models.clone();
+        recorded_models.sort();
+        expected_sorted.sort();
+        assert_eq!(recorded_models, expected_sorted);
         for model in expected_models {
             let attempts = if exhaust_reminder && model == "gpt-5.4-mini" {
                 3
@@ -7177,6 +7486,10 @@ fn adaptive_routes_fresh_assessments_and_records_each_model() {
     }
 }
 
+// {test}`requirements.authoring.submission.acceptance`
+// {test}`requirements.authoring.adaptive.confirmation`
+// {test}`requirements.authoring.adaptive.independence`
+// {test}`requirements.authoring.submission`
 // {test}`requirements.authoring.adaptive`
 // {test}`requirements.authoring.persistence`
 // {test}`requirements.authoring.policy`
@@ -7292,6 +7605,7 @@ fn adaptive_sol_failure_is_final_and_confirm_selects_the_failed_assessment() {
     }
 }
 
+// {test}`requirements.authoring.corrections.apply.selection`
 // {test}`requirements.authoring.corrections.apply`
 #[test]
 fn adaptive_corrections_only_edit_sources_for_the_selected_attempt() {
@@ -7318,10 +7632,16 @@ fn adaptive_corrections_only_edit_sources_for_the_selected_attempt() {
             json!({"result":{"status":"success","rationale":"The tests cover readiness."}}),
         )
     };
-    for sol_adds_marker in [false, true] {
+    for outcome in ["success", "negative", "failed submission"] {
+        let sol_adds_marker = outcome == "negative";
         let mut replies = vec![read("fn[a]"), fix("fn[a]"), read("fn[b]")];
         if sol_adds_marker {
             replies.extend([fix("fn[b]"), success()]); // fresh mini reassesses the edited source
+        } else if outcome == "failed submission" {
+            replies.extend([
+                response("submit_result", json!({"result":{"status":"unknown"}})),
+                response("submit_result", json!({"result":{"status":"unknown"}})),
+            ]);
         } else {
             replies.push(success());
         }
@@ -7332,7 +7652,11 @@ fn adaptive_corrections_only_edit_sources_for_the_selected_attempt() {
         let original = "fn a() { assert!(ready()); }\nfn b() { assert!(ready()); }\n";
         fs::write(&source, original).unwrap();
         let output = fixture.run(&["author", SUBJECT, "--policy", "once"]);
-        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            output.status.success(),
+            outcome != "failed submission",
+            "{output:?}"
+        );
         let requests = server.finish();
         let models: Vec<_> = requests
             .iter()
@@ -7340,6 +7664,9 @@ fn adaptive_corrections_only_edit_sources_for_the_selected_attempt() {
             .collect();
         let mut expected_models =
             vec!["gpt-5.4-mini", "gpt-5.4-mini", "gpt-6.1-sol", "gpt-6.1-sol"];
+        if outcome == "failed submission" {
+            expected_models.push("gpt-6.1-sol");
+        }
         let expected_source = if sol_adds_marker {
             expected_models.push("gpt-5.4-mini");
             original.replace("fn b()", "// {test}`requirements.ready`\nfn b()")
@@ -7358,6 +7685,8 @@ fn configure_adaptive_fixture(fixture: &Fixture, endpoint: &str) {
         "version = 1\n[authoring]\ndefault = 'api'\n[authoring.configs.api]\nbackend = 'openai'\nmodel = 'adaptive'\nendpoint = '{endpoint}'\napi_key_env = 'HABEAS_TEST_MODEL_KEY'\n")).unwrap();
 }
 
+// {test}`requirements.authoring.adaptive.usage`
+// {test}`requirements.authoring.submission.acceptance`
 // {test}`requirements.authoring.adaptive`
 #[test]
 fn adaptive_preflight_and_provider_errors_never_attempt_sol() {
@@ -7408,6 +7737,28 @@ fn adaptive_preflight_and_provider_errors_never_attempt_sol() {
             assert!(
                 String::from_utf8_lossy(&output.stderr).contains("fixture rejected credential")
             );
+            let logs: Vec<Value> = fs::read_dir(fixture.state.join("habeas/authoring/usage"))
+                .unwrap()
+                .map(|path| {
+                    serde_json::from_slice(&fs::read(path.unwrap().path()).unwrap()).unwrap()
+                })
+                .collect();
+            let mini = logs
+                .iter()
+                .find(|log| log["model"] == "gpt-5.4-mini")
+                .unwrap();
+            let parent = logs.iter().find(|log| log["model"] == "adaptive").unwrap();
+            let attempt = fixture
+                .state
+                .join("habeas/authoring/usage")
+                .join(format!("{}.json", mini["run_id"].as_str().unwrap()));
+            assert!(
+                parent["attempts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|path| std::path::Path::new(path.as_str().unwrap()) == attempt)
+            );
         } else if let Some(listener) = listener {
             assert!(matches!(listener.accept(),Err(e) if e.kind()==std::io::ErrorKind::WouldBlock));
         }
@@ -7421,6 +7772,7 @@ fn adaptive_preflight_and_provider_errors_never_attempt_sol() {
     }
 }
 
+// {test}`requirements.authoring.submission.acceptance`
 // {test}`requirements.authoring.adaptive`
 #[cfg(unix)]
 #[test]
@@ -7466,6 +7818,7 @@ fn adaptive_cancellation_does_not_escalate_or_replace_evidence() {
     }
 }
 
+// {test}`requirements.authoring.stale_inputs.roles`
 // {test}`requirements.authoring.adaptive`
 #[test]
 // {test}`requirements.authoring.assessment_kind.independent_attempts`
@@ -7516,6 +7869,16 @@ fn adaptive_unsubmitted_conversation_escalates_with_the_same_precedent() {
     assert!(!requests[2].body.to_string().contains("Reminder:"));
 }
 
+// {test}`requirements.authoring.reassessment.paused`
+// {test}`requirements.authoring.reassessment.assessment_kind`
+// {test}`requirements.authoring.corrections.apply.deduplication`
+// {test}`requirements.authoring.corrections.apply.observed_item`
+// {test}`requirements.authoring.corrections.apply.selection`
+// {test}`requirements.authoring.reassessment.iteration`
+// {test}`requirements.authoring.reassessment.stdout`
+// {test}`requirements.authoring.reassessment.unchanged`
+// {test}`requirements.authoring.reporting.corrections`
+// {test}`requirements.authoring.submission.stdout`
 // {test}`requirements.authoring.refresh`
 // {test}`requirements.authoring.invocation`
 // {test}`requirements.authoring.reporting`
@@ -7552,7 +7915,23 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
     };
     let instruction = "Add a regression for an unknown page ID.";
     let manual = json!({"kind":"manual","instruction":instruction,"rationale":"An unknown page ID is unchecked."});
+    let second_manual = json!({"kind":"manual","instruction":"Check the page boundary.","rationale":"The boundary behavior has no assertion."});
+    let outside = json!({"kind":"add_reference","role":"test","file":"../outside.rs","selector":"fn[check]","rationale":"The selected test checks readiness."});
     for (case, responses, expected, markers) in [
+        (
+            "three-additions",
+            vec![
+                read("page_id"),
+                fail(vec![add("page_id")]),
+                read("empty_page"),
+                fail(vec![add("empty_page")]),
+                read("another_page"),
+                fail(vec![add("another_page")]),
+                success(),
+            ],
+            true,
+            3,
+        ),
         (
             "reference-only",
             vec![
@@ -7588,13 +7967,25 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
         ),
         (
             "mixed",
-            vec![read("page_id"), fail(vec![manual.clone(), add("page_id")])],
+            vec![
+                read("page_id"),
+                read("empty_page"),
+                fail(vec![
+                    manual.clone(),
+                    second_manual.clone(),
+                    add("page_id"),
+                    add("empty_page"),
+                ]),
+            ],
             false,
-            1,
+            2,
         ),
         (
             "inapplicable and valid",
-            vec![read("page_id"), fail(vec![add("missing"), add("page_id")])],
+            vec![
+                read("page_id"),
+                fail(vec![add("missing"), outside.clone(), add("page_id")]),
+            ],
             false,
             1,
         ),
@@ -7656,6 +8047,18 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
             1,
         ),
         (
+            "confirm-selected-reference",
+            vec![
+                success(),
+                read("page_id"),
+                fail(vec![add("page_id")]),
+                success(),
+                success(),
+            ],
+            true,
+            1,
+        ),
+        (
             "other assessor read",
             vec![read("page_id"), success(), fail(vec![add("page_id")])],
             false,
@@ -7670,9 +8073,23 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
         ),
         (
             "stdout",
-            vec![read("page_id"), fail(vec![add("page_id")])],
+            vec![
+                read("page_id"),
+                read("empty_page"),
+                fail(vec![add("page_id"), add("empty_page"), manual.clone()]),
+            ],
             false,
             0,
+        ),
+        (
+            "negative-after-correction",
+            vec![
+                read("page_id"),
+                fail(vec![add("page_id")]),
+                fail(vec![manual.clone()]),
+            ],
+            false,
+            1,
         ),
         (
             "new-regression",
@@ -7685,15 +8102,25 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
     ] {
         let structural = matches!(case, "file root" | "implementation");
         let count = responses.len() + if structural { 2 } else { 0 };
+        let evidence_path = std::sync::Arc::new(std::sync::Mutex::new(None::<PathBuf>));
+        let observed = evidence_path.clone();
         let server = if structural {
             Server::structural(responses)
         } else {
-            Server::start(responses)
+            Server::start_with(responses, move || {
+                let path = observed.lock().unwrap();
+                let record = common::subject_record(path.as_ref().unwrap());
+                assert_eq!(
+                    record["determination"], false,
+                    "no true result before the outstanding response is accepted"
+                );
+            })
         };
         let fixture = Fixture::new(&server.endpoint);
+        *evidence_path.lock().unwrap() = Some(fixture.evidence.clone());
         common::coverage_setup(&fixture.project);
         let path = fixture.project.join("src/lib.rs");
-        let source = "fn page_id() { assert_eq!(page(7), 7); }\nfn empty_page() { assert_eq!(page(0), 0); }\nfn page(id: usize) -> usize { id }\n";
+        let source = "fn page_id() { assert_eq!(page(7), 7); }\nfn empty_page() { assert_eq!(page(0), 0); }\nfn another_page() { assert_eq!(page(9), 9); }\nfn page(id: usize) -> usize { id }\n";
         fs::write(&path, source).unwrap();
         if case == "anchor" {
             fs::write(fixture.project.join("md/requirements.md"),":::{req} ready\n:test: src/lib.rs#fn[page_id]\nThe test checks the page ID.\n:::\n").unwrap();
@@ -7701,7 +8128,10 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
         let stdout = case == "stdout";
         let output = if stdout {
             fixture.run(&["author", SUBJECT, "--stdout"])
-        } else if matches!(case, "other assessor read" | "confirm-reassessment") {
+        } else if matches!(
+            case,
+            "other assessor read" | "confirm-reassessment" | "confirm-selected-reference"
+        ) {
             fixture.run(&["author", SUBJECT, "--policy", "confirm"])
         } else {
             fixture.run(&["author", SUBJECT])
@@ -7720,10 +8150,46 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
         assert_eq!(record["determination"], expected, "{case}: {stderr}");
         let requests = server.finish();
         assert_eq!(requests.len(), count);
+        if case == "reference-only" {
+            for (index, request) in [&requests[2], &requests[4]].into_iter().enumerate() {
+                let (system, message) = opening(&request.body);
+                assert_eq!(
+                    record["review_context"]["fresh"]["behavioral"],
+                    "Previous judgment was false."
+                );
+                assert!(
+                    system.contains(
+                        "Assess only the requirement's observable behavioral obligations."
+                    ),
+                    "{system}"
+                );
+                for expected in [
+                    "fn[page_id]",
+                    "fn page_id()",
+                    "assert_eq!(page(7), 7)",
+                    "{test}`requirements.ready`",
+                ] {
+                    assert!(message.contains(expected), "{message}");
+                }
+                if index == 1 {
+                    for expected in [
+                        "fn[empty_page]",
+                        "fn empty_page()",
+                        "assert_eq!(page(0), 0)",
+                    ] {
+                        assert!(message.contains(expected), "{message}");
+                    }
+                }
+            }
+        }
         if case == "mixed" {
             let prompt = prompt_text(&requests[0].body);
             for guidance in [
                 "Include both when both apply.",
+                "For every correction, identify the obligation and explain why the observed evidence warrants the proposed change.",
+                "For AddReference, explain how the item serves the proposed role.",
+                "For Manual, give the instruction\nand explain what gap it closes.",
+                "For AddReference, use a project-relative file and an outline selector identifying\nthe existing item; the empty selector names the file root.",
                 "Cover every\nunacknowledged gap.",
                 "A manual instruction does not acknowledge a gap.",
             ] {
@@ -7734,8 +8200,36 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
             assert!(stderr.contains("(applied)"), "{stderr}");
         }
         if stdout {
+            assert_eq!(
+                record["corrections"],
+                json!([add("page_id"), add("empty_page"), manual.clone()])
+            );
+            assert_eq!(record["requirement"], REQUIREMENT);
+            assert!(
+                record["inputs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|input| input["requirements"] == SUBJECT)
+            );
+            assert!(
+                stderr.contains(&format!(
+                    "{SUBJECT}: proposed correction: Add `{{test}}` to `src/lib.rs#fn[empty_page]`"
+                )),
+                "{stderr}"
+            );
+            assert!(
+                stderr.contains(&format!(
+                    "{SUBJECT}: proposed correction: Add `{{test}}` to `src/lib.rs#fn[page_id]`"
+                )),
+                "{stderr}"
+            );
             assert!(
                 stderr.contains("proposed correction: Add `{test}`"),
+                "{stderr}"
+            );
+            assert!(
+                stderr.contains(&format!("{SUBJECT}: proposed correction: {instruction}")),
                 "{stderr}"
             );
             assert!(!stderr.contains("(applied)"), "{stderr}");
@@ -7759,8 +8253,29 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
             );
         }
         if case == "mixed" {
+            assert!(
+                stderr.contains("paused for manual work: Check the page boundary."),
+                "{stderr}"
+            );
+            for name in ["page_id", "empty_page"] {
+                assert!(
+                    stderr
+                        .lines()
+                        .any(|line| line.contains(&format!("src/lib.rs#fn[{name}]"))
+                            && line.contains("(applied)")),
+                    "{stderr}"
+                );
+            }
             let list = record["corrections"].as_array().unwrap();
-            assert_eq!(list, &vec![manual.clone(), add("page_id")]);
+            assert_eq!(
+                list,
+                &vec![
+                    manual.clone(),
+                    second_manual.clone(),
+                    add("page_id"),
+                    add("empty_page")
+                ]
+            );
             let rationale = record["rationale"].as_str().unwrap();
             assert!(rationale.contains("Add `{test}` to `src/lib.rs#fn[page_id]`"));
             assert!(rationale.contains(instruction));
@@ -7775,7 +8290,10 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
         }
         assert_eq!(
             stderr.contains(instruction),
-            matches!(case, "mixed" | "new-regression"),
+            matches!(
+                case,
+                "mixed" | "new-regression" | "stdout" | "negative-after-correction"
+            ),
             "{case}: {stderr}"
         );
         assert_eq!(
@@ -7786,6 +8304,13 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
             )
         );
         if case == "inapplicable and valid" {
+            assert!(
+                stderr
+                    .lines()
+                    .any(|line| line.contains("../outside.rs#fn[check]")
+                        && line.contains("expected a project-relative")),
+                "{stderr}"
+            );
             assert!(
                 stderr
                     .lines()
@@ -7812,6 +8337,7 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
             ("impl", 1) => &["fn page("][..],
             ("test", 1) => &["fn page_id("],
             ("test", 2) => &["fn page_id(", "fn empty_page("],
+            ("test", 3) => &["fn page_id(", "fn empty_page(", "fn another_page("],
             (_, 0) => &[],
             _ => unreachable!(),
         } {
@@ -7825,6 +8351,10 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
     }
 }
 
+// {test}`requirements.authoring.corrections`
+// {test}`requirements.authoring.corrections.apply.deduplication`
+// {test}`requirements.authoring.corrections.apply.observed_item`
+// {test}`requirements.authoring.reassessment.unchanged`
 // {test}`requirements.authoring.refresh`
 // {test}`requirements.authoring.reassessment`
 // {test}`requirements.authoring.corrections.apply`
@@ -7832,7 +8362,9 @@ fn corrections_replay_reference_only_mixed_and_regression_findings() {
 #[test]
 // {test}`requirements.authoring.persistence.fingerprints`
 fn stale_and_already_present_references_do_not_retry_unchanged_inputs() {
-    for stale in [false, true] {
+    for case in ["present", "changed", "ignored"] {
+        let stale = case == "changed";
+        let ignored = case == "ignored";
         let project_path = std::sync::Arc::new(std::sync::OnceLock::<PathBuf>::new());
         let file = project_path.clone();
         let mut turn = 0;
@@ -7851,6 +8383,10 @@ fn stale_and_already_present_references_do_not_retry_unchanged_inputs() {
             ],
             move || {
                 turn += 1;
+                if ignored && turn == 2 {
+                    let root = file.get().unwrap().parent().unwrap().parent().unwrap();
+                    fs::write(root.join(".gitignore"), "src/lib.rs\n").unwrap();
+                }
                 if stale && turn == 2 {
                     fs::write(file.get().unwrap(), "fn check() { changed(); }\n").unwrap();
                 }
@@ -7859,7 +8395,7 @@ fn stale_and_already_present_references_do_not_retry_unchanged_inputs() {
         let fixture = Fixture::new(&server.endpoint);
         let path = fixture.project.join("src/lib.rs");
         project_path.set(path.clone()).unwrap();
-        let source = if stale {
+        let source = if stale || ignored {
             "fn check() { original(); }\n".into()
         } else {
             format!("// {{test}}`{SUBJECT}`\nfn check() {{ original(); }}\n")
@@ -7881,6 +8417,12 @@ fn stale_and_already_present_references_do_not_retry_unchanged_inputs() {
             String::from_utf8_lossy(&output.stderr).contains("item changed since assessment"),
             stale
         );
+        if ignored {
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("outside reference discovery"),
+                "{output:?}"
+            );
+        }
         let record: Value = serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
         assert_eq!(record["determination"], false);
         assert!(record["inputs"].as_array().unwrap().contains(&observed));
@@ -7893,6 +8435,9 @@ fn stale_and_already_present_references_do_not_retry_unchanged_inputs() {
     }
 }
 
+// {test}`requirements.authoring.corrections`
+// {test}`requirements.authoring.corrections.apply.deduplication`
+// {test}`requirements.authoring.corrections.apply.observed_item`
 // {test}`requirements.authoring.corrections.apply`
 #[test]
 fn only_delivered_item_contents_or_retained_search_excerpts_qualify_reference_edits() {
@@ -8034,6 +8579,12 @@ fn only_delivered_item_contents_or_retained_search_excerpts_qualify_reference_ed
     }
 }
 
+// {test}`requirements.authoring.corrections`
+// {test}`requirements.authoring.corrections.apply.deduplication`
+// {test}`requirements.authoring.corrections.apply.observed_item`
+// {test}`requirements.authoring.corrections.apply.preservation`
+// {test}`requirements.authoring.corrections.apply.selection`
+// {test}`requirements.authoring.reporting.corrections`
 // {test}`requirements.authoring.corrections.apply`
 #[test]
 fn one_round_inserts_markers_at_multiple_items_and_the_root_of_the_same_file() {
@@ -8080,9 +8631,24 @@ fn one_round_inserts_markers_at_multiple_items_and_the_root_of_the_same_file() {
         format!("{marker}{first}{middle}{marker}{second}// {{impl}}`{SUBJECT}`\n")
     );
     assert_eq!(stderr.matches("(applied)").count(), 3, "{stderr}");
+    for (selector, role) in targets {
+        let target = if selector.is_empty() {
+            "src/lib.rs".to_owned()
+        } else {
+            format!("src/lib.rs#{selector}")
+        };
+        assert!(
+            stderr.lines().any(|line| line.contains(&target)
+                && line.contains(&format!("{{{role}}}"))
+                && line.contains("(applied)")),
+            "{stderr}"
+        );
+    }
     assert_eq!(server.finish().len(), 6);
 }
 
+// {test}`requirements.authoring.corrections.apply.deduplication`
+// {test}`requirements.authoring.reporting.corrections`
 // {test}`requirements.authoring.corrections.apply`
 #[test]
 fn reference_deduplication_distinguishes_roles_and_definitions_for_the_same_item() {
@@ -8142,6 +8708,14 @@ fn reference_deduplication_distinguishes_roles_and_definitions_for_the_same_item
             stderr.matches("(already present)").count(),
             usize::from(existing == test)
         );
+        if existing == test {
+            assert!(
+                stderr.contains(&format!(
+                    "{SUBJECT}: Add `{{test}}` to `src/lib.rs#fn[check]` (already present)"
+                )),
+                "{stderr}"
+            );
+        }
         assert_eq!(
             stderr.matches("(applied)").count(),
             if existing == test { 1 } else { 2 }
@@ -8150,9 +8724,16 @@ fn reference_deduplication_distinguishes_roles_and_definitions_for_the_same_item
     }
 }
 
+// {test}`requirements.authoring.corrections`
+// {test}`requirements.authoring.reassessment.paused`
+// {test}`requirements.authoring.corrections.apply.deduplication`
+// {test}`requirements.authoring.corrections.apply.observed_item`
+// {test}`requirements.authoring.reassessment.iteration`
+// {test}`requirements.authoring.reporting.corrections`
 // {test}`requirements.authoring.corrections.apply`
 // {test}`requirements.authoring.reporting`
 #[test]
+// {test}`requirements.authoring.corrections`
 fn read_only_correction_pauses_the_subject_after_applying_writable_siblings() {
     let files = ["src/locked.rs", "src/writable.rs"];
     let read = |file| {
@@ -8210,6 +8791,8 @@ fn read_only_correction_pauses_the_subject_after_applying_writable_siblings() {
     assert_eq!(server.finish().len(), 2);
 }
 
+// {test}`requirements.authoring.corrections.apply.observed_item`
+// {test}`requirements.authoring.corrections.apply.preservation`
 // {test}`requirements.authoring.corrections.apply`
 #[test]
 fn applying_a_reference_preserves_intervening_edits_to_other_items_in_the_file() {
@@ -8329,6 +8912,7 @@ fn an_applied_reference_keeps_the_original_read_and_reassessment_records_the_edi
 fn malformed_definition_corrections_can_be_repaired_before_writing_evidence() {
     for corrections in [
         json!([]),
+        json!([{"kind":"manual","instruction":"","rationale":"The boundary is untested."}]),
         json!([{"kind":"manual","instruction":" \t","rationale":"The boundary is untested."}]),
         json!([{"kind":"manual","instruction":"Add an assertion.","rationale":" "}]),
         json!([{"kind":"manual","instruction":"Add a test."}]),
@@ -8345,6 +8929,18 @@ fn malformed_definition_corrections_can_be_repaired_before_writing_evidence() {
         json!([{"kind":"manual","rationale":"Coverage is missing."}]),
     ] {
         let server = Server::start(vec![
+            reply(vec![
+                call(
+                    "read-impl",
+                    "read_node",
+                    json!({"path":"src/lib.rs","location":"fn[ready]"}),
+                ),
+                call(
+                    "read-test",
+                    "read_node",
+                    json!({"path":"src/lib.rs","location":"fn[ready_test]"}),
+                ),
+            ]),
             reply(vec![call(
                 "invalid",
                 "submit_result",
@@ -8353,20 +8949,45 @@ fn malformed_definition_corrections_can_be_repaired_before_writing_evidence() {
             successful_review(),
         ]);
         let fixture = Fixture::new(&server.endpoint);
+        let source_before = fs::read(fixture.project.join("src/lib.rs")).unwrap();
         assert!(
             fixture.run(&["author", SUBJECT]).status.success(),
             "{corrections}"
         );
         assert_eq!(fixture.usage()["outcome"], "completed");
         let requests = server.finish();
-        assert_eq!(requests.len(), 2);
-        let messages = requests[1].body["messages"].as_array().unwrap();
+        assert_eq!(requests.len(), 3);
+        let messages = requests[2].body["messages"].as_array().unwrap();
         assert_eq!(messages.last().unwrap()["role"], "tool");
         let record: Value = serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
         assert_eq!(record["determination"], true);
+        assert_eq!(
+            fs::read(fixture.project.join("src/lib.rs")).unwrap(),
+            source_before
+        );
+        let feedback = messages.last().unwrap()["content"].as_str().unwrap();
+        assert!(!feedback.contains("accepted"), "{feedback}");
+        if corrections[0]["kind"] == "add_reference"
+            && corrections[0]["rationale"]
+                .as_str()
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            assert!(feedback.contains("rationale"), "{feedback}");
+        }
+        assert!(
+            feedback.contains("error")
+                || feedback.contains("nonempty")
+                || feedback.contains("missing")
+                || feedback.contains("unknown")
+                || feedback.contains("invalid"),
+            "{feedback}"
+        );
     }
 }
 
+// {test}`requirements.authoring.reassessment.paused`
+// {test}`requirements.authoring.corrections.apply.observed_item`
+// {test}`requirements.authoring.reporting.corrections`
 // {test}`requirements.authoring.reporting`
 // {test}`requirements.authoring.corrections`
 // {test}`requirements.authoring.corrections.apply`
@@ -8538,6 +9159,11 @@ fn author_persists_a_manual_correction_and_the_tracking_inputs_for_an_unrelated_
     );
 }
 
+// {test}`requirements.authoring.refresh.force`
+// {test}`requirements.authoring.stale_reassessment.retention`
+// {test}`requirements.authoring.stale_reassessment.changed_premise`
+// {test}`requirements.authoring.persistence.precedent`
+// {test}`requirements.authoring.stale_inputs.roles`
 // {test}`requirements.authoring.prompt_parts`
 // {test}`requirements.authoring.assessment_kind.stale`
 // {test}`requirements.authoring.assessment_kind.fresh`
@@ -8548,9 +9174,10 @@ fn author_persists_a_manual_correction_and_the_tracking_inputs_for_an_unrelated_
 // {test}`requirements.authoring.stale_inputs`
 // {test}`requirements.authoring.corrections.coverage`
 #[test]
+// {test}`requirements.authoring.stale_inputs.unknown`
 fn author_routes_changed_test_by_its_previous_criterion_judgment() {
     let rationale = "The test compares the returned page ID to the requested ID.";
-    let renewed_reason = "The returned page ID still matches the requested ID. The prior claim about empty pages is too vague to verify.";
+    let renewed_reason = "Adding log() leaves the page-ID equality assertion unchanged, so the original reasoning still holds.";
     let invalidation =
         "The paging test now checks only presence. Returning the wrong ID satisfies it.";
     let verdict = |accepted, why| {
@@ -8621,6 +9248,14 @@ fn author_routes_changed_test_by_its_previous_criterion_judgment() {
         "retained"
     );
     assert_eq!(retained["determination"], true);
+    let retained_input =
+        habeas::outline_input(&fixture.project, "src/lib.rs", "fn[paging]").unwrap();
+    assert!(
+        retained["inputs"]
+            .as_array()
+            .unwrap()
+            .contains(&retained_input)
+    );
     assert_eq!(
         retained["review_context"]["decisions"]["behavioral"]["rationale"],
         renewed_reason
@@ -8635,6 +9270,7 @@ fn author_routes_changed_test_by_its_previous_criterion_judgment() {
         retained["review_context"]["decisions"]["behavioral"]["previous_judgment"],
         true
     );
+    fs::write(&fixture.evidence, serde_json::to_vec(&first).unwrap()).unwrap();
     let rejected = run("assert!(page.is_some());", &[]);
     assert!(
         rejected["review_context"]["decisions"]["behavioral"]["rationale"]
@@ -8643,6 +9279,18 @@ fn author_routes_changed_test_by_its_previous_criterion_judgment() {
             .contains(invalidation)
     );
     assert_eq!(rejected["determination"], false);
+    assert_eq!(
+        rejected["criteria"]["behavioral"]["output"],
+        definition_result(json!(false), invalidation)
+    );
+    let rejected_input =
+        habeas::outline_input(&fixture.project, "src/lib.rs", "fn[paging]").unwrap();
+    assert!(
+        rejected["inputs"]
+            .as_array()
+            .unwrap()
+            .contains(&rejected_input)
+    );
     assert_eq!(
         rejected["review_context"]["decisions"]["behavioral"]["previous_judgment"],
         true
@@ -8666,16 +9314,31 @@ fn author_routes_changed_test_by_its_previous_criterion_judgment() {
     );
     let requests = server.finish();
     assert_eq!(opening(&requests[1].body), opening(&requests[2].body));
-    for (request, prior) in requests[1..4]
-        .iter()
-        .zip([rationale, rationale, renewed_reason])
-    {
+    for request in &requests[1..4] {
+        assert_eq!(
+            request.body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["role"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["system", "user"]
+        );
+    }
+    for request in &requests[1..5] {
+        let prior = rationale;
         let (system, subject) = opening(&request.body);
         assert!(system.contains("Trust the previous judgment"));
         assert!(!system.contains("Testing criteria:"));
-        assert!(!system.contains("Revisit the recorded acknowledged gaps"));
-        assert!(system.contains("Preserve the substantive grounds"));
+        assert!(
+            system
+                .contains("For a previous FIXME judgment: Revisit the recorded acknowledged gaps")
+        );
+        assert!(system.contains("For each Manual correction, identify the obligation, explain why the observed evidence warrants the instruction, and explain the gap the instruction would close."));
+        assert!(system.contains("Preserve the substantive grounds that still support the decision, explain which changes mattered, and identify premises you could not check."));
         assert!(system.contains("explicitly identifying any premise too vague to check"));
+        assert!(system.contains("For attached roots check assumptions and assertions."));
+        assert!(system.contains("To reverse, identify the old premise, concrete current evidence or changed obligation, and why it defeats the justification."));
         for expected in [prior, "primary input contents", "fn[paging]"] {
             assert!(subject.contains(expected), "{subject}");
         }
@@ -8686,13 +9349,32 @@ fn author_routes_changed_test_by_its_previous_criterion_judgment() {
             .to_string()
             .contains("only manual corrections")
     );
-    for request in &requests[5..] {
+    for request in &requests[1..3] {
+        let (_, retained_subject) = opening(&request.body);
+        assert!(retained_subject.contains("log(); assert_eq!(page.id(), requested);"));
+    }
+    let (_, rejected_subject) = opening(&requests[4].body);
+    assert!(rejected_subject.contains("assert!(page.is_some());"));
+    for request in std::iter::once(&requests[0]).chain(&requests[5..]) {
         let (system, subject) = opening(&request.body);
+        assert!(system.contains(
+            "Form an independent judgment from the underlying declarations, source, and"
+        ));
+        assert!(subject.contains("Return the requested page ID."));
+        assert!(subject.contains("assert_eq!(page.id(), requested);"));
         assert!(system.contains("Testing criteria:"));
         assert!(!subject.contains(rationale) && !subject.contains(invalidation));
     }
 }
 
+// {test}`requirements.authoring.persistence.precedent`
+// {test}`requirements.authoring.submission`
+// {test}`requirements.authoring.stale_reassessment.changed_premise`
+// {test}`requirements.authoring.stale_inputs.roles`
+// {test}`requirements.authoring.stale_inputs.secondary_only`
+// {test}`requirements.authoring.stale_reassessment.observed_sources`
+// {test}`requirements.authoring.stale_reassessment.retention`
+// {test}`requirements.authoring.stale_reassessment.scope`
 // {test}`requirements.authoring.persistence`
 // {test}`requirements.authoring.prompt_parts`
 // {test}`requirements.authoring.stale_inputs`
@@ -8701,116 +9383,211 @@ fn author_routes_changed_test_by_its_previous_criterion_judgment() {
 // {test}`requirements.authoring.assessment_kind.stale`
 #[test]
 fn example_reassessment_distinguishes_context_roots_and_changed_obligations() {
-    const EXAMPLE: &str = "requirements.ready_case";
-    let read_helper = || {
-        reply(vec![call(
-            "helper",
-            "read_node",
-            json!({"path":"src/lib.rs","location":"fn[helper]"}),
-        )])
-    };
-    let server = Server::start(vec![
-        read_helper(),
-        successful_review(),
-        successful_review(),
-        successful_review(),
-        successful_review(),
-    ]);
-    let fixture = Fixture::new(&server.endpoint);
-    let book = fixture.project.join("md/requirements.md");
-    let source = fixture.project.join("src/lib.rs");
-    let declaration = format!(
-        ":::{{req}} ready\nReady.\n:::\n\n:::{{example}} ready_case\nReady returns one. {{cite}}`requirements.ready`\n:::\n"
-    );
-    let original = format!(
-        "// {{test}}`{EXAMPLE}`\nfn test_ready() {{ helper(); }}\nfn helper() {{ assert_eq!(ready(), 1); }}\nfn another() {{ assert_eq!(ready(), 2); }}\n"
-    );
-    let run = || {
-        let output = fixture.run(&["author", EXAMPLE]);
-        assert!(output.status.success(), "{output:?}");
-    };
-    fs::write(&book, &declaration).unwrap();
-    fs::write(&source, &original).unwrap();
-    run();
-    let context_change = original.replace("helper() { assert_eq!", "helper() { log(); assert_eq!");
-    fs::write(&source, &context_change).unwrap();
-    run();
-    let renewed = common::subject_record(
-        &fixture
-            .project
-            .join("evidence/requirements.ready_case.json"),
-    );
-    assert!(!renewed["inputs"].to_string().contains("fn[helper]"));
-    assert!(!renewed["dependencies"].to_string().contains("fn[helper]"));
-    let with_attachment = context_change.replace(
-        "fn another()",
-        &format!("// {{test}}`{EXAMPLE}`\nfn another()"),
-    );
-    fs::write(&source, &with_attachment).unwrap();
-    run();
-    fs::write(book, declaration.replace("returns one", "returns two")).unwrap();
-    fs::write(
-        source,
-        context_change.replace("helper();", "helper(); log();"),
-    )
-    .unwrap();
-    run();
-    let requests = server.finish();
-    let (_, only_context) = opening(&requests[2].body);
-    assert!(
-        only_context.contains("secondary inputs only") && only_context.contains("fn[helper]"),
-        "{only_context}"
-    );
-    let (system, relationships) = opening(&requests[3].body);
-    for instruction in [
-        "test coverage of the example",
-        "Trust the previous judgment",
-        "current bodies only",
-        "Do not infer edits",
-        "old rationale establishes",
-        "assumptions and assertions",
-        "changed secondary inputs or attachments, explain their bearing",
-        "concrete current evidence or changed obligation, and why it defeats",
-        "Otherwise retain the decision",
-        "explain which changes mattered",
-        "Mandatory-input errors and deterministic validation findings still apply",
-        "Do not audit for missed tests",
-        "fresh audit",
-        "hypothetical alternative",
-        "identify the old premise",
-        "any premise too vague",
-        "Read the current sources",
-    ] {
-        assert!(system.contains(instruction), "{system}");
+    for anchor in [false, true] {
+        const EXAMPLE: &str = "requirements.ready_case";
+        let read_helper = || {
+            reply(vec![call(
+                "helper",
+                "read_node",
+                json!({"path":"src/lib.rs","location":"fn[helper]"}),
+            )])
+        };
+        let context_reason = "The helper now logs but retains the ready() == 1 assertion; the prior reasoning remains valid.";
+        let attachment_reason = "The added root also asserts ready() == 1, agreeing with both the criterion and the helper assertion on which the prior judgment relied.";
+        let changed_reason = "The current criterion says Ready returns two, but the retained assertion expects one; that premise no longer supports the criterion.";
+        let verdict = |accepted, reason| {
+            reply(vec![call(
+                "verdict",
+                "submit_result",
+                json!({"result":definition_result(json!(accepted), reason)}),
+            )])
+        };
+        let server = Server::start(vec![
+            read_helper(),
+            verdict(
+                true,
+                "The helper's ready() == 1 assertion establishes that Ready returns one.",
+            ),
+            read_helper(),
+            verdict(true, context_reason),
+            verdict(true, attachment_reason),
+            verdict(false, changed_reason),
+        ]);
+        let fixture = Fixture::new(&server.endpoint);
+        let book = fixture.project.join("md/requirements.md");
+        let source = fixture.project.join("src/lib.rs");
+        let declaration = format!(
+            ":::{{req}} ready\nReady.\n:::\n\n:::{{example}} ready_case\nReady returns one. {{cite}}`requirements.ready`\n:::\n"
+        );
+        let original = format!(
+            "// {{test}}`{EXAMPLE}`\nfn test_ready() {{ helper(); }}\nfn helper() {{ assert_eq!(ready(), 1); }}\nfn another() {{ assert_eq!(ready(), 1); }}\n"
+        );
+        let run = || {
+            let output = fixture.run(&["author", EXAMPLE]);
+            assert!(output.status.success(), "{output:?}");
+        };
+        fs::write(&book, &declaration).unwrap();
+        fs::write(&source, &original).unwrap();
+        run();
+        let context_change =
+            original.replace("helper() { assert_eq!", "helper() { log(); assert_eq!");
+        fs::write(&source, &context_change).unwrap();
+        run();
+        let renewed = common::subject_record(
+            &fixture
+                .project
+                .join("evidence/requirements.ready_case.json"),
+        );
+        assert!(renewed["inputs"].to_string().contains("fn[helper]"));
+        assert!(renewed["dependencies"].to_string().contains("fn[helper]"));
+        assert_eq!(renewed["determination"], true);
+        assert!(
+            renewed["rationale"]
+                .as_str()
+                .unwrap()
+                .contains(context_reason)
+        );
+        let with_attachment = context_change.replace(
+            "fn another()",
+            &format!("// {{test}}`{EXAMPLE}`\nfn another()"),
+        );
+        if anchor {
+            fs::write(
+                &book,
+                declaration.replace(
+                    "{example} ready_case\n",
+                    "{example} ready_case\n:test: src/lib.rs#fn[another]\n",
+                ),
+            )
+            .unwrap();
+        } else {
+            fs::write(&source, &with_attachment).unwrap();
+        }
+        run();
+        let attached = common::subject_record(
+            &fixture
+                .project
+                .join("evidence/requirements.ready_case.json"),
+        );
+        assert!(
+            attached["rationale"]
+                .as_str()
+                .unwrap()
+                .contains(attachment_reason)
+        );
+        fs::write(book, declaration.replace("returns one", "returns two")).unwrap();
+        fs::write(
+            source,
+            context_change.replace("helper();", "helper(); log();"),
+        )
+        .unwrap();
+        run();
+        let changed = common::subject_record(
+            &fixture
+                .project
+                .join("evidence/requirements.ready_case.json"),
+        );
+        assert_eq!(changed["determination"], false);
+        assert!(
+            changed["rationale"]
+                .as_str()
+                .unwrap()
+                .contains(changed_reason)
+        );
+        let requests = server.finish();
+        let helper_result = requests[3].body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|message| message["role"] == "tool")
+            .unwrap()["content"]
+            .as_str()
+            .unwrap();
+        assert!(
+            helper_result.contains("fn helper() { log(); assert_eq!(ready(), 1); }"),
+            "{helper_result}"
+        );
+        let (_, only_context) = opening(&requests[2].body);
+        assert!(
+            only_context.contains("secondary inputs only") && only_context.contains("fn[helper]"),
+            "{only_context}"
+        );
+        let (system, relationships) = opening(&requests[4].body);
+        for instruction in [
+            "test coverage of the example",
+            "Trust the previous judgment",
+            "current bodies only",
+            "Do not infer edits",
+            "old rationale establishes",
+            "assumptions and assertions",
+            "changed secondary inputs or attachments, explain their bearing",
+            "concrete current evidence or changed obligation, and why it defeats",
+            "Otherwise retain the decision",
+            "explain which changes mattered",
+            "Mandatory-input errors and deterministic validation findings still apply",
+            "Do not audit for missed tests",
+            "fresh audit",
+            "hypothetical alternative",
+            "identify the old premise",
+            "any premise too vague",
+            "Read the current sources",
+            "including previously consulted helpers",
+            "Do not audit for missed tests, stronger assertions, edge cases or missed annotations on the original facts. Those concerns belong in a fresh audit.",
+            "A hypothetical alternative implementation accepted by the same tests is insufficient by itself to invalidate a premise. To reverse, identify the old premise, concrete current evidence or changed obligation, and why it defeats the justification.",
+        ] {
+            assert!(system.contains(instruction), "{system}");
+        }
+        assert!(!relationships.contains("secondary inputs only"));
+        let payload: Value = common::precedent(&relationships);
+        assert_eq!(payload["previous_judgment"], true);
+        assert_eq!(payload["previous_rationale"], context_reason);
+        assert!(relationships.contains("Ready returns one"));
+        let attachment = json!({"role":"test","node":{"Source":{"resource":{"scheme":"repo","location":"src/lib.rs"},"selector":"fn[another]"}}});
+        assert!(
+            payload["changes"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"added_attachment":attachment})),
+            "{payload}"
+        );
+        assert!(
+            !payload["mandatory_inputs"]
+                .to_string()
+                .contains("fn[helper]")
+        );
+        assert!(
+            relationships.contains("previous_rationale")
+                && relationships.contains("added_attachment")
+        );
+        assert!(
+            relationships.contains("fn[another]")
+                && !relationships.contains("primary input contents")
+        );
+        let (_, mixed) = opening(&requests[5].body);
+        for expected in [
+            "removed_attachment",
+            "fn[another]",
+            "criterion source",
+            "primary input contents",
+            "fn[test_ready]",
+        ] {
+            assert!(mixed.contains(expected), "{mixed}");
+        }
+        assert!(!mixed.contains("secondary inputs only"));
+        let mixed_payload = common::precedent(&mixed);
+        assert!(
+            mixed_payload["changes"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"removed_attachment":attachment})),
+            "{mixed_payload}"
+        );
+        assert!(mixed.contains("Ready returns two"));
     }
-    let payload: Value = common::precedent(&relationships);
-    assert_eq!(payload["previous_judgment"], true);
-    assert_eq!(payload["previous_rationale"], "The criterion is satisfied.");
-    assert!(relationships.contains("Ready returns one"));
-    assert!(
-        !payload["mandatory_inputs"]
-            .to_string()
-            .contains("fn[helper]")
-    );
-    assert!(
-        relationships.contains("previous_rationale") && relationships.contains("added_attachment")
-    );
-    assert!(
-        relationships.contains("fn[another]") && !relationships.contains("primary input contents")
-    );
-    let (_, mixed) = opening(&requests[4].body);
-    for expected in [
-        "removed_attachment",
-        "fn[another]",
-        "criterion source",
-        "primary input contents",
-        "fn[test_ready]",
-    ] {
-        assert!(mixed.contains(expected), "{mixed}");
-    }
-    assert!(!mixed.contains("secondary inputs only"));
 }
 
+// {test}`requirements.authoring.submission.criteria`
 // {test}`requirements.authoring.assessment_kind.current_criterion`
 #[test]
 fn author_completes_an_independent_criterion_pair_using_its_current_member() {
@@ -8828,9 +9605,21 @@ fn author_completes_an_independent_criterion_pair_using_its_current_member() {
     let first = author();
     let accepted = &first["criterion_files"]["behavioral"];
     assert!(accepted.is_string());
+    let criterion = fixture
+        .evidence
+        .parent()
+        .unwrap()
+        .join("criteria")
+        .join(fixture.evidence.file_stem().unwrap())
+        .join("behavioral")
+        .join(format!("{}.json", accepted.as_str().unwrap()));
+    let criterion_before = fs::read(&criterion).unwrap();
+    let recorded: Value = serde_json::from_slice(&criterion_before).unwrap();
+    assert!(!recorded["dependencies"].as_array().unwrap().is_empty());
     let partial = json!({"format_version":3,"criterion_files":{"behavioral":accepted}});
     fs::write(&fixture.evidence, serde_json::to_vec(&partial).unwrap()).unwrap();
     let completed = author();
+    assert_eq!(fs::read(&criterion).unwrap(), criterion_before);
     assert_eq!(completed["criterion_files"]["behavioral"], *accepted);
     assert_eq!(completed["review_context"]["reused"], json!(["behavioral"]));
     assert!(completed["criterion_files"]["structural"].is_string());
@@ -8893,4 +9682,215 @@ fn a_renewed_criterion_records_current_reads_and_drops_precedent_only_inputs() {
     }
     let structural = record["criteria"]["structural"]["dependencies"].to_string();
     assert!(!structural.contains("fn[current_check]") && !structural.contains("fn[old_check]"));
+}
+
+// {test}`requirements.authoring.adaptive.acknowledgments`
+#[test]
+fn adaptive_routes_own_site_and_citation_acknowledgments_by_review_scope() {
+    for (subject, model, result, outside_site) in [
+        (
+            SUBJECT,
+            "gpt-5.4-mini",
+            json!({"status":"success","rationale":"The distributed obligation is supported."}),
+            false,
+        ),
+        (
+            "sites:requirements.ready/src/lib.rs#fn[ready]",
+            "gpt-6.1-sol",
+            json!({"applies":true,"determination":true,"rationale":"The site satisfies the obligation."}),
+            false,
+        ),
+        (
+            "citations:src/lib.rs#fn[ready]",
+            "gpt-5.4-mini",
+            json!({"determination":true,"rationale":"The citation is consistent."}),
+            false,
+        ),
+        (
+            SUBJECT,
+            "gpt-6.1-sol",
+            json!({"status":"success","rationale":"The distributed obligation is supported."}),
+            true,
+        ),
+    ] {
+        let server = Server::start(vec![json!({
+            "id":"resp_scope", "object":"response", "status":"completed", "model":"mock",
+            "output":[{"type":"function_call","id":"fc_scope","call_id":"scope","name":"submit_result","arguments":json!({"result":result}).to_string(),"status":"completed"}],
+            "usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}
+        })]);
+        let fixture = Fixture::new(&server.endpoint);
+        fs::write(fixture.project.join("md/requirements.md"), ":::::{req} ready\nEvery public function must return one.\n::::{sites} functions\n```yaml\nlanguage: rust\nrule: { kind: function_item, regex: '^pub fn ready' }\nmatch: ['pub fn ready() {}']\nno_match: ['fn other() {}']\n```\n::::\n:::::\n").unwrap();
+        fs::write(fixture.project.join("src/lib.rs"), "pub fn ready() -> u8 {\n// :::{fixme} requirements.ready\n// :github: example/app#125\n// The return value has no boundary test.\n// :::\n// {cite}`requirements.ready`\n1\n}\n").unwrap();
+        fs::write(fixture.config.join("habeas/config.toml"), format!("version = 1\n[authoring]\ndefault = 'api'\n[authoring.configs.api]\nbackend = 'openai'\nmodel = 'adaptive'\npolicy = 'once'\nendpoint = '{}'\napi_key_env = 'HABEAS_TEST_MODEL_KEY'\n", server.endpoint)).unwrap();
+        if outside_site {
+            let path = fixture.project.join("src/lib.rs");
+            let original = fs::read_to_string(&path).unwrap();
+            fs::write(path, format!("{original}\n// ::::{{fixme}} requirements.ready\n// :github: example/app#126\n// The outside-site test has no assertion.\n// ::::\nfn outside_test() {{}}\n")).unwrap();
+        }
+        let output = fixture.run(&["author", subject]);
+        assert!(output.status.success(), "{subject}: {output:?}");
+        let requests = server.finish();
+        assert_eq!(requests.len(), 1, "{subject}");
+        assert_eq!(requests[0].body["model"], model, "{subject}");
+    }
+}
+
+// {test}`requirements.authoring.stale_reassessment.retention`
+// {test}`requirements.authoring.mandatory_inputs`
+#[test]
+fn stale_precedent_keeps_mandatory_input_access_checks() {
+    for prior in [json!(true), json!({"FIXME":["example/app#125"]})] {
+        let server = Server::start(vec![reply(vec![call(
+            "initial",
+            "submit_result",
+            json!({"result":definition_result(prior.clone(), "Prior judgment.")}),
+        )])]);
+        let fixture = Fixture::new(&server.endpoint);
+        fs::write(
+            fixture.project.join("md/requirements.md"),
+            ":::{req} ready\n:test: src/lib.rs#fn[ready_test]\nThe check MUST be ready.\n:::\n",
+        )
+        .unwrap();
+        assert!(fixture.run(&["author", SUBJECT]).status.success());
+        assert_eq!(server.finish().len(), 1);
+        let before = fs::read(&fixture.evidence).unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let config = fixture.config.join("habeas/config.toml");
+        let text = fs::read_to_string(&config).unwrap();
+        let endpoint = text
+            .lines()
+            .find(|line| line.starts_with("endpoint = "))
+            .unwrap();
+        fs::write(
+            &config,
+            text.replace(
+                endpoint,
+                &format!("endpoint = 'http://{}'", listener.local_addr().unwrap()),
+            ),
+        )
+        .unwrap();
+        fs::write(fixture.project.join(".gitignore"), "src/lib.rs\n").unwrap();
+        let output = fixture.run(&["author", SUBJECT]);
+        assert!(!output.status.success(), "{output:?}");
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains("src/lib.rs"), "{diagnostic}");
+        assert!(
+            matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
+        assert_eq!(fs::read(&fixture.evidence).unwrap(), before);
+    }
+}
+
+// {test}`requirements.authoring.stale_reassessment.retention`
+// {test}`requirements.authoring.submission.acceptance`
+#[test]
+fn stale_precedent_keeps_deterministic_submission_validation() {
+    for prior in [json!(true), json!({"FIXME":["example/app#125"]})] {
+        let server = Server::start(vec![
+            reply(vec![call(
+                "initial",
+                "submit_result",
+                json!({"result":definition_result(prior.clone(), "Prior judgment.")}),
+            )]),
+            reply(vec![call(
+                "invalid",
+                "submit_result",
+                json!({"result":{"status":"success","rationale":"Current review.","unexpected":true}}),
+            )]),
+            json!({"__http_status":400,"error":"fixture stops after rejected submission"}),
+        ]);
+        let fixture = Fixture::new(&server.endpoint);
+        assert!(fixture.run(&["author", SUBJECT]).status.success());
+        let before = fs::read(&fixture.evidence).unwrap();
+        let source = fixture.project.join("src/lib.rs");
+        let text = fs::read_to_string(&source).unwrap();
+        assert!(text.contains("fn ready_test() {}"));
+        fs::write(
+            &source,
+            text.replace("fn ready_test() {}", "fn ready_test() { ready(); }"),
+        )
+        .unwrap();
+        let output = fixture.run(&["author", SUBJECT]);
+        assert!(!output.status.success(), "{output:?}");
+        assert_eq!(fs::read(&fixture.evidence).unwrap(), before);
+        let requests = server.finish();
+        assert_eq!(requests.len(), 3);
+        let (system, _) = opening(&requests[1].body);
+        assert!(system.contains("Trust the previous judgment"));
+        let feedback = requests[2].body["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(feedback["role"], "tool");
+        assert!(
+            feedback["content"].as_str().unwrap().contains("unexpected"),
+            "{feedback}"
+        );
+    }
+}
+
+// {test}`requirements.authoring.persistence.precedent`
+#[test]
+fn stale_review_persists_the_supplied_retained_or_overturned_decision() {
+    for site in [false, true] {
+        for retained in [false, true] {
+            let answer = |determination, rationale| {
+                let mut result = json!({"determination":determination,"rationale":rationale});
+                if site {
+                    result["applies"] = json!(true);
+                }
+                reply(vec![call(
+                    "submit",
+                    "submit_result",
+                    json!({"result":result}),
+                )])
+            };
+            let server = Server::start(vec![
+                answer(true, "Original fixture explanation."),
+                answer(retained, "Selected fixture explanation."),
+            ]);
+            let fixture = Fixture::new(&server.endpoint);
+            fs::write(fixture.project.join("md/requirements.md"), ":::::{req} ready\nEvery public function must return one.\n::::{sites} functions\n```yaml\nlanguage: rust\nrule: { kind: function_item, regex: '^pub fn ready' }\nmatch: ['pub fn ready() {}']\nno_match: ['fn other() {}']\n```\n::::\n:::::\n").unwrap();
+            let source = fixture.project.join("src/lib.rs");
+            fs::write(
+                &source,
+                "// {cite}`requirements.ready`\npub fn ready() -> u8 { 1 }\n",
+            )
+            .unwrap();
+            let (selection, path) = if site {
+                (
+                    "sites:requirements.ready/src/lib.rs#fn[ready]",
+                    "evidence/sites/requirements.ready/src/lib.rs/fn[ready].json",
+                )
+            } else {
+                (
+                    "citations:src/lib.rs#fn[ready]",
+                    "evidence/citations/src/lib.rs/fn[ready].json",
+                )
+            };
+            assert!(fixture.run(&["author", selection]).status.success());
+            fs::write(
+                &source,
+                "// {cite}`requirements.ready`\npub fn ready() -> u8 { 1_u8 }\n",
+            )
+            .unwrap();
+            let output = fixture.run(&["author", selection]);
+            assert!(output.status.success(), "{output:?}");
+            let record: Value =
+                serde_json::from_slice(&fs::read(fixture.project.join(path)).unwrap()).unwrap();
+            let decision = &record["review_context"]["decisions"]["review"];
+            assert_eq!(record["determination"], retained);
+            assert_eq!(decision["previous_judgment"], true);
+            assert_eq!(
+                decision["decision"],
+                if retained { "retained" } else { "overturned" }
+            );
+            assert_eq!(decision["rationale"], "Selected fixture explanation.");
+            let requests = server.finish();
+            assert_eq!(requests.len(), 2);
+            assert!(prompt_text(&requests[1].body).contains("Trust the previous judgment"));
+        }
+    }
 }

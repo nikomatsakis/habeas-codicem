@@ -191,7 +191,8 @@ root may be a root of another.
 For each requirement or example an item could reference (an item may carry
 several):
 
-1. A test designed to verify it gets `{test}`. Helpers the test calls need
+1. A test designed to verify it gets `{test}` in a comment belonging to that test
+   source item. Helpers the test calls need
    nothing; setup a test happens to exercise does not count.
 2. Mark roots for stated structural obligations with `{impl}`. You can add a
    marker when writing the code or when a structural reviewer recommends it.
@@ -257,7 +258,8 @@ evaluations are a separate concern.
 Before running `habeas author`, check the change against what each
 requirement's assessment treats as a gap:
 
-- obligations, boundaries, and failure cases no test runs and asserts. A test
+- obligations, relevant input classes, condition combinations, state transitions,
+  boundaries, and failure cases no test runs and asserts. A test
   may be omitted only for code with no logic of its own, or code that needs
   network services, real time, or process-wide state no project test sets up;
   temporary files don't qualify, and an obligation that a value stays

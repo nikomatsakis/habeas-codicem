@@ -64,6 +64,7 @@ pub fn status_markdown_with_github(
     status_markdown_with_filter(root, all, glob, verbose, github, EvidenceFilter::default())
 }
 
+// {impl}`requirements.authoring.github_reads.cache`
 // {impl}`requirements.cli.shared_status_rendering`
 pub fn status_markdown_with_filter(
     root: &Path,
@@ -108,16 +109,16 @@ pub fn status_markdown_with_filter(
             associated_errors.insert(error.clone());
         }
         fixmes.add(name, definition.kind.noun(), evidence.fixme_entries());
-        if !all && evidence.state() == EvidenceState::Valid {
+        if !all && evidence.category_state() == EvidenceState::Valid {
             continue;
         }
-        if !all && !verbose && evidence.state() == EvidenceState::Fixme {
+        if !all && !verbose && evidence.category_state() == EvidenceState::Fixme {
             continue;
         }
 
         rows.push((
             format!("`{name}` ({})", definition.kind.noun()),
-            evidence.state().label(),
+            evidence.category_state().label(),
         ));
         if !evidence.errors().is_empty() {
             findings.push_str(&format!("\n### `{name}`\n\n<pre><code>"));
@@ -162,13 +163,13 @@ pub fn status_markdown_with_filter(
             findings.push_str(&escape_html(&evidence.errors().join("\n\n")));
             findings.push_str("</code></pre>\n");
         }
-        if all || evidence.state() != EvidenceState::Valid {
+        if all || evidence.category_state() != EvidenceState::Valid {
             site_rows.push(format!(
                 "| `{}` | `{}` | `{}` | {} |\n",
                 site.requirement,
                 site.file,
                 site.selector_label(),
-                evidence.state().label()
+                evidence.category_state().label()
             ));
         }
     }
@@ -275,14 +276,14 @@ fn compact_status(
     let mut output = String::new();
     for (path, primary) in records {
         let evidence = LoadedDetailEvidence::load_path(root, &path, &inspection.report);
-        let (category, reason) = match evidence.state() {
+        let (category, reason) = match evidence.category_state() {
             EvidenceState::DeterminationFalse => (0, "false".to_owned()),
             EvidenceState::Invalid => (1, format!("stale: {}", evidence.stale_summary(&primary))),
             EvidenceState::Missing => (2, "missing".to_owned()),
             _ => continue,
         };
         counts[category] += 1;
-        if filter.matches(evidence.state()) {
+        if filter.matches(evidence.category_state()) {
             output.push_str(&format!("* `{path}`: {reason}\n"));
         }
     }
@@ -448,7 +449,7 @@ fn site_section(
             site.file,
             site.selector_label(),
             applies.map_or("unknown", |applies| if applies { "yes" } else { "no" }),
-            evidence.state().label()
+            evidence.category_state().label()
         ));
     }
     format!(

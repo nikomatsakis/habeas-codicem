@@ -354,6 +354,20 @@ impl LoadedDetailEvidence {
         self.state
     }
 
+    /// Prioritize recorded failures when grouping or filtering evidence.
+    pub(crate) fn category_state(&self) -> EvidenceState {
+        let recorded_false = self
+            .record
+            .as_deref()
+            .and_then(|record| serde_json::from_str::<Value>(record).ok())
+            .is_some_and(|record| record.get("determination") == Some(&Value::Bool(false)));
+        if recorded_false {
+            EvidenceState::DeterminationFalse
+        } else {
+            self.state
+        }
+    }
+
     pub(crate) fn errors(&self) -> &[String] {
         &self.errors
     }

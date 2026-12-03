@@ -81,7 +81,7 @@ fn installed_validator() -> Option<std::process::Command> {
 // {impl}`requirements.integration.validate`
 // {impl}`requirements.integration.validate.optimized`
 // {impl}`requirements.integration.validate.installed`
-/// Run optimized evidence validation for the current Cargo and mdBook project.
+/// Run evidence validation in a separate process for the current Cargo and mdBook project.
 /// Panics with the validator's diagnostics if validation fails.
 #[track_caller]
 pub fn validate() {

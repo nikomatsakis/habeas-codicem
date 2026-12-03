@@ -126,8 +126,12 @@ impl Route {
     }
 }
 
+// {impl}`requirements.authoring.github_reads.cache`
 // {impl}`requirements.authoring.assessment_kind`
 // {impl}`requirements.authoring.stale_inputs`
+// {impl}`requirements.authoring.stale_inputs.roles`
+// {impl}`requirements.authoring.stale_inputs.secondary_only`
+// {impl}`requirements.authoring.stale_inputs.unknown`
 fn route(
     sources: &AssessmentSources,
     graph: &HabeasDomain,
@@ -224,6 +228,7 @@ fn route(
                 sources,
                 graph,
                 subject,
+                kind,
                 dep,
                 roots,
                 previous_roots.as_deref(),
@@ -297,11 +302,7 @@ fn route(
     {
         changes.push(json!({"unknown":"The independent criterion has no subject-wide review to establish the prior standard and reference set."}));
     }
-    let mut relevant_roots = roots.iter().filter(|r| match kind {
-        ReviewKind::Structural => r.role == "implementation",
-        ReviewKind::Behavioral => r.role == "test",
-        ReviewKind::Standard => true,
-    });
+    let mut relevant_roots = roots.iter().filter(|r| primary_role(kind, &r.role));
     if !changes.is_empty()
         && changes
             .iter()
@@ -319,10 +320,19 @@ fn route(
     })
 }
 
+fn primary_role(kind: ReviewKind, role: &str) -> bool {
+    match kind {
+        ReviewKind::Structural => role == "implementation",
+        ReviewKind::Behavioral => role == "test",
+        ReviewKind::Standard => true,
+    }
+}
+
 fn changed_dependency(
     sources: &AssessmentSources,
     graph: &HabeasDomain,
     subject: &HabeasNode,
+    kind: ReviewKind,
     dep: &Dependency<HabeasNode, HabeasEdgeLabel>,
     roots: &[Attachment],
     previous_roots: Option<&[Attachment]>,
@@ -360,7 +370,12 @@ fn changed_dependency(
         Ok(_) if label.is_some() => json!({"changed_edges":label}),
         Ok(_) if matches!(node, HabeasNode::ReferenceSet(_)) => json!("reference set"),
         Ok(_) if node == subject => json!("criterion source"),
-        Ok(_) if !roles.is_empty() || !former_roles.is_empty() => {
+        Ok(_)
+            if roles
+                .iter()
+                .chain(&former_roles)
+                .any(|role| primary_role(kind, role)) =>
+        {
             json!("primary input contents")
         }
         Ok(_) if matches!(node, HabeasNode::Fixme(_) | HabeasNode::GithubIssue(_)) => {
@@ -375,6 +390,12 @@ fn changed_dependency(
 
 // {impl}`requirements.authoring.stale_reassessment`
 // {impl}`requirements.authoring.assessment_kind.fixme`
+// {impl}`requirements.authoring.stale_reassessment.changed_premise`
+// {impl}`requirements.authoring.stale_reassessment.scope`
+// {impl}`requirements.authoring.stale_reassessment.retention`
+// {impl}`requirements.authoring.stale_reassessment.observed_sources`
+// {impl}`requirements.authoring.judgment_rules`
+// {impl}`requirements.authoring.corrections.rationale`
 pub(super) fn prompt(
     sources: &AssessmentSources,
     kind: ReviewKind,
@@ -385,8 +406,12 @@ pub(super) fn prompt(
     applies: Option<bool>,
 ) -> io::Result<Prompt> {
     let task = match (&sources.subject_kind, kind) {
-        (_, ReviewKind::Structural) => "structural properties supported by implementation roots",
-        (_, ReviewKind::Behavioral) => "test adequacy for observable behavioral obligations",
+        (_, ReviewKind::Structural) => {
+            "structural properties supported by implementation roots: prescribed libraries and algorithms, stated signatures, type and field relationships, ownership, required delegation through interfaces, and obligations delegated to refining declarations. Test adequacy belongs to the behavioral criterion"
+        }
+        (_, ReviewKind::Behavioral) => {
+            "test adequacy for observable behavioral obligations, including applicable exemptions and delegation to refining declarations. Prescribed implementation choices belong to the structural criterion"
+        }
         (AssessmentKind::Site(..), _) => {
             "site applicability and compliance; submit applies, determination and rationale"
         }
@@ -399,12 +424,33 @@ pub(super) fn prompt(
         _ => "distributed obligations, queries and test adequacy",
     };
     let mut system = format!(
-        "Reassess {task}. Trust the previous judgment on its original facts. Check whether the changed inputs invalidate a specific premise or conclusion under the current standard. You have current bodies only. Do not infer edits from fingerprints. For changed obligations check whether the old rationale establishes them. For attached roots check assumptions and assertions. For changed secondary inputs or attachments, explain their bearing on the premises the rationale relied on. A changed relationship is distinct from a changed body. Do not audit for missed tests, stronger assertions, edge cases or new markers. Those concerns belong in a fresh audit. A hypothetical alternative implementation alone is insufficient. To reverse, identify the old premise, concrete current evidence or changed obligation, and why it defeats the justification. Otherwise retain the decision, explicitly identifying any premise too vague to check. Mandatory-input errors and deterministic validation findings still apply. Read the current sources your explanation relies on, including previously consulted helpers. Preserve the substantive grounds and explain which changes mattered. Submit through submit_result using its schema. Use only manual corrections on failure. Close delivered searches with finish_search. {}",
+        "Reassess {task}. Trust the previous judgment on its original facts. Check whether the changed inputs invalidate a specific premise or conclusion under the current standard. You have current bodies only. Do not infer edits from fingerprints. For changed obligations check whether the old rationale establishes them. For attached roots check assumptions and assertions. For changed secondary inputs or attachments, explain their bearing on the premises the rationale relied on. A changed relationship is distinct from a changed body. Do not audit for missed tests, stronger assertions, edge cases or missed annotations on the original facts. Those concerns belong in a fresh audit. A hypothetical alternative implementation accepted by the same tests is insufficient by itself to invalidate a premise. To reverse, identify the old premise, concrete current evidence or changed obligation, and why it defeats the justification. Otherwise retain the decision, explicitly identifying any premise too vague to check. Mandatory-input errors and deterministic validation findings still apply. Read the current sources your explanation relies on, including previously consulted helpers. Preserve the substantive grounds that still support the decision, explain which changes mattered, and identify premises you could not check. Submit through submit_result using its schema. Use only manual corrections on failure. For each Manual correction, identify the obligation, explain why the observed evidence warrants the instruction, and explain the gap the instruction would close. Close delivered searches with finish_search. {}",
         location_guidance()
     );
-    if matches!(judgment, Judgment::Fixme(_)) {
-        system.push_str(" Revisit the recorded acknowledged gaps and the validity of each acknowledgment, including its tracking issue state.");
+    if kind == ReviewKind::Structural {
+        system.push_str(" When a changed obligation's structural classification matters to the recorded reasoning, quote the changed clause and consider a concrete implementation that preserves observable behavior but violates that clause. Treat choices the clause leaves open as discretionary. Trust the prior classification of unchanged obligations.");
     }
+    for convention in [
+        "- Derive obligations from the supplied subject and contextual text.",
+        "- A gap is acknowledged only by a {fixme} reference",
+        "- Give source locations in your Markdown rationale.",
+    ] {
+        system.push('\n');
+        system.push_str(judgment_rule(convention));
+    }
+    let search_rule = judgment_rule("- Form an independent judgment");
+    let exclusion = search_rule
+        .find("Skip generated assessment records")
+        .expect("approved search exclusion");
+    system.push('\n');
+    system.push_str(&search_rule[exclusion..]);
+    system.push_str(" Apply the current criterion scope only to changes that could invalidate the recorded reasoning; retain the previous judgment on unchanged premises.");
+    match &sources.subject_kind {
+        AssessmentKind::Definition(..) => system.push_str(" Submit the chosen variant inside result: success with rationale; acknowledged_gap with entries and rationale; or failed with manual-only corrections containing instruction and rationale. A rejected submission is incomplete."),
+        AssessmentKind::Site(..) => system.push_str(" Submit result with applies, determination and rationale using the supplied site schema. A rejected submission is incomplete."),
+        AssessmentKind::Citation(..) => system.push_str(" Submit result with boolean determination and rationale using the supplied citation schema. A rejected submission is incomplete."),
+    }
+    system.push_str(" For a previous FIXME judgment: Revisit the recorded acknowledged gaps and the validity of each acknowledgment, including its tracking issue state.");
     let details = match &sources.subject_kind {
         AssessmentKind::Citation(item) => item.model_citations_value(),
         AssessmentKind::Site(site, _) => site.matches_value(),
@@ -435,8 +481,11 @@ mod tests {
     use super::*;
     use trust_but_verify::graph::Fingerprint;
 
+    // {test}`requirements.authoring.stale_reassessment.retention`
+    // {test}`requirements.authoring.assessment_kind.fixme`
     // {test}`requirements.authoring.prompt_parts`
     #[test]
+    // {test}`requirements.authoring.judgment_rules`
     fn precedent_messages_are_stable_across_subjects_for_each_criterion_and_kind() {
         let mut book = String::new();
         let mut code = String::new();
@@ -482,6 +531,7 @@ mod tests {
                 "site applicability",
             ),
         ] {
+            let mut system_for_kind = None;
             for judgment in [
                 Judgment::True,
                 Judgment::Fixme(vec!["unverified branch".into()]),
@@ -508,12 +558,57 @@ mod tests {
                             && prompt.system.contains("Trust the previous judgment")
                             && prompt.system.contains("submit_result")
                     );
-                    assert_eq!(
-                        prompt
-                            .system
-                            .contains("Revisit the recorded acknowledged gaps"),
-                        matches!(judgment, Judgment::Fixme(_))
-                    );
+                    for convention in [
+                        "recording the tags whose snippets you relied on",
+                        "whose body\n  describes that same gap",
+                        "whose named issues are open",
+                        "plain FIXME or TODO comment is\n  not an acknowledgment",
+                        "Give source locations in your Markdown rationale",
+                    ] {
+                        assert!(
+                            prompt.system.contains(convention),
+                            "{convention}: {}",
+                            prompt.system
+                        );
+                    }
+                    for convention in approved_text("judgment_rules", 0).split("\n- ") {
+                        if ["Derive obligations", "A gap is acknowledged", "Give a source location as", "Give source locations in your Markdown rationale"].iter().any(|prefix| convention.trim_start_matches("- ").starts_with(prefix)) {
+                            assert!(prompt.system.contains(convention), "Missing convention: {convention}");
+                        }
+                    }
+                    if criterion == ReviewKind::Structural {
+                        assert!(prompt.system.contains("When a changed obligation's structural classification matters to the recorded reasoning, quote the changed clause and consider a concrete implementation that preserves observable behavior but violates that clause. Treat choices the clause leaves open as discretionary. Trust the prior classification of unchanged obligations."));
+                        for property in [
+                            "prescribed libraries and algorithms",
+                            "signatures",
+                            "type and field relationships",
+                            "obligations delegated to refining declarations",
+                            "ownership",
+                            "delegation through interfaces",
+                        ] {
+                            assert!(prompt.system.contains(property));
+                        }
+                    }
+                    if criterion == ReviewKind::Behavioral {
+                        assert!(prompt.system.contains("test adequacy for observable behavioral obligations, including applicable exemptions and delegation to refining declarations. Prescribed implementation choices belong to the structural criterion"));
+                    }
+                    let submission = match &source.subject_kind {
+                        AssessmentKind::Definition(..) => "Submit the chosen variant inside result: success with rationale; acknowledged_gap with entries and rationale; or failed with manual-only corrections containing instruction and rationale.",
+                        AssessmentKind::Site(..) => "Submit result with applies, determination and rationale using the supplied site schema.",
+                        AssessmentKind::Citation(..) => "Submit result with boolean determination and rationale using the supplied citation schema.",
+                    };
+                    assert!(prompt.system.contains(submission));
+                    assert!(prompt.system.contains("A rejected submission is incomplete."));
+                    for instruction in [
+                        "Otherwise retain the decision, explicitly identifying any premise too vague to check.",
+                        "For changed secondary inputs or attachments, explain their bearing on the premises the rationale relied on.",
+                        "To reverse, identify the old premise, concrete current evidence or changed obligation, and why it defeats the justification.",
+                    ] { assert!(prompt.system.contains(instruction), "{instruction}"); }
+                    assert!(prompt.system.contains("Apply the current criterion scope only to changes that could invalidate the recorded reasoning; retain the previous judgment on unchanged premises."));
+                    assert!(prompt.system.contains("For a previous FIXME judgment: Revisit the recorded acknowledged gaps"));
+                    let search_rule = judgment_rule("- Form an independent judgment");
+                    let exclusion = search_rule.find("Skip generated assessment records").unwrap();
+                    assert!(prompt.system.contains(&search_rule[exclusion..]));
                     for fresh_task in [
                         "# Your task",
                         "Testing criteria:",
@@ -530,14 +625,21 @@ mod tests {
                     }
                     prompt
                 });
+                if let Some(system) = &system_for_kind {
+                    assert_eq!(&prompts[0].system, system);
+                }
+                system_for_kind = Some(prompts[0].system.clone());
                 assert_eq!(prompts[0].system, prompts[1].system);
                 assert_ne!(prompts[0].subject, prompts[1].subject);
             }
         }
     }
 
+    // {test}`requirements.authoring.stale_inputs.roles`
+    // {test}`requirements.authoring.stale_inputs.unknown`
     // {test}`requirements.authoring.stale_inputs`
     #[test]
+    // {test}`requirements.authoring.stale_inputs.secondary_only`
     fn changes_preserve_edge_identity_overlapping_roles_and_unknown_history() {
         let project = inputs::tests::project();
         let name = "requirements.ready";
@@ -556,18 +658,78 @@ mod tests {
         let roots = attachments(&sources).unwrap();
         let subject = HabeasNode::review_subject(&AuthoringSubject::Definition(name.into()));
         let id = crate::sdk::RequirementId(name.into());
+        for current_roots in [
+            roots
+                .iter()
+                .filter(|root| root.role == "implementation")
+                .cloned()
+                .collect::<Vec<_>>(),
+            roots.clone(),
+        ] {
+            for adding in [true, false] {
+                let (previous, current) = if adding {
+                    (Vec::new(), current_roots.clone())
+                } else {
+                    (current_roots.clone(), Vec::new())
+                };
+                let mut output =
+                    super::super::record(&sources, &Judgment::True, "Prior explanation.", None);
+                output["review_context"] = json!({"attachments": previous});
+                let saved = Saved::new(None, vec![], output);
+                let Route::Prior { changes, .. } = route(
+                    &sources,
+                    graph,
+                    &subject,
+                    ReviewKind::Standard,
+                    &current,
+                    &saved,
+                )
+                .unwrap() else {
+                    panic!("expected precedent");
+                };
+                let key = if adding {
+                    "added_attachment"
+                } else {
+                    "removed_attachment"
+                };
+                let events = changes
+                    .iter()
+                    .filter_map(|change| change.get(key))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    events,
+                    current_roots
+                        .iter()
+                        .map(|root| json!(root))
+                        .collect::<Vec<_>>()
+                );
+                for event in events {
+                    assert_eq!(event["node"], json!(roots[0].node));
+                }
+            }
+        }
         let old = Fingerprint::new("old".into(), "changed".into());
         let missing = HabeasNode::from(&InputSelector::Outline {
             file: "src/lib.rs".into(),
             item: "fn[removed]".into(),
         });
         let inspect = |dep| {
-            changed_dependency(&sources, graph, &subject, &dep, &roots, None)
-                .unwrap()
-                .unwrap()
+            changed_dependency(
+                &sources,
+                graph,
+                &subject,
+                ReviewKind::Standard,
+                &dep,
+                &roots,
+                None,
+            )
+            .unwrap()
+            .unwrap()
         };
         let primary = inspect(Dependency::Node(roots[0].node.clone(), old.clone()));
         assert_eq!(primary["event"], "primary input contents");
+        assert_eq!(primary["node"], json!(roots[0].node));
         assert_eq!(
             primary["current_attachment_roles"],
             json!(["implementation", "test"])
@@ -575,6 +737,7 @@ mod tests {
         assert!(primary["previous_attachment_roles"].is_null());
         let source = inspect(Dependency::Node(subject.clone(), old.clone()));
         assert_eq!(source["event"], "criterion source");
+        assert_eq!(source["node"], json!(subject));
         let edge = inspect(Dependency::OutgoingEdges(
             subject.clone(),
             HabeasEdgeLabel::Tests,
@@ -583,13 +746,19 @@ mod tests {
         assert_eq!(edge["event"], json!({"changed_edges":"Tests"}));
         let refs = inspect(Dependency::Node(HabeasNode::ReferenceSet(id), old.clone()));
         assert_eq!(refs["event"], "reference set");
-        let unresolved = inspect(Dependency::Node(missing.clone(), old));
+        assert_eq!(
+            refs["node"],
+            json!(HabeasNode::ReferenceSet(crate::sdk::RequirementId(
+                name.into()
+            )))
+        );
+        let unresolved = inspect(Dependency::Node(missing.clone(), old.clone()));
         assert_eq!(unresolved["node"], json!(missing));
         assert!(unresolved["event"]["unresolved"].is_string());
         let mut output =
             super::super::record(&sources, &Judgment::True, "Previously accepted.", None);
         output["references"] = json!("old digest without membership");
-        let saved = Saved::new(None, Vec::new(), output);
+        let saved = Saved::new(None, vec![Dependency::Node(missing.clone(), old)], output);
         let Route::Prior { changes, .. } = route(
             &sources,
             graph,
@@ -601,7 +770,321 @@ mod tests {
         .unwrap() else {
             panic!("expected precedent")
         };
+        assert!(
+            changes.iter().any(|change| change["node"] == json!(missing)
+                && change["event"]["unresolved"].is_string())
+        );
         assert!(changes.contains(&json!({"historical_attachment_membership":"unknown"})));
         assert!(!changes.contains(&json!({"scope":"secondary inputs only"})));
+    }
+    // {test}`requirements.authoring.stale_inputs.roles`
+    // {test}`requirements.authoring.stale_inputs.secondary_only`
+    #[test]
+    fn primary_input_classification_belongs_to_the_reviewed_criterion() {
+        let project = inputs::tests::project();
+        fs::write(
+            project.path().join("md/requirements.md"),
+            ":::{req} ready\nReady.\n:::\n",
+        )
+        .unwrap();
+        fs::write(
+            project.path().join("src/lib.rs"),
+            "fn implementation() {}\nfn test() {}\n",
+        )
+        .unwrap();
+        let sources = AssessmentSources::prepare(project.path(), "requirements.ready").unwrap();
+        let subject =
+            HabeasNode::review_subject(&AuthoringSubject::Definition("requirements.ready".into()));
+        for (role, selector, expected_events) in [
+            (
+                "implementation",
+                "fn[implementation]",
+                [
+                    "primary input contents",
+                    "consulted context",
+                    "primary input contents",
+                ],
+            ),
+            (
+                "test",
+                "fn[test]",
+                [
+                    "consulted context",
+                    "primary input contents",
+                    "primary input contents",
+                ],
+            ),
+        ] {
+            let node = HabeasNode::from(&InputSelector::Outline {
+                file: "src/lib.rs".into(),
+                item: selector.into(),
+            });
+            let roots = vec![Attachment {
+                role: role.into(),
+                node: node.clone(),
+            }];
+            let dependency = Dependency::Node(
+                node.clone(),
+                Fingerprint::new("old".into(), "changed".into()),
+            );
+            for (kind, expected) in [
+                ReviewKind::Structural,
+                ReviewKind::Behavioral,
+                ReviewKind::Standard,
+            ]
+            .into_iter()
+            .zip(expected_events)
+            {
+                for historical_only in [false, true] {
+                    let current = if historical_only {
+                        &[][..]
+                    } else {
+                        roots.as_slice()
+                    };
+                    let change = changed_dependency(
+                        &sources,
+                        &sources.domain,
+                        &subject,
+                        kind,
+                        &dependency,
+                        current,
+                        Some(&roots),
+                    )
+                    .unwrap()
+                    .unwrap();
+                    assert_eq!(change["node"], json!(node));
+                    assert_eq!(change["event"], expected);
+                    assert_eq!(change["previous_attachment_roles"], json!([role]));
+                    assert_eq!(
+                        change["current_attachment_roles"],
+                        if historical_only {
+                            json!([])
+                        } else {
+                            json!([role])
+                        }
+                    );
+                }
+            }
+        }
+    }
+    // {test}`requirements.authoring.stale_inputs.secondary_only`
+    // {test}`requirements.authoring.stale_inputs.roles`
+    #[test]
+    fn secondary_only_requires_an_unchanged_standard_primary_input_and_relationships() {
+        for (kind, role, anchor) in [
+            (ReviewKind::Standard, "test", "test"),
+            (ReviewKind::Behavioral, "test", "test"),
+            (ReviewKind::Structural, "implementation", "impl"),
+        ] {
+            let project = inputs::tests::project();
+            fs::write(
+            project.path().join("md/requirements.md"),
+            ":::{req} ready\n:test: src/lib.rs#fn[check]\n:test: src/lib.rs#fn[second]\nReady.\n:::\n".replace(":test:", &format!(":{anchor}:")),
+        )
+        .unwrap();
+            fs::write(
+                project.path().join("src/lib.rs"),
+                "fn check() { helper(); }\nfn second() {}\nfn helper() {}\n",
+            )
+            .unwrap();
+            let sources = AssessmentSources::prepare(project.path(), "requirements.ready").unwrap();
+            let graph = &sources.domain;
+            let subject = HabeasNode::review_subject(&AuthoringSubject::Definition(
+                "requirements.ready".into(),
+            ));
+            let roots = attachments(&sources).unwrap();
+            let primary = roots
+                .iter()
+                .find(|root| root.role == role)
+                .unwrap()
+                .node
+                .clone();
+            let second = HabeasNode::from(&InputSelector::Outline {
+                file: "src/lib.rs".into(),
+                item: "fn[second]".into(),
+            });
+            let helper = HabeasNode::from(&InputSelector::Outline {
+                file: "src/lib.rs".into(),
+                item: "fn[helper]".into(),
+            });
+            let current = |node: &HabeasNode| {
+                graph
+                    .node_content(&graph.cache().intern_node(node.clone()))
+                    .unwrap()
+                    .fingerprint()
+            };
+            let old = Fingerprint::new("old".into(), "changed".into());
+            for (case, secondary_only) in [
+                ("secondary", true),
+                ("standard", false),
+                ("primary", false),
+                ("relationship", false),
+                ("unknown standard", false),
+                ("unknown primary", false),
+                ("unknown second primary", false),
+                ("changed second primary", false),
+                ("unknown relationships", false),
+            ] {
+                let mut dependencies = vec![
+                    Dependency::Node(
+                        subject.clone(),
+                        if case == "standard" {
+                            old.clone()
+                        } else {
+                            current(&subject)
+                        },
+                    ),
+                    Dependency::Node(
+                        primary.clone(),
+                        if case == "primary" {
+                            old.clone()
+                        } else {
+                            current(&primary)
+                        },
+                    ),
+                    Dependency::Node(helper.clone(), old.clone()),
+                ];
+                if case != "unknown second primary" {
+                    dependencies.push(Dependency::Node(
+                        second.clone(),
+                        if case == "changed second primary" {
+                            old.clone()
+                        } else {
+                            current(&second)
+                        },
+                    ));
+                }
+                if case == "relationship" {
+                    dependencies.push(Dependency::OutgoingEdges(
+                        subject.clone(),
+                        HabeasEdgeLabel::Cites,
+                        old.clone(),
+                    ));
+                }
+                let mut output =
+                    super::super::record(&sources, &Judgment::True, "Prior explanation.", None);
+                output["review_context"] = json!({"attachments":roots});
+                if case == "unknown standard" {
+                    dependencies.retain(
+                        |dep| !matches!(dep, Dependency::Node(node, _) if node == &subject),
+                    );
+                }
+                if case == "unknown primary" {
+                    dependencies.retain(
+                        |dep| !matches!(dep, Dependency::Node(node, _) if node == &primary),
+                    );
+                }
+                if case == "unknown relationships" {
+                    output.as_object_mut().unwrap().remove("references");
+                }
+                if kind != ReviewKind::Standard {
+                    let criterion = Saved::new(
+                        None,
+                        dependencies.clone(),
+                        json!({"status":"success", "rationale":"Prior explanation."}),
+                    );
+                    output["criteria"] = json!({(kind.name()):criterion});
+                }
+                let saved = Saved::new(None, dependencies, output);
+                let Route::Prior { changes, .. } =
+                    route(&sources, graph, &subject, kind, &roots, &saved).unwrap()
+                else {
+                    panic!("expected precedent");
+                };
+                assert_eq!(
+                    changes.contains(&json!({"scope":"secondary inputs only"})),
+                    secondary_only,
+                    "{case}: {changes:?}"
+                );
+                assert!(
+                    changes.iter().any(|change| change["node"] == json!(helper)
+                        && change["event"] == "consulted context"
+                        && change["current_attachment_roles"] == json!([])
+                        && change["previous_attachment_roles"] == json!([])),
+                    "{changes:?}"
+                );
+                if case == "relationship" {
+                    assert!(
+                        changes.iter().any(|change| change["node"] == json!(subject)
+                            && change["event"] == json!({"changed_edges":"Cites"})),
+                        "{changes:?}"
+                    );
+                }
+            }
+        }
+    }
+    // {test}`requirements.authoring.stale_inputs.secondary_only`
+    #[test]
+    fn secondary_only_requires_current_citation_and_site_relationships() {
+        let source = format!(
+            "// {{cite}}`requirements.rule`\n{}\nfn helper() {{}}\n",
+            crate::sites::tests::SOURCE
+        );
+        let project = crate::sites::tests::project(crate::sites::tests::RULE, &source);
+        for (name, fields, applies) in [
+            (
+                "citations:src/lib.rs#fn[check_one]",
+                vec!["citations"],
+                None,
+            ),
+            (
+                "sites:requirements.rule/src/lib.rs#fn[check_one]",
+                vec!["queries", "fixmes"],
+                Some(true),
+            ),
+        ] {
+            let subject = AuthoringSubject::parse(name);
+            let sources = subject.sources(project.path()).unwrap();
+            let graph = &sources.domain;
+            let node = HabeasNode::review_subject(&subject);
+            let roots = attachments(&sources).unwrap();
+            let dependencies = std::iter::once(node.clone())
+                .chain(roots.iter().map(|root| root.node.clone()))
+                .map(|node| {
+                    let fingerprint = graph
+                        .node_content(&graph.cache().intern_node(node.clone()))
+                        .unwrap()
+                        .fingerprint();
+                    Dependency::Node(node, fingerprint)
+                })
+                .chain(std::iter::once(Dependency::Node(
+                    HabeasNode::from(&InputSelector::Outline {
+                        file: "src/lib.rs".into(),
+                        item: "fn[helper]".into(),
+                    }),
+                    Fingerprint::new("old".into(), "changed".into()),
+                )))
+                .collect::<Vec<_>>();
+            for field in std::iter::once(None).chain(fields.into_iter().map(Some)) {
+                for missing in [false, true] {
+                    let mut output = super::super::record(
+                        &sources,
+                        &Judgment::True,
+                        "Prior explanation.",
+                        applies,
+                    );
+                    output["review_context"] = json!({"attachments":roots});
+                    if let Some(field) = field {
+                        if missing {
+                            output.as_object_mut().unwrap().remove(field);
+                        } else {
+                            output[field] = json!(["previous relationship"]);
+                        }
+                    }
+                    let saved = Saved::new(None, dependencies.clone(), output);
+                    let Route::Prior { changes, .. } =
+                        route(&sources, graph, &node, ReviewKind::Standard, &roots, &saved)
+                            .unwrap()
+                    else {
+                        panic!("expected precedent");
+                    };
+                    assert_eq!(
+                        changes.contains(&json!({"scope":"secondary inputs only"})),
+                        field.is_none(),
+                        "{name} {field:?} missing={missing}: {changes:?}"
+                    );
+                }
+            }
+        }
     }
 }

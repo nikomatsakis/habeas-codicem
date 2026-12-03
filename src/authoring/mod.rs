@@ -256,6 +256,7 @@ pub async fn author_evidence_with_output(
     .await
 }
 
+// {impl}`requirements.authoring.reporting.verbose`
 /// Assesses one subject under its assessment policy, returning `None`
 /// without resolving configuration or invoking a model when its evidence is
 /// current or excluded by category filters. `--stdout` implies `--force`.
@@ -368,6 +369,7 @@ pub async fn author_evidence_with_options(
     Ok(batch.completed.into_iter().find(|a| a.subject == subject))
 }
 
+// {impl}`requirements.authoring.usage_storage.destination`
 /// Resolves the usage state root, refusing a location inside the project
 /// before any state directory is created.
 fn usage_state_root(root: &Path) -> io::Result<PathBuf> {
@@ -541,6 +543,7 @@ async fn configured_assessment(
     ))
 }
 
+// {impl}`requirements.authoring.stale_inputs.roles`
 // {impl}`requirements.authoring.assessment_kind.independent_attempts`
 async fn configured_record(
     domain: crate::sdk::HabeasDomain,
@@ -760,10 +763,13 @@ fn shared_blocks() -> [(&'static str, &'static str); 3] {
 /// The judgment rules' guidance on citing source locations, which a
 /// rejection for citing line numbers repeats.
 fn location_guidance() -> &'static str {
+    judgment_rule("- Give a source location as its file and outline selector")
+}
+
+/// Select one convention without importing the fresh assessment task.
+fn judgment_rule(prefix: &str) -> &'static str {
     let rules = approved_text("judgment_rules", 0);
-    let start = rules
-        .find("- Give a source location")
-        .expect("location guidance");
+    let start = rules.find(prefix).expect("judgment convention");
     let rest = &rules[start..];
     rest.find("\n- ").map_or(rest, |end| &rest[..end])
 }
@@ -886,6 +892,7 @@ fn criterion_prompt(sources: &AssessmentSources, kind: ReviewKind) -> io::Result
 
 // {impl}`requirements.references.citation_review`
 // {impl}`requirements.authoring.prompt_parts`
+// {impl}`requirements.authoring.corrections.rationale`
 fn initial_prompt_with_inputs(
     sources: &AssessmentSources,
     review: ReviewKind,
@@ -1015,6 +1022,7 @@ mod tests {
 
     use super::*;
 
+    // {test}`requirements.authoring.refresh.no_work`
     // {test}`requirements.authoring.refresh`
     #[tokio::test]
     async fn default_authoring_apis_preserve_current_records_without_configuration() {
@@ -1213,6 +1221,9 @@ mod tests {
         assert!(!prompt.contains("{{"), "{prompt}");
     }
 
+    // {test}`requirements.authoring.submission.citation`
+    // {test}`requirements.authoring.submission.rationale`
+    // {test}`requirements.authoring.submission.site`
     // {test}`requirements.authoring.submission`
     #[test]
     fn submissions_accept_exactly_a_judgment_and_a_nonempty_rationale() {
@@ -1257,12 +1268,14 @@ mod tests {
 
     // {test}`requirements.ci.outcomes`
     #[test]
+    // {test}`requirements.authoring.corrections`
     fn initial_prompt_conveys_when_to_choose_each_outcome() {
         let project = inputs::tests::project();
         let sources = AssessmentSources::prepare(project.path(), "requirements.ready").unwrap();
         let prompt = initial_prompt(&sources).unwrap().joined();
         for guidance in [
             "Submit Success when you find no gap",
+            "For AddReference, use a project-relative file and an outline selector identifying\nthe existing item; the empty selector names the file root.",
             "A gap is acknowledged only by a {fixme} reference",
             "a {fixme} naming a\n  closed issue no longer acknowledges its gap",
             "Include any acknowledged gaps",
@@ -1301,6 +1314,7 @@ mod tests {
         ("submit_result", json!({"result":result}))
     }
 
+    // {test}`requirements.authoring.adaptive.confirmation`
     // {test}`requirements.authoring.confirmation.selection`
     // {test}`requirements.authoring.confirmation.disagreement`
     #[test]
@@ -1328,6 +1342,7 @@ mod tests {
         }
     }
 
+    // {test}`requirements.authoring.adaptive.confirmation`
     // {test}`requirements.authoring.confirmation.disagreement`
     // {test}`requirements.authoring.confirmation.selection`
     #[test]
@@ -1348,7 +1363,7 @@ mod tests {
                 findings.push(corrections::Finding::capture(
                     corrections::Correction::Manual {
                         instruction: format!("{author}'s repair"),
-                        rationale: "Missing assertion".into(),
+                        rationale: format!("{author} identified a missing assertion"),
                     },
                     &[],
                 ));
@@ -1408,6 +1423,10 @@ mod tests {
                     }
                     if chosen.determination == Judgment::False {
                         assert_eq!(chosen.findings.len(), 1);
+                        assert_eq!(
+                            format!("{:?}", chosen.findings),
+                            format!("{:?}", expected.findings)
+                        );
                         assert_eq!(
                             chosen.findings[0].description(),
                             format!("{author}'s repair")
@@ -1665,6 +1684,7 @@ mod tests {
         }
     }
 
+    // {test}`requirements.references.citation_review`
     // {test}`requirements.authoring.confirmation`
     // {test}`requirements.authoring.usage_storage`
     // {test}`requirements.authoring.citation_prompt`
@@ -1801,9 +1821,12 @@ mod tests {
         assert_eq!(provider.prompts().len(), 2);
     }
 
+    // {test}`requirements.sdk.habeas.assessment_policy`
+    // {test}`requirements.references.citation_review`
     // {test}`requirements.authoring.citation_prompt`
     // {test}`requirements.authoring.submission`
     #[tokio::test]
+    // {test}`requirements.authoring.submission.citation`
     async fn citation_submission_requires_a_boolean_and_nonempty_rationale() {
         let project = inputs::tests::project();
         fs::write(
@@ -1813,7 +1836,18 @@ mod tests {
         .unwrap();
         let subject = AuthoringSubject::parse("citations:src/lib.rs#fn[helper]");
         let state = tempfile::tempdir().unwrap();
+        for determination in [true, false] {
+            let provider = RecordingProvider::new(vec![citation_judgment(
+                determination,
+                "The citation was checked.",
+            )]);
+            let mut sources = subject.sources(project.path()).unwrap();
+            let mut log = UsageLog::start(state.path(), project.path(), &subject.label()).unwrap();
+            let assessment = assess(&provider, &mut sources, &mut log).await.unwrap();
+            assert_eq!(assessment.determination.to_value(), json!(determination));
+        }
         for result in [
+            json!({"determination":true}),
             json!({"determination":{"FIXME":["#1"]},"rationale":"A gap."}),
             json!({"determination":"true","rationale":"Covered."}),
             json!({"determination":true,"rationale":""}),
@@ -1887,15 +1921,28 @@ mod tests {
         );
     }
 
+    // {test}`requirements.test-coverage.check.exceptions.reviews`
     // {test}`requirements.test-coverage.check.exceptions.author`
     // {test}`requirements.references.citation_review`
     // {test}`requirements.authoring.citation_prompt`
     #[tokio::test]
     // {test}`requirements.sdk.habeas.citation_criterion`
+    // {test}`requirements.references.builtin_definitions.evidence`
+    // {test}`requirements.test-coverage.check.exceptions`
     async fn coverage_explanations_use_standard_citation_authoring_and_freshness() {
         let project = inputs::tests::project();
         let source = "// :::{cite} habeas:coverage\n// Defensive invariant abort, inaccessible through the API.\n// :::\nfn helper() {}\n";
         fs::write(project.path().join("src/lib.rs"), source).unwrap();
+        let missing = crate::evidence::inspect_repository(project.path())
+            .unwrap()
+            .report
+            .errors;
+        assert!(
+            missing
+                .iter()
+                .any(|error| error.contains("missing citation review for src/lib.rs fn[helper]")),
+            "{missing:?}"
+        );
         let subject = AuthoringSubject::parse("citations:src/lib.rs#fn[helper]");
         let mut sources = subject.sources(project.path()).unwrap();
         let mandatory = sources.mandatory_inputs().to_vec();
@@ -1919,8 +1966,16 @@ mod tests {
         }));
         let prompt = initial_prompt(&sources).unwrap().joined();
         assert!(prompt.contains("Defensive invariant abort"));
-        assert!(prompt.contains("For a built-in citation"));
+        assert!(prompt.contains("For a built-in citation, check its permitted\n   reference roles and forms and assess any citation-review criteria stated in\n   its fixed text using the source and commentary."));
         assert!(prompt.contains("MUST NOT submit a FIXME"));
+        for instruction in [
+            "Explain in prose why the item's incomplete execution coverage is acceptable.",
+            "The reason must be substantive; difficulty alone is not a justification.",
+            "The explanation must agree with the current source and any callers or configuration assumptions on which it relies.",
+        ] {
+            let normalized = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(normalized.contains(instruction), "{normalized}");
+        }
         let state = tempfile::tempdir().unwrap();
         let mut usage = UsageLog::start(state.path(), project.path(), &subject.label()).unwrap();
         let provider = RecordingProvider::new(vec![citation_judgment(
@@ -1988,6 +2043,16 @@ mod tests {
             serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(),
             record
         );
+        let current = crate::evidence::inspect_repository(project.path())
+            .unwrap()
+            .report
+            .errors;
+        assert!(
+            !current
+                .iter()
+                .any(|error| error.contains("evidence/citations/src/lib.rs/fn[helper].json")),
+            "{current:?}"
+        );
         let loaded = sources
             .domain
             .load_evidence(&node, &criterion)
@@ -2023,6 +2088,7 @@ mod tests {
         );
     }
 
+    // {test}`requirements.references.citation_review`
     // {test}`requirements.references.citation_review.book_commentary`
     // {test}`requirements.authoring.citation_prompt`
     // {test}`requirements.authoring.mandatory_inputs`
@@ -2182,6 +2248,7 @@ mod tests {
         );
     }
 
+    // {test}`requirements.authoring.adaptive.acknowledgments`
     // {test}`requirements.authoring.citation_prompt`
     // {test}`requirements.references.citation_review`
     // {test}`requirements.authoring.mandatory_inputs`
@@ -2193,157 +2260,205 @@ mod tests {
     // {test}`requirements.sdk.graph.agent-calls.named_input`
     // {test}`requirements.authoring.no_line_numbers`
     async fn citation_reviews_use_their_prompt_and_record_the_item_and_citations() {
-        let project = inputs::tests::project();
-        let cite = "{cite}`requirements.ready`";
-        fs::write(
+        for target_kind in ["requirement", "example"] {
+            let project = inputs::tests::project();
+            let chapter = project.path().join("md/requirements.md");
+            if target_kind == "example" {
+                let text = fs::read_to_string(&chapter)
+                    .unwrap()
+                    .replace("{req} ready", "{example} ready")
+                    .replace(
+                        "The project MUST be ready.",
+                        "The project MUST be ready. {cite}`requirements.base`",
+                    );
+                let text = format!("{text}\n:::{{req}} base\nReadiness is available.\n:::\n");
+                fs::write(&chapter, text).unwrap();
+            }
+            let cite = "{cite}`requirements.ready`";
+            fs::write(
             project.path().join("src/lib.rs"),
             format!(
-                "// {cite}\n// :::{{cite}} habeas:util\n// Formats output for the caller.\n// :::\n// :::{{fixme}} requirements.ready\n// Remaining readiness gap.\n// :::\nfn helper() {{}}\n"
+                "// {cite}\n// :::{{cite}} habeas:util\n// Formats output for the caller.\n// :::\n// :::{{fixme}} requirements.ready\n// Remaining readiness gap.\n// :::\n#[test]\nfn helper() {{ assert!(ready()); }}\nfn ready() -> bool {{ true }}\n"
             ),
         )
         .unwrap();
-        let subject = AuthoringSubject::parse("citations:src/lib.rs#fn[helper]");
-        assert_eq!(
-            subject.evidence_path(project.path()),
-            project
-                .path()
-                .join("evidence/citations/src/lib.rs/fn[helper].json")
-        );
-        let mut sources = subject.sources(project.path()).unwrap();
-        assert!(!sources.has_applicable_fixme);
-        assert!(sources.model_acknowledgments().is_empty());
-        let mandatory = sources.mandatory_inputs().to_vec();
-        assert_eq!(mandatory[0]["file"], "src/lib.rs");
-        assert_eq!(mandatory[0]["item"], "fn[helper]");
-        assert_eq!(mandatory[1]["requirements"], "requirements.ready");
-        assert_eq!(mandatory[2]["builtin"], "habeas:util");
-        assert!(
-            mandatory[2]["text"][0]
+            let subject = AuthoringSubject::parse("citations:src/lib.rs#fn[helper]");
+            assert_eq!(
+                subject.evidence_path(project.path()),
+                project
+                    .path()
+                    .join("evidence/citations/src/lib.rs/fn[helper].json")
+            );
+            let mut sources = subject.sources(project.path()).unwrap();
+            assert!(!sources.has_applicable_fixme);
+            assert!(sources.model_acknowledgments().is_empty());
+            let mandatory = sources.mandatory_inputs().to_vec();
+            assert_eq!(mandatory[0]["file"], "src/lib.rs");
+            assert_eq!(mandatory[0]["item"], "fn[helper]");
+            assert_eq!(mandatory[1]["requirements"], "requirements.ready");
+            assert_eq!(mandatory[2]["builtin"], "habeas:util");
+            assert!(
+                mandatory[2]["text"][0]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Cite this on an item that serves")
+            );
+
+            let state = tempfile::tempdir().unwrap();
+            let mut usage =
+                UsageLog::start(state.path(), project.path(), &subject.label()).unwrap();
+            let provider =
+                RecordingProvider::new(vec![citation_judgment(true, "Both are sensible.")]);
+            let Assessment { record, .. } =
+                assess(&provider, &mut sources, &mut usage).await.unwrap();
+            let prompts = provider.prompts();
+            let mut tools = prompts[0].1.clone();
+            tools.sort();
+            assert_eq!(
+                tools,
+                [
+                    "finish_search",
+                    "get_next_page",
+                    "github",
+                    "list_sources",
+                    "lookup_requirements",
+                    "outgoing_edges",
+                    "outline_source",
+                    "read_node",
+                    "run_named_query",
+                    "search_structure",
+                    "search_text",
+                    "submit_result"
+                ]
+            );
+
+            let prompt = &prompts[0].0;
+            assert!(prompt.contains("Review kind: source_item"), "{prompt}");
+            assert!(
+                prompt.contains("Review one source item's citations."),
+                "{prompt}"
+            );
+            assert!(
+                prompt.contains("Item under review: src/lib.rs fn[helper]"),
+                "{prompt}"
+            );
+            assert!(
+                prompt.contains("Formats output for the caller."),
+                "{prompt}"
+            );
+            // The initial request carries the complete mandatory set.
+            assert!(
+                prompt.contains("#[test]")
+                    && prompt.contains("fn helper()")
+                    && prompt.contains("assert!(ready())"),
+                "{prompt}"
+            );
+            assert!(prompt.contains("The project MUST be ready."), "{prompt}");
+            assert!(prompt.contains(if target_kind == "example" {
+                "{example} ready"
+            } else {
+                "{req} ready"
+            }));
+            let system = provider.requests.lock().unwrap()[0]["messages"][0]["content"]
                 .as_str()
                 .unwrap()
-                .starts_with("Cite this on an item that serves")
-        );
+                .to_owned();
+            let procedure = "For other citations of project requirements and examples, apply the reference procedure in order: if the item is a test designed to verify the cited requirement or example, it calls for {test}; otherwise, if it is a root of the cited definition's implementation that needs an edge under the reference roles, it calls for {impl}; otherwise the citation is right if a change to the cited text could require changing the item, as when the item relies on behavior the text specifies or must agree with a form or value it defines; read the item's callers only when the item's own code does not settle this. A citation for which this calls for a different role, or for no reference at all, is a gap.";
+            assert!(
+                system
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .contains(procedure),
+                "{system}"
+            );
+            assert!(
+                prompt.contains("Cite this on an item that serves"),
+                "{prompt}"
+            );
+            // Prompts are recorded as serialized requests.
+            for background in [
+                approved_text("habeas_background", 0),
+                approved_text("habeas_background", 1),
+                approved_text("judgment_rules", 0),
+            ] {
+                let background = serde_json::to_string(background).unwrap();
+                assert!(prompt.contains(background.trim_matches('"')), "{prompt}");
+            }
+            assert!(!prompt.contains("{{"), "{prompt}");
 
-        let state = tempfile::tempdir().unwrap();
-        let mut usage = UsageLog::start(state.path(), project.path(), &subject.label()).unwrap();
-        let provider = RecordingProvider::new(vec![citation_judgment(true, "Both are sensible.")]);
-        let Assessment { record, .. } = assess(&provider, &mut sources, &mut usage).await.unwrap();
-        let prompts = provider.prompts();
-        let mut tools = prompts[0].1.clone();
-        tools.sort();
-        assert_eq!(
-            tools,
-            [
-                "finish_search",
-                "get_next_page",
-                "github",
-                "list_sources",
-                "lookup_requirements",
-                "outgoing_edges",
-                "outline_source",
-                "read_node",
-                "run_named_query",
-                "search_structure",
-                "search_text",
-                "submit_result"
-            ]
-        );
-
-        let prompt = &prompts[0].0;
-        assert!(prompt.contains("Review kind: source_item"), "{prompt}");
-        assert!(
-            prompt.contains("Review one source item's citations."),
-            "{prompt}"
-        );
-        assert!(
-            prompt.contains("Item under review: src/lib.rs fn[helper]"),
-            "{prompt}"
-        );
-        assert!(
-            prompt.contains("Formats output for the caller."),
-            "{prompt}"
-        );
-        // The initial request carries the complete mandatory set.
-        assert!(prompt.contains("fn helper()"), "{prompt}");
-        assert!(prompt.contains("The project MUST be ready."), "{prompt}");
-        assert!(
-            prompt.contains("Cite this on an item that serves"),
-            "{prompt}"
-        );
-        // Prompts are recorded as serialized requests.
-        for background in [
-            approved_text("habeas_background", 0),
-            approved_text("habeas_background", 1),
-            approved_text("judgment_rules", 0),
-        ] {
-            let background = serde_json::to_string(background).unwrap();
-            assert!(prompt.contains(background.trim_matches('"')), "{prompt}");
-        }
-        assert!(!prompt.contains("{{"), "{prompt}");
-
-        let citations = json!([
-            {"role": "cite", "name": "requirements.ready", "commentary": ""},
-            {"role": "cite", "name": "habeas:util", "commentary": "Formats output for the caller."}
-        ]);
-        let request: Value = serde_json::from_str(prompt).unwrap();
-        // Compare the actual placeholder payload, rather than text which
-        // could also appear independently in the mandatory source inputs.
-        let user = request["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|message| message["role"] == "user")
-            .unwrap();
-        let subject_text = user["content"].as_str().unwrap();
-        assert!(
-            subject_text.starts_with("# Subject\n\nItem under review:"),
-            "{subject_text}"
-        );
-        let task_end = subject_text.find("Citations to check: ").unwrap();
-        assert!(subject_text.find("fn helper()").unwrap() > task_end);
-        assert!(subject_text.find("The project MUST be ready.").unwrap() > task_end);
-        let payload = subject_text
-            .lines()
-            .find_map(|line| line.strip_prefix("Citations to check: "))
-            .unwrap();
-        assert_eq!(serde_json::from_str::<Value>(payload).unwrap(), citations);
-        assert_eq!(record["file"], "src/lib.rs");
-        assert_eq!(record["item"], "fn[helper]");
-        assert_eq!(record["citations"], citations);
-        assert_eq!(record["determination"], true);
-        let inputs = record["inputs"].as_array().unwrap();
-        assert!(inputs.iter().all(|input| input.get("builtin").is_none()));
-        assert_eq!(inputs.len(), 2, "{inputs:#?}");
-
-        // The recorded review satisfies validation for its item.
-        let path = subject.evidence_path(project.path());
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, record.to_string()).unwrap();
-        let errors = crate::validate_repository(project.path()).unwrap().errors;
-        assert!(
-            !errors
+            let citations = json!([
+                {"role": "cite", "name": "requirements.ready", "commentary": ""},
+                {"role": "cite", "name": "habeas:util", "commentary": "Formats output for the caller."}
+            ]);
+            let request: Value = serde_json::from_str(prompt).unwrap();
+            // Compare the actual placeholder payload, rather than text which
+            // could also appear independently in the mandatory source inputs.
+            let user = request["messages"]
+                .as_array()
+                .unwrap()
                 .iter()
-                .any(|error| error.starts_with("evidence/citations/")),
-            "{errors:#?}"
-        );
+                .find(|message| message["role"] == "user")
+                .unwrap();
+            let subject_text = user["content"].as_str().unwrap();
+            assert!(
+                subject_text.starts_with("# Subject\n\nItem under review:"),
+                "{subject_text}"
+            );
+            let task_end = subject_text.find("Citations to check: ").unwrap();
+            assert!(subject_text.find("fn helper()").unwrap() > task_end);
+            assert!(subject_text.find("The project MUST be ready.").unwrap() > task_end);
+            let payload = subject_text
+                .lines()
+                .find_map(|line| line.strip_prefix("Citations to check: "))
+                .unwrap();
+            assert_eq!(serde_json::from_str::<Value>(payload).unwrap(), citations);
+            assert_eq!(record["file"], "src/lib.rs");
+            assert_eq!(record["item"], "fn[helper]");
+            assert_eq!(record["citations"], citations);
+            assert_eq!(record["determination"], true);
+            let inputs = record["inputs"].as_array().unwrap();
+            assert!(inputs.iter().all(|input| input.get("builtin").is_none()));
+            assert_eq!(inputs.len(), 2, "{inputs:#?}");
+            assert_eq!(
+                inputs[0],
+                json!({"file":"src/lib.rs","item":"fn[helper]","hash":mandatory[0]["hash"]})
+            );
+            assert_eq!(
+                inputs[1],
+                json!({"requirements":"requirements.ready","matches":mandatory[1]["matches"],"text":mandatory[1]["text"]})
+            );
 
-        // A name without a selector reviews the file's root node.
-        assert!(matches!(
-            AuthoringSubject::parse("citations:notes.txt"),
-            AuthoringSubject::Citation { file, item } if file == "notes.txt" && item.is_empty()
-        ));
+            // The recorded review satisfies validation for its item.
+            let path = subject.evidence_path(project.path());
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, record.to_string()).unwrap();
+            let errors = crate::validate_repository(project.path()).unwrap().errors;
+            assert!(
+                !errors
+                    .iter()
+                    .any(|error| error.starts_with("evidence/citations/")),
+                "{errors:#?}"
+            );
 
-        // The root node's selector is shown as `<root>` in the prompt.
-        fs::write(project.path().join("notes.txt"), format!("Notes. {cite}\n")).unwrap();
-        let sources = AuthoringSubject::parse("citations:notes.txt")
-            .sources(project.path())
-            .unwrap();
-        let prompt = initial_prompt(&sources).unwrap().joined();
-        assert!(
-            prompt.contains("Item under review: notes.txt <root>"),
-            "{prompt}"
-        );
-        assert!(!prompt.contains("{{"), "{prompt}");
+            // A name without a selector reviews the file's root node.
+            assert!(matches!(
+                AuthoringSubject::parse("citations:notes.txt"),
+                AuthoringSubject::Citation { file, item } if file == "notes.txt" && item.is_empty()
+            ));
+
+            // The root node's selector is shown as `<root>` in the prompt.
+            fs::write(project.path().join("notes.txt"), format!("Notes. {cite}\n")).unwrap();
+            let sources = AuthoringSubject::parse("citations:notes.txt")
+                .sources(project.path())
+                .unwrap();
+            let prompt = initial_prompt(&sources).unwrap().joined();
+            assert!(
+                prompt.contains("Item under review: notes.txt <root>"),
+                "{prompt}"
+            );
+            assert!(!prompt.contains("{{"), "{prompt}");
+        }
     }
 
     // {test}`requirements.authoring.testing_bar`
@@ -2406,6 +2521,7 @@ mod tests {
         }
     }
 
+    // {test}`requirements.references.citation_review`
     /// Every system prompt is the same for two subjects of its kind, and
     /// every subject-dependent value is in the subject message.
     // {test}`requirements.authoring.prompt_parts`
@@ -2477,6 +2593,13 @@ mod tests {
                 prompt
                     .system
                     .contains(approved_text("behavioral_review", 0))
+            );
+            assert!(
+                prompt
+                    .system
+                    .find(approved_text("behavioral_review", 0))
+                    .unwrap()
+                    < prompt.system.find("Testing criteria:").unwrap()
             );
             assert!(prompt.subject.contains(name) && !prompt.system.contains(name));
             for detail in ["Handle larger batches.", "fn[check_batch_size]"] {
@@ -2768,6 +2891,8 @@ no_match:
         }
     }
 
+    // {test}`requirements.sdk.habeas.assessment_policy`
+    // {test}`requirements.authoring.submission.site`
     // {test}`requirements.authoring.site_prompt`
     // {test}`requirements.authoring.habeas_background`
     // {test}`requirements.references.site_review`
@@ -2973,6 +3098,7 @@ no_match:
     // {test}`requirements.authoring.site_prompt`
     // {test}`requirements.authoring.submission`
     #[test]
+    // {test}`requirements.authoring.submission.site`
     fn site_submissions_require_applies_and_a_true_determination_when_it_is_false() {
         assert_eq!(
             site_submission(
@@ -2982,6 +3108,8 @@ no_match:
             (Judgment::True, "Not a checker.".to_owned(), false)
         );
         for arguments in [
+            json!({"applies": true, "rationale": "x"}),
+            json!({"applies": true, "determination": true}),
             json!({"determination": true, "rationale": "x"}),
             json!({"applies": "no", "determination": true, "rationale": "x"}),
             json!({"applies": false, "determination": false, "rationale": "x"}),
@@ -3208,6 +3336,7 @@ no_match:
         assert!(inputs.iter().all(|input| input.get("file").is_none()));
     }
 
+    // {test}`requirements.authoring.structural_prompt`
     // {test}`requirements.ci.review_criteria`
     // {test}`requirements.references.authoring_inputs`
     // {test}`requirements.authoring.structural_review`
@@ -3324,10 +3453,13 @@ no_match:
         );
     }
 
+    // {test}`requirements.authoring.structural_prompt`
+    // {test}`requirements.authoring.submission.criteria`
     // {test}`requirements.authoring.submission`
     // {test}`requirements.authoring.structural_review`
     // {test}`requirements.authoring.behavioral_review`
     #[tokio::test]
+    // {test}`requirements.authoring.submission.correction_roles`
     async fn each_criterion_rejects_markers_belonging_to_its_peer() {
         let root = inputs::tests::project();
         let mut sources = AssessmentSources::prepare(root.path(), "requirements.ready").unwrap();
@@ -3353,6 +3485,31 @@ no_match:
         assert!(assessment.findings.is_empty());
         let prompts = provider.prompts();
         assert_eq!(prompts.len(), 4);
+        {
+            let requests = provider.requests.lock().unwrap();
+            for (start, role) in [(0, "test"), (2, "impl")] {
+                let first = requests[start]["messages"].as_array().unwrap();
+                let continued = requests[start + 1]["messages"].as_array().unwrap();
+                assert_eq!(first.len(), 2);
+                assert_eq!(first[0]["role"], "system");
+                assert_eq!(first[1]["role"], "user");
+                assert_eq!(&continued[..2], first);
+                assert_eq!(continued.len(), 4);
+                assert_eq!(continued[2]["role"], "assistant");
+                assert_eq!(
+                    continued[2]["tool_calls"][0]["function"]["arguments"]["result"]["corrections"]
+                        [0]["role"],
+                    role
+                );
+                assert_eq!(continued[3]["role"], "tool");
+                assert!(
+                    continued[3]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&format!("cannot propose a {{{role}}} marker"))
+                );
+            }
+        }
         assert!(
             prompts[1]
                 .0
@@ -3364,6 +3521,10 @@ no_match:
                 .0
                 .contains("behavioral criterion cannot propose a {impl} marker")
         );
+        for index in [1, 3] {
+            assert!(prompts[index].0.contains("Judge only its own obligations."));
+            assert!(prompts[index].0.contains("submit success and explain why"));
+        }
         for (role, label) in [("test", "structural"), ("impl", "behavioral")] {
             let mut turns = Vec::new();
             if label == "behavioral" {
@@ -3380,6 +3541,9 @@ no_match:
         }
     }
 
+    // {test}`requirements.sdk.habeas.assessment_policy`
+    // {test}`requirements.authoring.submission.criteria`
+    // {test}`requirements.authoring.submission.aggregation`
     // {test}`requirements.ci.outcomes`
     // {test}`requirements.authoring.submission`
     #[tokio::test]
@@ -3423,6 +3587,7 @@ no_match:
         }
     }
 
+    // {test}`requirements.authoring.submission.criteria`
     // {test}`requirements.authoring.prompt_parts`
     // {test}`requirements.authoring.submission`
     // {test}`requirements.sdk.habeas.assessment_policy`
@@ -3458,6 +3623,21 @@ no_match:
                 .subject
                 .starts_with("# Subject\n\nSubject: requirement requirements.ready\n")
         );
+        let behavioral = criterion_prompt(&sources, ReviewKind::Behavioral).unwrap();
+        let expected_task = format!(
+            "{}\n\n{}\n{}",
+            approved_text("behavioral_review", 0),
+            approved_text("requirement_task", 0),
+            approved_text("testing_bar", 0)
+        );
+        let mut expected_system = approved_text("initial_prompt", 0).to_owned();
+        for (name, text) in shared_blocks().into_iter().chain([
+            ("subject_kind", "requirement"),
+            ("subject_task", expected_task.as_str()),
+        ]) {
+            expected_system = expected_system.replace(&format!("{{{{{name}}}}}"), text);
+        }
+        assert_eq!(behavioral.system, expected_system);
         let acknowledgment = sources.model_acknowledgments();
         assert_eq!(acknowledgment.len(), 1);
         assert!(
