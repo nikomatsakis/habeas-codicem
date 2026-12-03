@@ -962,24 +962,25 @@ Each correction in a `Failed` submission MUST be either
 An `AddReference` proposes a missing `test` or `impl` reference from an existing
 item to the assessed definition. Its file MUST be project-relative and its
 selector MUST identify that item under {cite}`requirements.references.outline_selectors`.
-The empty selector identifies the file root. A `Manual` instruction MUST be nonempty and
-state what remains to be done.
+The empty selector identifies the file root. A `Manual` instruction MUST be nonempty.
+The assessment prompt MUST instruct the model to state what remains to be done.
 :::
 
 :::{req} corrections.rationale
-Each correction MUST carry a nonempty Markdown rationale identifying the
-obligation and explaining why the observed evidence warrants that change.
-For `AddReference`, explain how the item serves the proposed role. For `Manual`,
-explain the gap the instruction would close.
+Each correction MUST carry a nonempty Markdown rationale. The assessment prompt
+MUST instruct the model to identify the obligation and explain why the observed
+evidence warrants the proposed change. For `AddReference`, it MUST request an
+explanation of how the item serves the proposed role. For `Manual`, it MUST request
+an explanation of the gap the instruction would close.
 :::
 
 :::{req} corrections.coverage
-The corrections in a `Failed` submission MUST cover every unacknowledged gap
-established within the scope of its assessment kind. A stale reassessment MUST
-report demonstrated invalidations as manual findings
-with their reasoning. It MUST NOT request automatic reference additions.
-When a marker and a change to code or tests are both needed, a fresh assessment
-MUST report both corrections. A manual instruction does not acknowledge a gap
+The assessment prompt MUST instruct the model to include corrections for every
+unacknowledged gap established within its assessment scope. For stale reassessment,
+it MUST request demonstrated invalidations as manual findings with their reasoning;
+the harness MUST reject automatic reference additions. For fresh assessment, it
+MUST request both corrections when a marker and a change to code or tests are
+needed. A manual instruction does not acknowledge a gap
 under {cite}`requirements.ci.outcomes`.
 :::
 
