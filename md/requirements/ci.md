@@ -27,8 +27,10 @@ For requirement and example evidence, both `true` and `FIXME` MUST satisfy the d
 :::
 
 :::{req} review_criteria
-These criteria define what the judgment establishes. The review procedure
-below applies to fresh assessments. For existing evidence, {cite}`requirements.authoring.assessment_kind` determines
+These criteria define the standard requested of a judgment. Fresh assessment
+prompts MUST instruct the reviewer to apply the review procedure below.
+Statements below about the reviewer's reasoning specify the content of those
+instructions; harness tests verify their delivery and response handling. For existing evidence, {cite}`requirements.authoring.assessment_kind` determines
 which review procedure applies. Every procedure uses the same standard.
 
 The reviewer MUST assess the named subject using its text, referenced requirements,
@@ -126,10 +128,14 @@ context; they MUST NOT become additional subjects to assess in full.
 
 :::{req} outcomes
 Every assessment judgment MUST use one of the following outcomes. A fresh
-assessment establishes the outcome under {cite}`requirements.ci.review_criteria`.
-A stale reassessment MUST determine whether to retain or overturn the previous
+assessment prompt MUST request an outcome under {cite}`requirements.ci.review_criteria`.
+A stale reassessment prompt MUST ask whether to retain or overturn the previous
 outcome under {cite}`requirements.authoring.stale_reassessment.changed_premise`
 and {cite}`requirements.authoring.stale_reassessment.retention`.
+The outcome definitions and acknowledgment rules below specify the intended
+judgment meanings and standards the prompts MUST convey. The harness enforces
+response schemas and records submitted judgments; those operations do not
+establish their semantic correctness.
 
 - `true`: for a non-distributed requirement, both its structural and behavioral
   checks find no gap under {cite}`requirements.authoring.structural_review` and

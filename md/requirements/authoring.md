@@ -158,27 +158,27 @@ under {cite}`requirements.authoring.assessment_kind.fresh`,
 :::
 
 :::{req} assessment_kind.fresh
-A fresh assessment MUST establish an independent judgment from the current
-standard and sources. A selected criterion with a missing result, an
-incompatible review version, or a prior `false` MUST receive a fresh
-assessment. The harness MUST identify the reason for that choice.
+A fresh assessment MUST instruct the model to form an independent judgment from
+the current standard and sources. A selected criterion with a missing result,
+an incompatible review version, or a prior `false` MUST receive that fresh
+assessment task. The harness MUST identify the reason for that choice.
 :::
 
 :::{req} assessment_kind.stale
-A **stale reassessment** MUST use the recorded `true` judgment as precedent
-when its review version is compatible and its inputs or reference relationships
-have become stale. An explicit fresh audit follows
-{cite}`requirements.authoring.refresh.force`.
+The harness MUST select the stale reassessment task for a recorded `true`
+judgment whose review version is compatible and whose inputs or reference
+relationships have become stale. It MUST supply that judgment as precedent.
+An explicit fresh audit follows {cite}`requirements.authoring.refresh.force`.
 :::
 
 :::{req} assessment_kind.fixme
 When a compatible FIXME judgment is selected because its inputs, references,
-or issue state changed, the assessor MUST review its acknowledged gaps. It
-MUST apply the same rules for using precedent, reporting changed inputs,
-limiting corrections, and recording the decision as a stale reassessment.
-It MUST also check whether each gap still exists and whether its acknowledgment
-is still valid under {cite}`requirements.ci.outcomes`. An explicit fresh audit
-follows {cite}`requirements.authoring.refresh.force`.
+or issue state changed, the harness MUST supply its acknowledged gaps and use
+the stale reassessment task. The prompt MUST instruct the model to check whether
+each gap still exists and whether its acknowledgment remains valid under
+{cite}`requirements.ci.outcomes`. The same precedent context, change reporting,
+correction constraints, and decision recording used for stale reassessment MUST
+apply. An explicit fresh audit follows {cite}`requirements.authoring.refresh.force`.
 :::
 
 :::{req} assessment_kind.invalid_evidence
@@ -249,38 +249,44 @@ be inferred from fingerprints.
 :::
 
 :::{req} stale_reassessment.changed_premise
-During a stale reassessment, for a changed obligation, the assessor MUST check whether the recorded
-reasoning establishes the current obligation. For changed primary inputs, it
-MUST check the assumptions, assertions, or implementation relationships on
-which the rationale relies. For changed secondary inputs or attachments, it
-MUST identify their bearing on the rationale. A reversal of an accepted
-judgment MUST identify the prior premise or conclusion, concrete current
-evidence that contradicts it or an obligation it no longer establishes, and
-why that matters to the verdict.
+The stale reassessment prompt MUST instruct the model:
+
+- For a changed obligation, check whether the recorded reasoning establishes
+  the current obligation.
+- For changed primary inputs, check the assumptions, assertions, or
+  implementation relationships on which the rationale relies.
+- For changed secondary inputs or attachments, explain their bearing on the
+  rationale.
+- To reverse an accepted judgment, identify the prior premise or conclusion,
+  concrete current evidence that contradicts it or an obligation it no longer
+  establishes, and why that matters to the verdict.
 :::
 
 :::{req} stale_reassessment.scope
-A stale reassessment MUST NOT reopen the original standard of adequacy or
-search for missed tests or annotations.
-Concerns about the original judgment on its original facts belong in an
-explicit fresh audit.
-
-The possibility of a different implementation that the same tests would
-accept MUST NOT by itself count as an invalidated premise.
+The stale reassessment prompt MUST instruct the model to confine review to whether
+changed inputs or obligations invalidate the recorded reasoning. It MUST instruct the model to
+reserve concerns about the original judgment on its original facts, including
+missed tests or annotations, for an explicit fresh audit. It MUST explain that
+a different implementation accepted by the same tests is insufficient by
+itself to invalidate a premise.
 :::
 
 :::{req} stale_reassessment.retention
-When the assessment kind uses precedent under {cite}`requirements.authoring.assessment_kind.stale`
-or {cite}`requirements.authoring.assessment_kind.fixme`, absent grounds to change the judgment under
-{cite}`requirements.authoring.stale_reassessment.changed_premise`, the assessor MUST retain it and
-explain the bearing of the changed inputs. If the recorded rationale is too
-vague to check a premise, the explanation MUST identify that limitation.
-Mandatory-input errors and deterministic validation findings still apply.
+For an assessment using precedent under
+{cite}`requirements.authoring.assessment_kind.stale` or
+{cite}`requirements.authoring.assessment_kind.fixme`, the prompt MUST instruct
+the model to retain the previous judgment unless it identifies grounds under
+{cite}`requirements.authoring.stale_reassessment.changed_premise`, explain the
+bearing of changed inputs, and identify any recorded premise too vague to check.
+The harness MUST continue to enforce mandatory-input errors and deterministic
+validation findings during this assessment.
 :::
 
 :::{req} stale_reassessment.observed_sources
-During a stale reassessment, the assessor MUST observe the current sources on which its renewed justification
-depends, including previously consulted helpers it continues to rely on.
+The stale reassessment prompt MUST instruct the model to read the current
+sources on which its renewed explanation relies, including previously consulted
+helpers it continues to rely on. Current source reads and delivered inputs MUST
+be recorded under {cite}`requirements.authoring.delivered_inputs`.
 :::
 
 ## Assessment policy and fresh review prompts
@@ -1182,36 +1188,33 @@ tests. A requirement can have both kinds of property; each check applies
 independently.
 
 :::{req} structural_review
-A fresh structural assessment of a non-distributed requirement MUST identify its stated
-structural properties, including signatures, type and field relationships,
-ownership, and required delegation through interfaces. With incoming `{impl}`
-references or `:impl:` anchors, it MUST check that the supplied implementation
-roots support every such property under
-{cite}`requirements.authoring.structural_prompt`. Without those edges, it MUST
-establish that the requirement has no structural properties needing
-implementation evidence; an unmet structural obligation MUST be a gap.
-Incoming `{test}` references or `:test:` anchors MUST NOT skip this check.
-References and anchors are those considered under
-{cite}`requirements.references.discovery` and {cite}`requirements.references.anchors`. Obligations
-delegated to refining declarations follow
+For a fresh structural assessment of a non-distributed requirement, the harness
+MUST provide the task under {cite}`requirements.authoring.structural_prompt`.
+That task MUST instruct the model to identify the requirement's stated structural
+properties, including signatures, type and field relationships, ownership, and
+required delegation through interfaces, and check whether the supplied
+implementation roots support them. Without implementation references or anchors,
+the task MUST ask the model to determine whether structural obligations require
+implementation evidence and report an unmet obligation as a gap.
+The harness MUST request this structural check regardless of test references or
+anchors. Considered references and anchors follow
+{cite}`requirements.references.discovery` and {cite}`requirements.references.anchors`.
+The task MUST instruct the model to apply the refining-declaration rules under
 {cite}`requirements.ci.review_criteria`. Examples, distributed requirements,
-citation reviews, and site reviews retain their own assessment tasks.
+citation reviews, and site reviews use their own assessment tasks.
 :::
 
 :::{req} behavioral_review
-A fresh behavioral assessment of a non-distributed requirement MUST identify its stated
-behavioral properties and check their test adequacy under
-{cite}`requirements.ci.review_criteria`. With incoming `{test}` references or
-`:test:` anchors, it MUST check that the supplied tests cover every behavioral
-property assessed here. Without those edges, it MUST establish that there are
-no behavioral properties needing test evidence, explaining any established
-testing exemption or obligation delegated to a refining declaration under
-{cite}`requirements.authoring.testing_bar` and
-{cite}`requirements.ci.review_criteria`; otherwise the missing test evidence
-MUST be a gap. Incoming `{impl}` references or `:impl:` anchors MUST NOT skip
-this check. Considered references and anchors follow
-{cite}`requirements.references.discovery` and {cite}`requirements.references.anchors`.
-The behavioral criterion's task starts with this instruction before the test adequacy steps:
+For a fresh behavioral assessment of a non-distributed requirement, the harness
+MUST instruct the model to identify the stated behavioral obligations and assess
+their test adequacy under {cite}`requirements.ci.review_criteria`. The task MUST
+ask the model to check supplied test evidence, apply established testing
+exemptions and refining-declaration rules, and report remaining unsupported
+behavioral obligations as gaps. The harness MUST request this behavioral check
+regardless of implementation references or anchors. Considered references and
+anchors follow {cite}`requirements.references.discovery` and
+{cite}`requirements.references.anchors`. The behavioral criterion's prompt MUST
+place the following instruction before the test-adequacy steps:
 
 ```text
 Assess only the requirement's observable behavioral obligations. Without test edges, establish that no behavioral obligation needs test evidence here, explaining any testing exemption or delegation. Report missing evidence for every remaining obligation. Prescribed libraries and other implementation choices belong to the structural criterion. If the requirement states only such choices, return success for behavior and explain that there is no independent observable obligation. A missing implementation marker cannot affect this verdict. Propose only test markers here.
@@ -1443,11 +1446,16 @@ this text, the steps a requirement's review follows to assess test adequacy:
 :::
 
 :::{req} testing_bar
-The requirement task MUST continue with these criteria, which set when a
-requirement's obligations need tests:
+The harness MUST append the following testing criteria to the fresh requirement task:
 
 ```text
 Testing criteria:
+   - For an obligation to instruct a model, assess tests of the delivered
+     instructions and context. For an obligation to process a model response,
+     assess tests of routing, validation, and persistence using controlled
+     responses. A controlled response demonstrates the harness's handling of
+     that response; it does not establish that a model independently reaches a
+     semantically correct judgment.
    - Every obligation assessed here, and every boundary or failure case the text
      names for that obligation, needs
      a test that exercises the required behavior and asserts its outcome.
@@ -2130,11 +2138,13 @@ mapped determination, rationale, and recorded inputs under {cite}`requirements.c
 :::
 
 :::{req} persistence.precedent
-For a completed assessment using precedent the record MUST identify the previous
-criterion judgment, whether it was retained or overturned, and the selected
-explanation of which changes mattered and why. An uncheckable premise MUST
-remain visible in that explanation. The renewed rationale MUST preserve the
-grounds that still support the decision so a later assessor can check them.
+For a completed assessment using precedent, the harness MUST record the previous
+criterion judgment, whether the selected submitted judgment retains or overturns
+it, and the selected submitted explanation, under
+{cite}`requirements.sdk.habeas.evidence_format`.
+The reassessment prompt MUST instruct the model to preserve grounds that still
+support its decision, explain which changes mattered, and identify premises it
+could not check, so a later assessor can inspect that explanation.
 :::
 
 :::{req} persistence.outcomes
@@ -2243,8 +2253,8 @@ The model calls `list_sources` to discover `src/lib.rs`, then `search_text` to f
 :::
 
 :::{example} negative_assessment
-The model reads additional sources and calls `submit_result` once with
-`Failed` with one `Manual` correction. Its instruction asks for an assertion
+Suppose that, after additional source reads, the model calls `submit_result`
+once with `Failed` and one `Manual` correction. Its instruction asks for an assertion
 that the returned page ID matches the requested ID. Its rationale explains that
 the current test checks only that a page is returned, so returning the wrong
 page would pass. Habeas saves the negative judgment, corrections,
@@ -2256,12 +2266,13 @@ evidence validation reports the false determination.
 :::
 
 :::{example} successive_references
-An assessment finds an existing paging test, records `false`, and proposes its
-missing `{test}` reference. Habeas applies it. The changed reference set makes
-the record eligible for another round. Because its judgment was `false`, the
-reviewer assesses the current sources from scratch. It identifies a second
-valid missing reference on another item. Habeas applies that reference. The
-third assessment finds no gap and records `true`.
+An assessment submits `false` with an eligible correction adding a paging test's
+missing `{test}` reference. Habeas applies it and starts a fresh assessment with
+the updated source and reference context, identifying the previous false judgment
+as its routing reason. Suppose that assessment submits another eligible
+reference correction on a different item. Habeas applies it and starts the next
+fresh assessment with both changes. If that assessment submits success, Habeas
+records its submitted result.
 {cite}`requirements.authoring.assessment_kind.fresh`
 {cite}`requirements.authoring.reassessment`
 {cite}`requirements.authoring.reassessment.iteration`
@@ -2269,33 +2280,29 @@ third assessment finds no gap and records `true`.
 
 :::{example} stale_assertion
 A paging requirement says the returned ID must equal the requested ID. Its
-accepted behavioral rationale identifies the paging test's equality assertion
-as the evidence for this obligation. Consider two stale records with that
-same rationale and a changed fingerprint for the test.
-
-In the first case, the current test still compares the returned and requested
-IDs. The assessor retains `true` and cites the comparison. In the second case,
-the current test only checks that a page was returned, and no other assertion
-in the test or its helpers checks the ID. The assessor records `false` and
-explains that the assertion identified in the rationale cannot be found and
-that returning the wrong ID would satisfy the current check. Each assessor
-can reach its judgment using the current source and the recorded reasoning.
+recorded true behavioral rationale cites the test's equality assertion.
+Consider two records with this same rationale and a changed test fingerprint:
+one current test still compares the IDs; the other checks only that a page was
+returned. In each case, the harness supplies the recorded rationale and current
+test source with instructions to assess whether the change invalidates the
+recorded premise. Given a schema-valid response retaining true in the first case, it
+records a retained decision and that response's explanation. Given a schema-valid false
+response with a manual correction in the second, it records an overturned
+decision and the submitted correction and rationale.
 {cite}`requirements.authoring.stale_reassessment.changed_premise`
 {cite}`requirements.authoring.stale_reassessment.retention`
 {cite}`requirements.authoring.stale_reassessment.observed_sources`
 :::
 
 :::{example} acknowledged_gap
-The tests omit a boundary case explicitly required by a requirement. A fenced
-`{fixme}` reference to that requirement describes the missing test and names
-`:github: example/app#125`. The model receives that acknowledgment and its open
-issue state without the containing implementation source. It finds no other gaps
-and calls `submit_result` once with
-`AcknowledgedGap` with `entries` equal to `["example/app#125"]` and a rationale locating the
-acknowledgment and explaining the untested boundary. The harness saves that
-judgment, the source inputs it supplied, and the reference-set digest covering
-the acknowledgment. CI accepts
-the FIXME judgment when all other evidence checks pass.
+A fenced `{fixme}` reference describes a missing boundary test and names
+`:github: example/app#125`. The harness supplies that acknowledgment and its open
+issue state without the containing implementation source. Given a schema-valid
+`AcknowledgedGap` submission with `entries` equal to `["example/app#125"]` and a
+nonempty rationale, the harness saves the submitted judgment and rationale,
+the source inputs it supplied, and the reference-set digest covering the
+acknowledgment. CI accepts the FIXME determination when all other deterministic
+evidence checks pass.
 {cite}`requirements.ci.outcomes`
 {cite}`requirements.ci.determination`
 {cite}`requirements.authoring.submission`

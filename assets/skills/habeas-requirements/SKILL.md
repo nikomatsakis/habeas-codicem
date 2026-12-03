@@ -247,6 +247,13 @@ test edges must not hide an obligation needing that evidence.
 Examples and distributed requirements retain
 their existing review tasks.
 
+For model-directed behavior, write requirements about the instructions and
+context the harness supplies and the responses it validates, routes, and records.
+Test those operations with controlled responses. A mock's prewritten verdict
+is an input to the test, not evidence that a real model reaches the right answer.
+Keep the substantive judgment standards in the model's instructions; model-quality
+evaluations are a separate concern.
+
 Before running `habeas author`, check the change against what each
 requirement's assessment treats as a gap:
 

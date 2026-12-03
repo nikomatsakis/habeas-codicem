@@ -184,14 +184,14 @@ project-relative path, `<selector>` is its outline selector with every `/` and
 {cite}`requirements.authoring.stale_reassessment.scope`, and
 {cite}`requirements.authoring.stale_reassessment.retention` to the prior rationale for
 the item's citations. For citations
-of project requirements and examples, the reviewer MUST assess whether the item
+of project requirements and examples, the citation-review prompt MUST instruct the model to assess whether the item
 should be re-checked or kept in sync when the cited definition changes, and
 whether the reference procedure of
 {cite}`requirements.references.procedure` calls for `{impl}` or `{test}` instead.
-For citations of built-ins, the reviewer MUST check the permitted reference
+For citations of built-ins, the prompt MUST instruct the model to check the permitted reference
 roles and forms and any citation-review criteria stated in the built-in's fixed
-text, using the item's source and commentary. A permitted citation role alone
-MUST NOT suffice when the fixed text states additional criteria. Mandatory inputs,
+text, using the item's source and commentary. The prompt MUST direct the model to apply those additional criteria as well as
+checking the permitted citation role. Mandatory inputs,
 under {cite}`requirements.authoring.mandatory_inputs`, MUST be the item's outline
 node, each cited declaration or built-in text, and the citations' commentary. This
 mandatory input set is model-facing context. Persisted `inputs` MUST use the evidence
@@ -583,11 +583,11 @@ requirement cites. The record MUST contain the requirement's full name, the
 site's file and selector, `queries`, the sorted names of the queries with a
 match at the site, `applies`, `determination`, `rationale`, and `inputs`, with
 determinations under {cite}`requirements.ci.outcomes`. `applies` MUST be a
-Boolean recording whether the requirement applies to the site. A site to which
-the requirement does not apply MUST be judged `true`, and the rationale MUST
-explain why it does not apply. `habeas info` MUST report, for each selected
-distributed requirement, how many of its sites the requirement does not apply
-to.
+Boolean recording the model’s submitted applicability judgment. The site-review
+prompt MUST ask the model to assess applicability and compliance and explain a
+judgment that the requirement does not apply. A submission with `applies: false`
+MUST contain `determination: true`. `habeas info` MUST report, for each selected distributed requirement, how many
+site reviews record `applies: false`.
 
 Validation MUST require a current, accepted review for every site, MUST report a
 false review with its rationale, and MUST report stale, missing, or orphaned
