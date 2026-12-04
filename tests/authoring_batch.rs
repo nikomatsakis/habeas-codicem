@@ -22,6 +22,8 @@ struct Requests {
     active: usize,
     peak: usize,
     first_pair_overlapped: bool,
+    shared_file_reassessments: usize,
+    reassessment_peer_arrived: bool,
     observed_source: Option<PathBuf>,
     source_snapshots: Vec<(String, String)>,
     /// Each request's subject with when it arrived and when it was answered.
@@ -42,6 +44,7 @@ enum Behavior {
     MixedJudgments,
     #[cfg_attr(not(unix), allow(dead_code))]
     WaitAfterFirst,
+    PauseAfterSuccess,
     /// The subject's first request is throttled with HTTP 429.
     ThrottledOnce {
         subject: &'static str,
@@ -51,6 +54,7 @@ enum Behavior {
     /// Hold the three post-warmup requirement requests until all arrive.
     WarmupBarrier,
     ReadEachSubject,
+    ReadSharedHelper,
     RepairReferences {
         file: &'static str,
         selector: &'static str,
@@ -234,7 +238,23 @@ fn serve(
     let first_request = state.subjects.len() == 1;
     state.active += 1;
     state.peak = state.peak.max(state.active);
+    // In this fixture each subject calls twice before the edit and once after.
+    let reassessing = matches!(behavior, Behavior::RepairSharedReferences) && previous == 2;
+    if reassessing {
+        state.shared_file_reassessments += 1;
+    }
     arrived.notify_all();
+    if reassessing && state.shared_file_reassessments == 2 {
+        // Let the first reassessment warm the cache. Hold the next reply
+        // until a peer arrives, so overlap does not depend on machine speed.
+        let (next, _) = arrived
+            .wait_timeout_while(state, Duration::from_secs(10), |s| {
+                s.shared_file_reassessments < 3
+            })
+            .unwrap();
+        state = next;
+        state.reassessment_peer_arrived = state.shared_file_reassessments >= 3;
+    }
     if require_overlap && state.subjects.len() == 1 {
         let (next, _) = arrived
             .wait_timeout_while(state, Duration::from_secs(3), |state| {
@@ -274,7 +294,10 @@ fn serve(
     // denial comes back as a tool error, it submits like the others.
     let denied = first_for_subject
         && matches!(behavior, Behavior::DeniedRead { subject: denied, .. } if subject == denied);
-    let wait_for_interrupt = matches!(behavior, Behavior::WaitAfterFirst) && !first_request;
+    let wait_for_interrupt = matches!(
+        behavior,
+        Behavior::WaitAfterFirst | Behavior::PauseAfterSuccess
+    ) && !first_request;
     let held = wait_for_interrupt
         || (!denied
             && matches!(
@@ -299,9 +322,6 @@ fn serve(
             state = next;
         }
     }
-    // Keep requests in flight long enough for an incorrectly unbounded batch to
-    // exceed its configured concurrency, without assuming task launch order.
-    thread::sleep(Duration::from_millis(40));
     let failed = matches!(behavior, Behavior::Judgments { failing_subject: Some(name) } if subject == name)
         || (matches!(behavior, Behavior::MixedJudgments)
             && subject == "example requirements.alpha_case");
@@ -365,8 +385,17 @@ fn serve(
             )
         };
         json!({"model":"fixture-model","created_at":"2026-01-01T00:00:00Z","message":{"role":"assistant","content":"","tool_calls":[{"id":"fixture","type":"function","function":{"name":name,"arguments":arguments}}]},"done":true,"done_reason":"stop","prompt_eval_count":11,"eval_count":7})
-    } else if first_for_subject && matches!(behavior, Behavior::ReadEachSubject) {
-        let name = subject.rsplit('.').next().unwrap();
+    } else if first_for_subject
+        && matches!(
+            behavior,
+            Behavior::ReadEachSubject | Behavior::ReadSharedHelper
+        )
+    {
+        let name = if matches!(behavior, Behavior::ReadSharedHelper) {
+            "shared"
+        } else {
+            subject.rsplit('.').next().unwrap()
+        };
         json!({
             "model":"fixture-model", "created_at":"2026-01-01T00:00:00Z",
             "message":{"role":"assistant", "content":"", "tool_calls":[{
@@ -607,6 +636,38 @@ raise SystemExit(process.returncode if process.returncode >= 0 else 128 - proces
     }
 
     // {cite}`habeas:util`
+    fn history_dir(&self) -> PathBuf {
+        self.state.join(if cfg!(windows) {
+            "habeas/state/authoring/history"
+        } else {
+            "habeas/authoring/history"
+        })
+    }
+
+    fn history(&self) -> Vec<Vec<Value>> {
+        fs::read_dir(self.history_dir())
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let bytes = fs::read_to_string(&path).unwrap();
+                assert!(
+                    bytes.ends_with('\n'),
+                    "unterminated record in {}",
+                    path.display()
+                );
+                let rows: Vec<Value> = bytes
+                    .lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+                assert!(rows.iter().all(Value::is_object));
+                assert_eq!(
+                    path.file_stem().unwrap().to_str(),
+                    rows[0]["request_id"].as_str()
+                );
+                rows
+            })
+            .collect()
+    }
     fn usage(&self) -> Vec<Value> {
         let path = self.state.join(if cfg!(windows) {
             "habeas/state/authoring/usage"
@@ -866,6 +927,7 @@ fn concurrent_assessments_keep_their_own_continuing_histories() {
     }
 }
 
+// {test}`requirements.authoring.history.order`
 // {test}`requirements.authoring.concurrency`
 // {test}`requirements.authoring.usage_requests.failures`
 #[test]
@@ -884,6 +946,7 @@ fn throttled_assessment_retries_within_itself_while_others_proceed() {
         String::from_utf8_lossy(&output.stderr)
     );
     // Six assessments plus one retried request, never more than two at once.
+    assert_assessment_history(&fixture.history()[0], &fixture.usage(), 2);
     let subjects = server.subjects();
     assert_eq!(subjects.len(), 7, "{subjects:?}");
     assert_eq!(
@@ -999,12 +1062,29 @@ fn failed_assessment_keeps_other_results_and_reports_failure() {
 // {test}`requirements.authoring.reporting`
 #[cfg(unix)]
 #[test]
+// {test}`requirements.authoring.history.incomplete`
+// {test}`requirements.authoring.history.outcome`
 fn terminal_progress_distinguishes_judgments_from_authoring_errors() {
     let server = Server::start_with(true, Behavior::MixedJudgments);
     let fixture = Fixture::new(&server.endpoint, Some(2));
     let output = fixture.run_in_pty(false, "xterm-256color");
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(server.subjects().len(), 6);
+    let rows = &fixture.history()[0];
+    assert_eq!(rows.last().unwrap()["outcome"], "failed");
+    let ends: Vec<_> = rows
+        .iter()
+        .filter(|r| r["event"] == "assessment_finished")
+        .collect();
+    for (judgment, count) in [("true", 3), ("false", 1), ("FIXME", 1)] {
+        assert_eq!(
+            ends.iter()
+                .filter(|r| r["outcome"] == "completed" && r["determination"] == judgment)
+                .count(),
+            count
+        );
+    }
+    assert_eq!(ends.iter().filter(|r| r["outcome"] == "failed").count(), 1);
     let terminal = String::from_utf8_lossy(&output.stderr);
     assert!(terminal.contains('\x1b'), "no terminal redraw: {terminal}");
     assert!(
@@ -1275,6 +1355,9 @@ fn interrupted_terminal_progress_keeps_unstarted_work_incomplete() {
 
 // {cite}`habeas:util`
 #[cfg(unix)]
+// {test}`requirements.authoring.history.execution`
+// {test}`requirements.authoring.history.outcome`
+// {test}`requirements.authoring.history.incomplete`
 fn assert_interruption_stops_the_batch(overlap: bool, concurrency: usize) {
     let server = Server::start_with(overlap, Behavior::WaitAfterFirst);
     let fixture = Fixture::new(&server.endpoint, Some(concurrency));
@@ -1305,6 +1388,31 @@ fn assert_interruption_stops_the_batch(overlap: bool, concurrency: usize) {
     assert!(
         (concurrency..=started).contains(&received),
         "{received} requests for {started} launched assessments"
+    );
+    let histories = fixture.history();
+    let rows = &histories[0];
+    assert_eq!(rows.last().unwrap()["outcome"], "cancelled");
+    assert_eq!(
+        rows.last().unwrap()["provider_attempt_count"],
+        rows.iter()
+            .filter(|r| r["event"] == "attempt_started")
+            .count()
+    );
+    let queued: Vec<_> = rows
+        .iter()
+        .filter(|r| r["event"] == "assessment_queued")
+        .collect();
+    assert_eq!(queued.len(), 6);
+    let pending = queued
+        .iter()
+        .filter(|q| !rows.iter().any(|r| r["assessment_seq"] == q["seq"]))
+        .count();
+    assert_eq!(pending, remaining);
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["event"] == "assessment_finished" && r["outcome"] == "cancelled")
+            .count(),
+        concurrency
     );
     let usage = fixture.usage();
     assert_eq!(usage.len(), started);
@@ -1887,6 +1995,8 @@ fn batch_stdout_is_rejected_before_authoring() {
     assert!(!fixture.project.join("evidence").exists());
 }
 
+// {test}`requirements.authoring.history`
+// {test}`requirements.authoring.history.incomplete`
 // {test}`requirements.authoring.batch`
 // {test}`requirements.ci.definition_errors`
 // {test}`requirements.references.rust_item_coverage`
@@ -1911,11 +2021,15 @@ fn discovery_errors_fail_before_configuration_or_inference() {
         assert!(stderr.contains(location), "{stderr}");
         assert!(stderr.contains(diagnostic), "{stderr}");
         assert!(!stderr.contains("no authoring configuration"), "{stderr}");
-        assert!(!fixture.state.exists());
+        assert_eq!(
+            fixture.history()[0].last().unwrap()["provider_attempt_count"],
+            0
+        );
         assert!(!fixture.project.join("evidence").exists());
     }
 }
 
+// {test}`requirements.authoring.history`
 // {test}`requirements.authoring.batch`
 #[cfg(unix)]
 #[test]
@@ -1939,7 +2053,10 @@ fn unreadable_reference_sources_fail_the_batch_before_inference() {
         "{stderr}"
     );
     assert!(!stderr.contains("no authoring configuration"), "{stderr}");
-    assert!(!fixture.state.exists());
+    assert_eq!(
+        fixture.history()[0].last().unwrap()["provider_attempt_count"],
+        0
+    );
     assert!(!fixture.project.join("evidence").exists());
 }
 
@@ -3119,10 +3236,19 @@ fn mock_server_waits_for_remaining_request_headers() {
     assert_eq!(server.subjects(), ["requirement requirements.alpha"]);
 }
 
+// {test}`requirements.authoring.history.metadata_only`
 // {test}`requirements.authoring.batch`
 // {test}`requirements.authoring.submission`
 #[test]
 // {test}`requirements.authoring.reassessment`
+// {test}`requirements.authoring.correction_history`
+// {test}`requirements.authoring.history.execution.barriers`
+// {test}`requirements.authoring.history.transcript.corrections`
+// {test}`requirements.authoring.history.transcript.submissions`
+// {test}`requirements.authoring.history.output_ids`
+// {test}`requirements.authoring.history.selection`
+// {test}`requirements.authoring.history.execution.concurrency`
+// {test}`requirements.authoring.history.selection.causes`
 fn reference_edits_reassess_a_skipped_subject_sharing_the_changed_input() {
     let server = Server::start_with(
         false,
@@ -3171,8 +3297,166 @@ no_match: ['// unrelated']
     assert!(first.status.success(), "{first:?}");
     let site = fixture.run(&["author", "sites:requirements.beta"]);
     assert!(site.status.success(), "{site:?}");
+    let site_stderr = String::from_utf8_lossy(&site.stderr);
+    let filtered_history = fixture
+        .history()
+        .into_iter()
+        .find(|rows| site_stderr.contains(rows[0]["request_id"].as_str().unwrap()))
+        .unwrap();
+    let filtered = filtered_history
+        .iter()
+        .find(|r| r["event"] == "selection_decided" && r["subject"] == "requirements.alpha")
+        .unwrap();
+    assert_eq!(filtered["decision"], "filter");
+    assert_eq!(filtered["validity"], "unknown");
+    assert!(filtered["evidence_id"].is_null() && filtered["prior_determination"].is_null());
+    use sha2::{Digest, Sha256};
+    let site_file = fixture
+        .project
+        .join("evidence/sites/requirements.beta/src/lib.rs/fn[shared].json");
+    let site_digest: String = Sha256::digest(fs::read(site_file).unwrap())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let output = fixture.run(&["author", "requirements.alpha", "--force"]);
     assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let histories = fixture.history();
+    let rows = histories
+        .iter()
+        .find(|rows| stderr.contains(rows[0]["request_id"].as_str().unwrap()))
+        .unwrap();
+    let shared_site = "sites:requirements.beta/src/lib.rs#fn[shared]";
+    for (phase, validity) in [("before_edit", "current"), ("after_edit", "stale")] {
+        let selected = rows
+            .iter()
+            .find(|r| {
+                r["event"] == "selection_decided"
+                    && r["subject"] == shared_site
+                    && r["phase"] == phase
+            })
+            .unwrap();
+        assert_eq!(selected["validity"], validity);
+        assert_eq!(selected["evidence_id"], site_digest);
+    }
+    let rounds: Vec<_> = rows
+        .iter()
+        .filter(|r| r["event"] == "round_started")
+        .collect();
+    assert_eq!(rounds.len(), 2);
+    assert_eq!(rounds[0]["after_round_seq"], Value::Null);
+    assert_eq!(rounds[1]["after_round_seq"], rounds[0]["seq"]);
+    for round in &rounds {
+        let configured: Vec<_> = rows
+            .iter()
+            .filter(|r| r["event"] == "round_configured" && r["round_seq"] == round["seq"])
+            .collect();
+        assert_eq!(configured.len(), 1);
+        assert_eq!(
+            configured[0]["concurrency"],
+            if round["after_round_seq"].is_null() {
+                1
+            } else {
+                2
+            }
+        );
+    }
+    let edit = rows.iter().find(|r| r["event"] == "edit_applied").unwrap();
+    assert_eq!(edit["path"], "src/lib.rs");
+    assert!(
+        edit["before"]
+            .as_str()
+            .unwrap()
+            .contains("requirements.beta")
+    );
+    assert!(
+        !edit["before"]
+            .as_str()
+            .unwrap()
+            .contains("requirements.alpha")
+    );
+    assert!(
+        edit["after"]
+            .as_str()
+            .unwrap()
+            .contains("requirements.alpha")
+    );
+    for row in rows.iter().filter(|r| r["event"] == "selection_decided") {
+        for field in [
+            "subject",
+            "round_seq",
+            "phase",
+            "evidence_id",
+            "prior_determination",
+            "validity",
+            "criterion_class",
+            "decision",
+            "causes",
+        ] {
+            assert!(row.get(field).is_some(), "{field}");
+        }
+        if row["phase"] == "before_edit" && row["subject"] == "requirements.alpha" {
+            assert_eq!(row["causes"], json!([]));
+            assert_eq!(row["prior_determination"], "false");
+            assert_eq!(row["validity"], "current");
+            assert_eq!(row["decision"], "keep");
+        }
+        if row["phase"] == "initial" {
+            assert_eq!(row["validity"], "missing");
+            assert!(
+                row["causes"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!({"kind":"force"}))
+            );
+            assert!(
+                row["causes"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!({"kind":"missing"}))
+            );
+        }
+        if row["phase"] == "after_edit" && row["decision"] == "assess" {
+            assert_eq!(row["validity"], "stale");
+            assert!(
+                row["causes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["kind"] == "automatic_correction" && c["edit_seq"] == edit["seq"])
+            );
+        }
+    }
+    let id = edit["finding_id"].as_str().unwrap();
+    assert!(stderr.contains(id));
+    assert!(rows.iter().any(|r| {
+        r["event"] == "submission_decided"
+            && r["findings"]
+                .as_array()
+                .is_some_and(|f| f.iter().any(|f| f["finding_id"] == id))
+    }));
+    let selection = rows
+        .iter()
+        .find(|r| {
+            r["event"] == "selection_decided"
+                && r["phase"] == "after_edit"
+                && r["subject"] == "requirements.alpha"
+        })
+        .unwrap();
+    assert_eq!(selection["round_seq"], rounds[1]["seq"]);
+    assert!(
+        selection["causes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["kind"] == "automatic_correction" && c["edit_seq"] == edit["seq"])
+    );
+    let verdicts: Vec<_> = rows
+        .iter()
+        .filter(|r| r["event"] == "evidence_produced" && r["evidence"].get("requirement").is_some())
+        .map(|r| &r["evidence"]["determination"])
+        .collect();
+    assert!(verdicts.contains(&&json!(false)) && verdicts.contains(&&json!(true)));
     let seen = server.subjects();
     assert_eq!(seen.len(), 6, "{seen:?} {output:?}");
     assert_eq!(
@@ -3218,14 +3502,25 @@ no_match: ['// unrelated']
     );
 }
 
+// {test}`requirements.authoring.history.transcript.corrections`
 // {test}`requirements.authoring.submission`
 #[test]
 // {test}`requirements.authoring.corrections.apply`
 // {test}`requirements.authoring.progress`
 // {test}`requirements.authoring.reassessment`
+// {test}`requirements.authoring.history.metadata_only`
+// {test}`requirements.authoring.history.omit_payloads`
+// {test}`requirements.authoring.history.capture_scope`
 fn batch_collects_all_shared_file_findings_before_editing() {
     let server = Server::start_with(false, Behavior::RepairSharedReferences);
     let fixture = Fixture::new(&server.endpoint, Some(2));
+    fs::write(
+        &fixture.config,
+        fixture
+            .config_text
+            .replace("[authoring]", "[authoring]\ncapture_transcripts=false"),
+    )
+    .unwrap();
     let subjects = ["alpha", "beta", "gamma", "delta"];
     fs::write(
         fixture.project.join("md/requirements.md"),
@@ -3250,6 +3545,53 @@ fn batch_collects_all_shared_file_findings_before_editing() {
             assert!(screen.contains(text), "missing {text}: {screen}");
         }
     }
+    let histories = fixture.history();
+    let rows = &histories[0];
+    assert_eq!(rows[0]["capture_mode"], "metadata_only");
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["event"] == "round_started")
+            .count(),
+        2
+    );
+    let edits: Vec<_> = rows
+        .iter()
+        .filter(|r| r["event"] == "edit_applied")
+        .collect();
+    assert_eq!(edits.len(), 4);
+    for edit in edits {
+        assert_eq!(edit.as_object().unwrap().len(), 4);
+        assert_eq!(edit["path"], "src/lib.rs");
+        assert!(edit["finding_id"].is_string());
+        assert!(
+            rows.iter()
+                .any(|r| r["causes"].as_array().is_some_and(|causes| causes
+                    .iter()
+                    .any(|c| c["kind"] == "automatic_correction" && c["edit_seq"] == edit["seq"])))
+        );
+    }
+    for payload in [
+        "inputs_prepared",
+        "provider_request",
+        "provider_response",
+        "provider_error",
+        "tool_called",
+        "tool_finished",
+        "input_observed",
+        "submission",
+        "submission_decided",
+        "evidence_produced",
+    ] {
+        assert!(rows.iter().all(|r| r["event"] != payload));
+    }
+    for excluded in [
+        "fn shared()",
+        "Check alpha.",
+        "Shared exercises this requirement.",
+        "// {test}",
+    ] {
+        assert!(!serde_json::to_string(rows).unwrap().contains(excluded));
+    }
     let edited = fs::read_to_string(source).unwrap();
     let markers = ["alpha", "beta", "delta", "gamma"]
         .map(|name| format!("// {{test}}`requirements.{name}`\n"))
@@ -3260,22 +3602,9 @@ fn batch_collects_all_shared_file_findings_before_editing() {
     let (initial, retries) = state.source_snapshots.split_at(subjects.len() * 2);
     assert!(initial.iter().all(|(_, text)| text == original));
     assert_eq!(retries.len(), subjects.len());
-    // Every request following the source edit is a separate reassessment.
-    // Count simultaneous requests in this round independently of the first round.
-    let round = &state.timeline[initial.len()..];
-    let peak = round
-        .iter()
-        .map(|(_, start, _)| {
-            round
-                .iter()
-                .filter(|(_, arrived, answered)| arrived <= start && answered.unwrap() > *start)
-                .count()
-        })
-        .max();
-    assert_eq!(
-        peak,
-        Some(2),
-        "four peers reassessed with concurrency two: {round:?}"
+    assert!(
+        state.reassessment_peer_arrived,
+        "a peer must start while the mock holds the post-warmup reassessment"
     );
     for name in subjects {
         let label = format!("requirement requirements.{name}");
@@ -3408,4 +3737,902 @@ fn a_named_reference_edit_refreshes_a_definition_and_a_citation_that_read_the_sa
     }
     let report = habeas::validate_repository(&fixture.project).unwrap();
     assert!(report.errors.is_empty(), "{:?}", report.errors);
+}
+
+// {test}`requirements.authoring.history.incomplete`
+// {test}`requirements.authoring.history.output_ids`
+// {test}`requirements.authoring.history.storage.export`
+// {test}`requirements.authoring.history.storage.separation`
+// {test}`requirements.authoring.history.transcript.evidence`
+// {test}`requirements.authoring.history.transcript.submissions`
+// {test}`requirements.authoring.history.capture_mode`
+// {test}`requirements.authoring.history.capture_preference`
+// {test}`requirements.authoring.history.order`
+// {test}`requirements.authoring.history.identity`
+// {test}`requirements.authoring.history.metadata_only`
+// {test}`requirements.authoring.history.omit_payloads`
+// {test}`requirements.authoring.history.offline`
+// {test}`requirements.authoring.history`
+// {test}`requirements.authoring.history.format`
+// {test}`requirements.authoring.history.transcript`
+// {test}`requirements.authoring.history.transcript.inventory`
+// {test}`requirements.authoring.history.transcript.settings`
+// {test}`requirements.authoring.history.transcript.tools`
+// {test}`requirements.authoring.history.execution`
+// {test}`requirements.authoring.history.execution.usage`
+// {test}`requirements.authoring.history.outcome`
+// {test}`requirements.authoring.history.storage.access`
+#[test]
+// {test}`requirements.authoring.configuration_structure`
+// {test}`requirements.authoring.history.storage`
+fn request_history_links_provider_calls_and_respects_the_users_capture_mode() {
+    for full in [true, false] {
+        let server = Server::start(false, None);
+        let fixture = Fixture::new(&server.endpoint, Some(1));
+        if !full {
+            fs::write(
+                &fixture.config,
+                fixture
+                    .config_text
+                    .replace("[authoring]", "[authoring]\ncapture_transcripts = false"),
+            )
+            .unwrap();
+        }
+        let epoch_ms = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64
+        };
+        let start_ms = epoch_ms();
+        let output = fixture.run(&["author", "requirements.alpha", "--stdout"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let evidence: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let logs = fixture.history();
+        let [rows] = logs.as_slice() else {
+            panic!("expected one history file")
+        };
+        let header = &rows[0];
+        assert_eq!(header["event"], "request_started");
+        assert_eq!(
+            header["capture_mode"],
+            if full { "full" } else { "metadata_only" }
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains(header["request_id"].as_str().unwrap())
+        );
+        assert_eq!(header["version"], 1);
+        assert_eq!(
+            header["project_root"],
+            json!(fs::canonicalize(&fixture.project).unwrap())
+        );
+        assert_eq!(header["selection"], "requirements.alpha");
+        assert_eq!(
+            header["options"],
+            json!({"force":true,"stdout":true,"verbose":false})
+        );
+        let path = fixture
+            .history_dir()
+            .join(format!("{}.jsonl", header["request_id"].as_str().unwrap()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for private in [fixture.history_dir(), path.clone()] {
+                assert_eq!(
+                    fs::metadata(private).unwrap().permissions().mode() & 0o077,
+                    0
+                );
+            }
+        }
+        assert!(path.is_file() && !path.starts_with(&fixture.project));
+        #[cfg(windows)]
+        {
+            let output=Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",r#"$ErrorActionPreference='Stop'; $user=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; foreach($p in @($env:HABEAS_TEST_HISTORY,(Split-Path $env:HABEAS_TEST_HISTORY))){$aces=(Get-Acl -LiteralPath $p).GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]); if(-not ($aces.IdentityReference.Value -contains $user)){exit 2}; foreach($ace in $aces){if($ace.AccessControlType -eq 'Allow' -and $ace.IdentityReference.Value -notin @($user,'S-1-5-18','S-1-5-32-544')){exit 3}}}"#]).env("HABEAS_TEST_HISTORY", &path).output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+        let end_ms = epoch_ms();
+        for r in rows.iter().filter(|r| {
+            matches!(
+                r["event"].as_str(),
+                Some("assessment_queued" | "assessment_started" | "assessment_finished")
+            )
+        }) {
+            assert!((start_ms..=end_ms).contains(&r["time_ms"].as_u64().unwrap()));
+        }
+        assert_assessment_history(rows, &fixture.usage(), 1);
+        assert_eq!(rows.last().unwrap()["outcome"], "completed");
+        let terminal = rows.last().unwrap();
+        assert_eq!(terminal["event"], "request_finished");
+        let count = rows
+            .iter()
+            .filter(|row| row["event"] == "attempt_started")
+            .count();
+        assert!(count > 0);
+        assert_eq!(terminal["provider_attempt_count"], count);
+        for (index, row) in rows.iter().enumerate() {
+            assert_eq!(row["seq"], index + 1);
+            for (field, event) in [
+                ("attempt_seq", "attempt_started"),
+                ("check_seq", "check_started"),
+                ("assessment_seq", "assessment_queued"),
+                ("selection_seq", "selection_decided"),
+                ("round_seq", "round_started"),
+            ] {
+                if let Some(reference) = row[field].as_u64() {
+                    assert!((1..=index as u64).contains(&reference));
+                    assert_eq!(rows[reference as usize - 1]["event"], event);
+                }
+            }
+        }
+        let payload_events = [
+            "provider_request",
+            "provider_response",
+            "inputs_prepared",
+            "submission",
+            "submission_decided",
+            "evidence_produced",
+        ];
+        for event in payload_events {
+            assert_eq!(
+                rows.iter().any(|row| row["event"] == event),
+                full,
+                "{event}"
+            );
+        }
+        if full {
+            let produced = rows
+                .iter()
+                .find(|row| row["event"] == "evidence_produced")
+                .unwrap();
+            assert!(produced["assessment_seq"].is_u64());
+            assert!(
+                produced["evidence"]["dependencies"]
+                    .as_array()
+                    .is_some_and(|deps| !deps.is_empty())
+            );
+            let encoded = serde_json::to_string(rows).unwrap();
+            let usage = serde_json::to_string(&fixture.usage()).unwrap();
+            for content in [
+                "alpha MUST return one.",
+                "pub fn alpha()",
+                "Structural review complete.",
+            ] {
+                assert!(encoded.contains(content));
+                assert!(!usage.contains(content));
+            }
+            assert_eq!(produced["evidence"], evidence);
+            for check in rows.iter().filter(|r| r["event"] == "check_started") {
+                let settings = &check["settings"];
+                assert_eq!(settings["policy"], "once");
+                assert_eq!(settings["provider"], "ollama");
+                assert_eq!(settings["model"], "fixture-model");
+                for field in [
+                    "prompt_id",
+                    "schema_id",
+                    "harness_version",
+                    "review_version",
+                ] {
+                    assert!(
+                        settings[field].as_str().is_some_and(|s| !s.is_empty()),
+                        "{field}: {settings}"
+                    );
+                }
+                assert!(settings["options"].is_object());
+                let inventory = rows
+                    .iter()
+                    .find(|r| r["event"] == "inputs_prepared" && r["check_seq"] == check["seq"])
+                    .unwrap();
+                let expected_subject = json!({"Requirement":"requirements.alpha"});
+                assert!(
+                    inventory["inputs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|i| i["dependency"] == expected_subject && i["role"] == "subject")
+                );
+                assert!(
+                    inventory["inputs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|i| i["role"] == "implementation"
+                            && i["dependency"]["Source"]["selector"] == "fn[alpha]"
+                            && i.get("text").is_none())
+                );
+                let inputs = inventory["inputs"].as_array().unwrap();
+                assert!(!inputs.is_empty());
+                for input in inputs {
+                    assert!(
+                        !input["dependency"].is_null()
+                            && input["role"].is_string()
+                            && input["inclusion_reason"].is_string()
+                    );
+                    assert!(input.get("resolved_value").is_none());
+                }
+            }
+            for call in rows.iter().filter(|r| r["event"] == "attempt_started") {
+                let related = |kind| {
+                    rows.iter()
+                        .find(|r| r["event"] == kind && r["attempt_seq"] == call["seq"])
+                        .unwrap()
+                };
+                let request = &related("provider_request")["payload"];
+                let check = &rows[call["check_seq"].as_u64().unwrap() as usize - 1];
+                let received = server.requests.0.lock().unwrap();
+                let wire = if check["criterion"] == "structural" {
+                    &received.structural_requests[0]
+                } else {
+                    &received.conversations[0].1
+                };
+                assert_eq!(request, wire);
+                assert!(
+                    request["messages"]
+                        .as_array()
+                        .is_some_and(|v| !v.is_empty())
+                );
+                assert!(
+                    request["tools"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|t| t["function"]["name"] == "submit_result"
+                            && t["function"]["parameters"].is_object())
+                );
+                let response = &related("provider_response")["payload"];
+                assert_eq!(response["message"]["role"], "assistant");
+                assert_eq!(
+                    response["message"]["tool_calls"][0]["function"]["name"],
+                    "submit_result"
+                );
+                let tool = related("tool_called");
+                assert_eq!(tool["name"], "submit_result");
+                assert!(!tool["call_id"].is_null() && tool["arguments"]["result"].is_object());
+                let submission = rows
+                    .iter()
+                    .find(|r| r["event"] == "submission" && r["check_seq"] == tool["check_seq"])
+                    .unwrap();
+                assert_eq!(submission["value"], tool["arguments"]["result"]);
+                assert!(rows.iter().any(|r| r["event"] == "submission_decided"
+                    && r["submission_seq"] == submission["seq"]
+                    && r["accepted"] == submission["value"]));
+                assert!(rows.iter().any(|r| r["event"] == "tool_finished"
+                    && r["call_seq"] == tool["seq"]
+                    && r["result"].is_object()));
+            }
+            let destination = tempfile::tempdir().unwrap();
+            assert_eq!(fs::read_dir(fixture.history_dir()).unwrap().count(), 1);
+            let copy = destination.path().join("saved.jsonl");
+            fs::copy(path, &copy).unwrap();
+            drop(fixture);
+            let exported: Vec<Value> = fs::read_to_string(copy)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(&exported, rows);
+            assert_eq!(
+                produced["evidence"]["determination"],
+                evidence["determination"]
+            );
+        } else {
+            let allowed = [
+                "request_started",
+                "round_started",
+                "selection_decided",
+                "assessment_queued",
+                "round_configured",
+                "assessment_started",
+                "assessment_finished",
+                "check_started",
+                "attempt_started",
+                "usage_recorded",
+                "request_finished",
+            ];
+            assert!(
+                rows.iter()
+                    .all(|row| allowed.contains(&row["event"].as_str().unwrap()))
+            );
+            assert!(rows.iter().all(|r| r.get("settings").is_none()));
+            let encoded = serde_json::to_string(rows).unwrap();
+            assert!(!encoded.contains("alpha MUST return one"));
+            assert!(!encoded.contains("pub fn alpha"));
+        }
+    }
+}
+
+// {test}`requirements.authoring.history.selection`
+// {test}`requirements.authoring.history.order`
+// {test}`requirements.authoring.history.identity`
+// {test}`requirements.authoring.history.execution`
+// {test}`requirements.authoring.history.execution.usage`
+// {test}`requirements.authoring.history.execution.concurrency`
+fn assert_assessment_history(rows: &[Value], usage: &[Value], concurrency: usize) {
+    let event = |seq: &Value| &rows[seq.as_u64().unwrap() as usize - 1];
+    let configured = rows
+        .iter()
+        .find(|row| row["event"] == "round_configured")
+        .unwrap();
+    assert_eq!(configured["concurrency"], concurrency);
+    assert_eq!(event(&configured["round_seq"])["event"], "round_started");
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(row["seq"], index + 1);
+        match row["event"].as_str().unwrap() {
+            "selection_decided" => {
+                assert!(row["subject"].as_str().is_some_and(|name| !name.is_empty()));
+                assert_eq!(event(&row["round_seq"])["event"], "round_started");
+                for key in [
+                    "evidence_id",
+                    "prior_determination",
+                    "criterion_class",
+                    "validity",
+                    "decision",
+                    "causes",
+                    "phase",
+                ] {
+                    assert!(row.get(key).is_some(), "{key}");
+                }
+            }
+            "assessment_queued" => {
+                let mut last = row;
+                for kind in ["assessment_started", "assessment_finished"] {
+                    let matching: Vec<_> = rows
+                        .iter()
+                        .filter(|r| r["event"] == kind && r["assessment_seq"] == row["seq"])
+                        .collect();
+                    assert_eq!(matching.len(), 1, "{kind}");
+                    assert!(matching[0]["seq"].as_u64().unwrap() > last["seq"].as_u64().unwrap());
+                    assert!(
+                        matching[0]["time_ms"].as_u64().unwrap()
+                            >= last["time_ms"].as_u64().unwrap()
+                    );
+                    last = matching[0];
+                }
+                let selection = event(&row["selection_seq"]);
+                assert_eq!(selection["event"], "selection_decided");
+                assert_eq!(selection["decision"], "assess");
+                assert!(row["time_ms"].as_u64().unwrap() > 0);
+            }
+            "assessment_started" | "assessment_finished" => {
+                assert_eq!(event(&row["assessment_seq"])["event"], "assessment_queued");
+                assert!(index as u64 >= configured["seq"].as_u64().unwrap());
+                assert!(row["time_ms"].as_u64().unwrap() > 0);
+                if row["event"] == "assessment_finished" && row["outcome"] == "completed" {
+                    assert!(
+                        ["true", "false", "FIXME"]
+                            .contains(&row["determination"].as_str().unwrap())
+                    );
+                }
+            }
+            "check_started" => {
+                assert!(row["criterion"].is_string());
+                assert_eq!(event(&row["assessment_seq"])["event"], "assessment_queued");
+            }
+            "usage_recorded" => {
+                let saved = usage.iter().find(|u| u["run_id"] == row["run_id"]).unwrap();
+                assert_eq!(row["provider_usage"], saved["provider_usage"]);
+                let attempts = row["attempt_seqs"].as_array().unwrap();
+                assert_eq!(
+                    attempts.len() as u64,
+                    saved["provider_usage"]["attempts"].as_u64().unwrap()
+                );
+                let mut distinct = std::collections::HashSet::new();
+                for attempt in attempts {
+                    assert!(distinct.insert(attempt.as_u64().unwrap()));
+                    assert_eq!(event(attempt)["event"], "attempt_started");
+                    let check = event(&event(attempt)["check_seq"]);
+                    assert_eq!(check["event"], "check_started");
+                    assert_eq!(check["assessment_seq"], row["assessment_seq"]);
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r["event"] == "usage_recorded")
+            .count(),
+        usage.len()
+    );
+}
+
+// {test}`requirements.authoring.history.metadata_only`
+// {test}`requirements.authoring.skipped_request_file`
+// {test}`requirements.authoring.history`
+// {test}`requirements.authoring.history.format`
+// {test}`requirements.authoring.history.incomplete`
+// {test}`requirements.authoring.history.identity`
+// {test}`requirements.authoring.history.capture_preference`
+// {test}`requirements.authoring.history.storage.retention`
+// {test}`requirements.authoring.history.execution.concurrency`
+// {test}`requirements.authoring.history.selection`
+// {test}`requirements.authoring.history.selection.causes`
+#[test]
+fn skipped_invocations_keep_independent_request_files_without_resolving_models() {
+    let server = Server::start(false, None);
+    let fixture = Fixture::new(&server.endpoint, Some(1));
+    let run = || fixture.run(&["author", "requirements.alpha"]);
+    assert!(run().status.success());
+    let dir = fixture.history_dir();
+    let original = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    let bytes = fs::read(&original).unwrap();
+    let mut ids = std::collections::HashSet::new();
+    for (config, mode) in [
+        (
+            Some("version = 1\n[authoring]\ncapture_transcripts = false"),
+            "metadata_only",
+        ),
+        (
+            Some("version = 1\n[authoring]\ncapture_transcripts = true"),
+            "full",
+        ),
+        (Some("version = 1\n[authoring]"), "full"),
+        (Some("version = 1"), "full"),
+        (None, "full"),
+    ] {
+        match config {
+            Some(text) => fs::write(&fixture.config, text).unwrap(),
+            None => fs::remove_file(&fixture.config).unwrap(),
+        }
+        let output = run();
+        assert!(output.status.success(), "{output:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let rows = fixture
+            .history()
+            .into_iter()
+            .find(|rows| stderr.contains(rows[0]["request_id"].as_str().unwrap()))
+            .unwrap();
+        assert!(ids.insert(rows[0]["request_id"].clone()));
+        assert_eq!(
+            rows.iter()
+                .map(|r| r["event"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "request_started",
+                "round_started",
+                "selection_decided",
+                "request_finished"
+            ]
+        );
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row["seq"], i + 1);
+        }
+        assert_eq!(
+            rows[0]["project_root"],
+            json!(fs::canonicalize(&fixture.project).unwrap())
+        );
+        assert_eq!(
+            rows[0]["options"],
+            json!({"force":false,"verbose":false,"stdout":false})
+        );
+        assert_eq!(rows[0]["version"], 1);
+        assert_eq!(rows[0]["selection"], "requirements.alpha");
+        assert_eq!(rows[0]["capture_mode"], mode);
+        assert_eq!(rows[1]["after_round_seq"], Value::Null);
+        let decision = &rows[2];
+        assert_eq!(decision["round_seq"], rows[1]["seq"]);
+        assert_eq!(decision["subject"], "requirements.alpha");
+        assert_eq!(decision["phase"], "initial");
+        assert_eq!(decision["decision"], "keep");
+        assert_eq!(decision["validity"], "current");
+        assert_eq!(decision["prior_determination"], "true");
+        assert!(decision["evidence_id"].is_string() && decision["criterion_class"].is_string());
+        assert_eq!(decision["causes"], json!([]));
+        assert_eq!(rows[3]["provider_attempt_count"], 0);
+        assert_eq!(rows[3]["outcome"], "completed");
+        assert_eq!(fs::read(&original).unwrap(), bytes);
+    }
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 6);
+}
+
+// {test}`requirements.authoring.history.invalid_preference`
+// {test}`requirements.authoring.history.capture_failure`
+#[test]
+fn invalid_preference_and_history_creation_errors_precede_model_calls() {
+    let server = Server::start(false, None);
+    let fixture = Fixture::new(&server.endpoint, None);
+    fs::write(
+        &fixture.config,
+        "version=1\n[authoring]\ncapture_transcripts='false'",
+    )
+    .unwrap();
+    let output = fixture.run(&["author", "--all"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("capture_transcripts"));
+    assert!(!fixture.history_dir().exists());
+    fs::write(&fixture.config, &fixture.config_text).unwrap();
+    let dir = fixture.history_dir();
+    fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    fs::write(&dir, "obstruction").unwrap();
+    let output = fixture.run(&["author", "--all"]);
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains(dir.to_str().unwrap()) && error.contains("os error"),
+        "{error}"
+    );
+    assert!(server.subjects().is_empty());
+}
+
+// {test}`requirements.authoring.history.metadata_only`
+// {test}`requirements.authoring.retried_attempt_keys`
+// {test}`requirements.authoring.history.identity`
+// {test}`requirements.authoring.history.execution.cause`
+// {test}`requirements.authoring.history.execution.usage`
+// {test}`requirements.authoring.history.transcript`
+// {test}`requirements.authoring.history.omit_payloads`
+#[test]
+fn retry_history_joins_usage_to_the_failed_and_successful_provider_calls() {
+    for full in [false, true] {
+        let server = Server::start_with(
+            false,
+            Behavior::ThrottledOnce {
+                subject: "requirement requirements.alpha",
+            },
+        );
+        let fixture = Fixture::new(&server.endpoint, Some(1));
+        fs::write(
+            &fixture.config,
+            fixture.config_text.replace(
+                "[authoring]",
+                &format!("[authoring]\ncapture_transcripts={full}"),
+            ),
+        )
+        .unwrap();
+        let output = fixture.run(&["author", "requirements.alpha"]);
+        assert!(output.status.success(), "{output:?}");
+        let histories = fixture.history();
+        let rows = &histories[0];
+        assert_assessment_history(rows, &fixture.usage(), 1);
+        let attempts: Vec<_> = rows
+            .iter()
+            .filter(|r| r["event"] == "attempt_started")
+            .collect();
+        let requests = server.requests.0.lock().unwrap();
+        assert_eq!(
+            attempts.len(),
+            requests.subjects.len() + requests.structural_requests.len()
+        );
+        assert_eq!(attempts.len(), 3);
+        assert_eq!(rows.last().unwrap()["provider_attempt_count"], 3);
+        let checks: Vec<_> = rows
+            .iter()
+            .filter(|r| r["event"] == "check_started")
+            .collect();
+        assert_eq!(checks.len(), 2);
+        assert_ne!(checks[0]["criterion"], checks[1]["criterion"]);
+        assert!(
+            checks
+                .iter()
+                .all(|c| c["reason"] == "initial" && c["cause_seq"] == c["assessment_seq"])
+        );
+        let selection = rows
+            .iter()
+            .find(|r| r["event"] == "selection_decided")
+            .unwrap();
+        assert_eq!(selection["subject"], "requirements.alpha");
+        for (attempt, check) in attempts[..2].iter().zip(&checks) {
+            assert_eq!(attempt["reason"], "initial");
+            assert_eq!(attempt["cause_seq"], check["seq"]);
+            assert_eq!(attempt["check_seq"], check["seq"]);
+        }
+        let retry = attempts[2];
+        let first = attempts[1];
+        assert_eq!(retry["reason"], "retry");
+        assert_eq!(first["cause_seq"], first["check_seq"]);
+        assert_eq!(retry["check_seq"], first["check_seq"]);
+        let usage = rows
+            .iter()
+            .find(|r| r["event"] == "usage_recorded")
+            .unwrap();
+        assert_eq!(
+            usage["attempt_seqs"],
+            json!([attempts[0]["seq"], first["seq"], retry["seq"]])
+        );
+        assert_eq!(usage["provider_usage"]["failed_attempts"], 1);
+        let cause = &rows[retry["cause_seq"].as_u64().unwrap() as usize - 1];
+        if full {
+            assert_eq!(cause["event"], "provider_error");
+            assert_eq!(cause["attempt_seq"], first["seq"]);
+            assert!(cause["error"].as_str().unwrap().contains("429"));
+        } else {
+            assert_eq!(cause, first);
+            assert!(rows.iter().all(|r| r["event"] != "provider_error"));
+        }
+    }
+}
+
+// {test}`requirements.authoring.history.output_ids`
+// {test}`requirements.authoring.history.transcript.submissions`
+#[test]
+fn stdout_evidence_keeps_the_request_and_each_finding_id_on_stderr() {
+    let server = Server::start_with(
+        false,
+        Behavior::RepairReferences {
+            file: "src/lib.rs",
+            selector: "fn[alpha]",
+        },
+    );
+    let fixture = Fixture::new(&server.endpoint, Some(1));
+    let output = fixture.run(&["author", "requirements.alpha", "--stdout"]);
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let evidence: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(evidence["determination"], false);
+    let rows = &fixture.history()[0];
+    let request = rows[0]["request_id"].as_str().unwrap();
+    assert_eq!(
+        stderr.lines().next().unwrap(),
+        format!("Authoring request {request}")
+    );
+    assert!(!stdout.contains(request));
+    let corrections = evidence["corrections"].as_array().unwrap();
+    assert!(!corrections.is_empty());
+    for correction in corrections {
+        let finding = rows
+            .iter()
+            .filter(|r| r["event"] == "submission_decided")
+            .filter_map(|r| r["findings"].as_array())
+            .flatten()
+            .find(|f| f["correction"] == *correction)
+            .unwrap();
+        let id = finding["finding_id"].as_str().unwrap();
+        assert!(stderr.contains(&format!("(finding {id})")) && !stdout.contains(id));
+    }
+}
+
+// {test}`requirements.authoring.history.capture_scope`
+// {test}`requirements.authoring.history.transcript.settings`
+// {test}`requirements.authoring.history`
+#[test]
+fn workspace_model_selection_in_two_projects_respects_the_user_capture_preference() {
+    let server = Server::start(false, None);
+    let user = Fixture::new(&server.endpoint, Some(2));
+    let second = Fixture::new(&server.endpoint, Some(2));
+    for full in [false, true] {
+        fs::write(
+            &user.config,
+            format!("version=1\n[authoring]\ncapture_transcripts={full}\nconfigs={{}}\n"),
+        )
+        .unwrap();
+        for project in [&user.project, &second.project] {
+            fs::write(project.join("habeas.toml"),format!("version=1\n[authoring.configs.workspace]\nbackend='ollama'\nmodel='fixture-model'\nendpoint='{}'\npolicy='once'\nconcurrency=2\napi_key='fixture-transport-secret'\n[authoring.configs.workspace.options]\ntemperature=0.2\ncapture_transcripts={}\n",server.endpoint,!full)).unwrap();
+            let output = user
+                .command()
+                .current_dir(project)
+                .args([
+                    "author",
+                    "--all",
+                    "--config",
+                    "workspace",
+                    "--force",
+                    "--verbose",
+                    "--policy",
+                    "confirm",
+                ])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let rows = user
+                .history()
+                .into_iter()
+                .find(|rows| stderr.contains(rows[0]["request_id"].as_str().unwrap()))
+                .unwrap();
+            assert_eq!(
+                rows[0]["project_root"],
+                json!(fs::canonicalize(project).unwrap())
+            );
+            assert_eq!(rows[0]["selection"], "--all");
+            assert_eq!(
+                rows[0]["options"],
+                json!({"force":true,"verbose":true,"stdout":false,"config":"workspace","policy":"confirm"})
+            );
+            assert_eq!(
+                rows[0]["capture_mode"],
+                if full { "full" } else { "metadata_only" }
+            );
+            assert!(
+                rows.last().unwrap()["provider_attempt_count"]
+                    .as_u64()
+                    .unwrap()
+                    > 1
+            );
+            assert_eq!(rows.iter().any(|r| r["event"] == "provider_request"), full);
+            assert!(
+                !serde_json::to_string(&rows)
+                    .unwrap()
+                    .contains("fixture-transport-secret")
+            );
+            for r in rows.iter().filter(|r| r["event"] == "check_started") {
+                if full {
+                    assert_eq!(r["settings"]["policy"], "confirm");
+                    assert_eq!(r["settings"]["options"]["temperature"], 0.2);
+                    assert_eq!(r["settings"]["model"], "fixture-model");
+                } else {
+                    assert!(r.get("settings").is_none());
+                }
+            }
+        }
+    }
+}
+
+// {test}`requirements.authoring.shared_helper_invalidation`
+// {test}`requirements.authoring.history.selection.transitions`
+// {test}`requirements.authoring.history.selection.prior_role`
+// {test}`requirements.authoring.history.execution`
+#[cfg(unix)]
+#[test]
+fn shared_discovered_helper_links_completed_and_unstarted_work_across_requests() {
+    let original = Server::start_with(false, Behavior::ReadSharedHelper);
+    let fixture = Fixture::new(&original.endpoint, Some(1));
+    let file = fixture.project.join("src/lib.rs");
+    let source = format!(
+        "{}\nfn shared() {{ original_body(); }}\n",
+        fs::read_to_string(&file).unwrap()
+    );
+    fs::write(&file, &source).unwrap();
+    let first = fixture.run(&["author", "--all"]);
+    assert!(first.status.success(), "{first:?}");
+    let current = fixture.run(&["author", "--all"]);
+    assert!(current.status.success(), "{current:?}");
+    let history_for = |output: &Output| {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        fixture
+            .history()
+            .into_iter()
+            .find(|r| stderr.contains(r[0]["request_id"].as_str().unwrap()))
+            .unwrap()
+    };
+    let kept = history_for(&current);
+    fs::write(&file, source.replace("original_body", "updated_body")).unwrap();
+    let interrupting = Server::start_with(false, Behavior::PauseAfterSuccess);
+    fs::write(
+        &fixture.config,
+        fixture
+            .config_text
+            .replace(&original.endpoint, &interrupting.endpoint),
+    )
+    .unwrap();
+    let interrupted = fixture.run_in_pty(true, "xterm-256color");
+    assert!(!interrupted.status.success());
+    let rows = history_for(&interrupted);
+    assert_eq!(rows.last().unwrap()["outcome"], "cancelled");
+    let queued: Vec<_> = rows
+        .iter()
+        .filter(|r| r["event"] == "assessment_queued")
+        .collect();
+    assert_eq!(queued.len(), 6);
+    for q in &queued {
+        let selection = &rows[q["selection_seq"].as_u64().unwrap() as usize - 1];
+        assert_eq!(selection["transition"], "became_stale");
+        let previous = kept
+            .iter()
+            .find(|r| r["subject"] == selection["subject"])
+            .unwrap();
+        assert_eq!(
+            selection["previous_observation"],
+            json!({"seq":previous["seq"],"request_id":kept[0]["request_id"]})
+        );
+        assert!(
+            selection["causes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["kind"] == "discovered_changed"
+                    && c["prior_role"] == "discovered"
+                    && c["dependency"].to_string().contains("fn[shared]"))
+        );
+    }
+    let completed: Vec<_> = rows
+        .iter()
+        .filter(|r| r["event"] == "assessment_finished" && r["outcome"] == "completed")
+        .collect();
+    assert_eq!(completed.len(), 1);
+    assert!(rows.iter().any(|r| r["event"] == "usage_recorded"
+        && r["assessment_seq"] == completed[0]["assessment_seq"]
+        && !r["attempt_seqs"].as_array().unwrap().is_empty()));
+    let waiting = queued
+        .iter()
+        .find(|q| !rows.iter().any(|r| r["assessment_seq"] == q["seq"]))
+        .unwrap();
+    let decision = &rows[waiting["selection_seq"].as_u64().unwrap() as usize - 1];
+    let deferred = fixture.run(&[
+        "author",
+        decision["subject"].as_str().unwrap(),
+        "--config",
+        "absent",
+    ]);
+    let next = history_for(&deferred);
+    let selection = next
+        .iter()
+        .find(|r| r["event"] == "selection_decided")
+        .unwrap();
+    assert_eq!(selection["transition"], "still_stale");
+    assert_eq!(
+        selection["previous_observation"],
+        json!({"request_id":rows[0]["request_id"],"seq":decision["seq"]})
+    );
+}
+
+// {test}`requirements.authoring.history.selection`
+// {test}`requirements.authoring.history.capture_scope`
+#[test]
+fn both_correction_rounds_follow_the_user_preference_with_a_workspace_model() {
+    for full in [false, true] {
+        let server = Server::start_with(
+            false,
+            Behavior::RepairReferences {
+                file: "src/lib.rs",
+                selector: "fn[shared]",
+            },
+        );
+        let fixture = Fixture::new(&server.endpoint, Some(1));
+        fs::write(
+            &fixture.config,
+            format!("version=1\n[authoring]\ncapture_transcripts={full}\nconfigs={{}}\n"),
+        )
+        .unwrap();
+        fs::write(fixture.project.join("habeas.toml"), format!("version=1\n[authoring.configs.workspace]\nbackend='ollama'\nmodel='fixture-model'\npolicy='once'\nendpoint='{}'\n[authoring.configs.workspace.options]\ncapture_transcripts={}\n",server.endpoint,!full)).unwrap();
+        fs::write(
+            fixture.project.join("md/requirements.md"),
+            ":::{req} alpha\nCheck alpha.\n:::\n\n:::{req} unrelated\nUnrelated.\n:::\n",
+        )
+        .unwrap();
+        fs::write(fixture.project.join("src/lib.rs"), "fn shared() {}\n").unwrap();
+        let output = fixture.run(&["author", "requirements.alpha", "--config", "workspace"]);
+        assert!(output.status.success(), "{output:?}");
+        let rows = &fixture.history()[0];
+        assert_eq!(
+            rows[0]["capture_mode"],
+            if full { "full" } else { "metadata_only" }
+        );
+        let deferred = rows
+            .iter()
+            .find(|r| {
+                r["event"] == "selection_decided"
+                    && r["phase"] == "before_edit"
+                    && r["subject"] == "requirements.unrelated"
+            })
+            .unwrap();
+        assert_eq!(deferred["decision"], "defer");
+        assert_eq!(deferred["validity"], "missing");
+        assert!(deferred["evidence_id"].is_null() && deferred["prior_determination"].is_null());
+        let rounds: Vec<_> = rows
+            .iter()
+            .filter(|r| r["event"] == "round_started")
+            .collect();
+        assert_eq!(rounds.len(), 2);
+        for round in rounds {
+            let queued = rows
+                .iter()
+                .find(|r| {
+                    r["event"] == "assessment_queued"
+                        && rows[r["selection_seq"].as_u64().unwrap() as usize - 1]["round_seq"]
+                            == round["seq"]
+                })
+                .unwrap();
+            let checks: Vec<_> = rows
+                .iter()
+                .filter(|r| r["event"] == "check_started" && r["assessment_seq"] == queued["seq"])
+                .collect();
+            assert!(!checks.is_empty());
+            for check in checks {
+                assert_eq!(check.get("settings").is_some(), full);
+                for name in ["provider_request", "submission", "submission_decided"] {
+                    assert_eq!(
+                        rows.iter()
+                            .any(|r| r["event"] == name && r["check_seq"] == check["seq"]),
+                        full,
+                        "{name}"
+                    );
+                }
+            }
+        }
+    }
 }

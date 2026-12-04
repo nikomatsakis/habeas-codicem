@@ -157,6 +157,16 @@ impl<N: Clone, L: Clone> Pages<N, L> {
         unreachable!("an empty search still has a first page")
     }
 
+    pub(super) fn search_dependencies(&self, search: &Value, tag: &Value) -> &[Dependency<N, L>] {
+        search
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .and_then(|id| self.searches.get(&id))
+            .and_then(|page| page.entries.get(tag.as_str()?))
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
     pub(super) fn outstanding(&self) -> Vec<String> {
         self.searches
             .iter()

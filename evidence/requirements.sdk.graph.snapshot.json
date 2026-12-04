@@ -1,7 +1,7 @@
 {
   "requirement": "For node reads, the SDK constructs a `Snapshot` from\nthe contents returned by `Domain::node_content` and their\n`NodeContents::fingerprint` under\n{cite}`requirements.sdk.graph.node_content.fingerprint`, without another read.\n\n```rust,ignore\n#[non_exhaustive]\npub struct Snapshot<T> {\n    pub content: T,\n    pub fingerprint: Fingerprint,\n}\n\nimpl<T> Snapshot<T> {\n    pub fn new(content: T, fingerprint: Fingerprint) -> Self;\n}\n```\n\nTrait implementations\n\n```rust,ignore\nimpl<T: Clone> Clone for Snapshot<T>;\nimpl<T: Debug> Debug for Snapshot<T>;\n```",
   "determination": true,
-  "rationale": "structural: The snapshot requirement's structural clauses are the `Snapshot<T>` type (`#[non_exhaustive]`, public `content: T` and `fingerprint: Fingerprint`), `Snapshot::new(content, fingerprint)`, the `Clone` (T: Clone) and `Debug` (T: Debug) impls, and construction from `node_content` plus its `fingerprint()` without another read. All of these are covered by the supplied roots.\n\n- `crates/trust-but-verify/src/graph.rs#struct[Snapshot]` declares the `#[non_exhaustive]` struct with the two public fields. `#[derive(Clone, Debug)]` yields the `T: Clone` and `T: Debug` bounds the text requires. If the fields were private or differently typed, or the derives were missing, the type would violate the declared shape.\n- `crates/trust-but-verify/src/graph.rs#impl[Snapshot<T>]/fn[new]` is the prescribed constructor, with the prescribed signature, and it stores both arguments.\n- `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d, D>]#2/fn[prepare_read]` is the node-read path. It calls `self.graph.node_content(node)` once, takes `content.fingerprint()` from the retained contents, and builds the `Snapshot`. It makes no second read. An implementation that re-read the resource to compute the fingerprint would violate \"without another read\".\n\nA search of the crate found no other `Snapshot` construction in non-test code. The other `.fingerprint()` uses are test assertions or `project_sources` dependency building, so they need no marker.\n\nbehavioral: The tests cover every observable obligation of `requirements.sdk.graph.snapshot`.\n\nI worked from the supplied test sources. I did not read the implementation.\n\n**Obligations**\n- A node read builds a `Snapshot` from the contents `Domain::node_content` returned.\n- The snapshot's fingerprint is `NodeContents::fingerprint` of those contents.\n- Building it takes no further read.\n- `Snapshot` has public `content` and `fingerprint` fields and a `Snapshot::new(content, fingerprint)` constructor.\n- The `Clone` and `Debug` implementations are derive-style trait implementations. They carry no behavior of their own, so they need no behavioral test.\n\n**Evidence**\n- The snapshot and fingerprint come from the read contents:\n  - `crates/trust-but-verify/src/graph/validation_tests.rs#fn[direct_reads_return_complete_unicode_contents_and_snapshots]` checks `read_snapshot`. It asserts that `snapshot.content.format()` equals the original, that `snapshot.fingerprint` equals `fp(original)`, and that the recorded dependency is `Dependency::Node(.., fp(original))`. It covers an empty string and a long multi-byte Unicode string.\n  - After the underlying content is replaced, the retained contents and snapshot still show the original content.\n  - `crates/trust-but-verify/tests/contracts.rs#fn[identities_remain_stable_and_fingerprinting_uses_the_supplied_snapshot]` asserts `snapshot.content.fingerprint() == snapshot.fingerprint` and `snapshot.fingerprint.value == \"before\"`. It does this after the source changed to \"after\", which shows the fingerprint was not recomputed from fresh state.\n- No extra read:\n  - `crates/trust-but-verify/src/graph/validation_tests.rs#fn[snapshots_record_exact_reads_and_retain_distinct_versions]` asserts the exact read log `[1,1,1,2]` for the direct node read, `read`, `read_snapshot`, `read` and a failed read of node 2. That is one domain read per call.\n  - `direct_reads_return_complete_unicode_contents_and_snapshots` asserts reads `[1,1]` for one `read_snapshot` and one `read`.\n  - `identities_remain_stable_and_fingerprinting_uses_the_supplied_snapshot` asserts reads `[1]`.\n  - The same snapshot test also shows distinct versions are retained: the dependencies `fp(\"before\")` and `fp(\"after\")` stay distinct.\n- Agent-driven node reads:\n  - `crates/trust-but-verify/src/agent/tests.rs#fn[graph_tools_record_delivered_snapshots_and_prepared_pages_do_not_record_delivery]` checks the delivered `read_node` dependency fingerprint.\n  - `explicit_insertions_preserve_order_repetition_and_selection_snapshots` checks the per-read node fingerprints for `contents_of_current_node` and successor insertions.\n- Constructor and fields:\n  - `crates/trust-but-verify/tests/contracts.rs#fn[callers_can_pair_content_with_its_fingerprint]` builds a snapshot with `Snapshot::new` and asserts both public fields.\n- Real domain:\n  - `src/sdk.rs#mod[tests]/fn[requirement_edges_and_input_freshness_use_the_sdk]` checks fingerprints from `HabeasDomain::node_content` against the read contents.\n  - It shows a retained content's fingerprint does not change when the files change afterwards.\n\nNo behavioral gap remains.",
+  "rationale": "structural: I retain the previous judgment. The only change is to the consulted context `crates/trust-but-verify/src/agent/tools.rs#impl[SessionTools<'a, D>]/fn[read_node]`. It consumes the snapshot path and is not structural evidence. None of the old premises depends on its body.\n\n- `crates/trust-but-verify/src/graph.rs#struct[Snapshot]` is still `#[derive(Clone, Debug)]` and `#[non_exhaustive]`. It still has public `content` and `fingerprint` fields.\n- `crates/trust-but-verify/src/graph.rs#impl[Snapshot<T>]/fn[new]` still has the prescribed signature and stores both arguments.\n- `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d, D>]#2/fn[prepare_read]` still calls `self.graph.node_content(node)` once. It then takes `content.fingerprint()` from the retained contents and builds the `Snapshot`, with no second read.\n\nI re-read the current `read_node`. It gets its snapshot only from `inspection.prepare_read(&node)`. It then uses `snapshot.content.format()` and `snapshot.fingerprint`, and builds `Dependency::Node(node, snapshot.fingerprint)`. It does not construct a `Snapshot` itself and does not re-read the node to compute a fingerprint. So the \"without another read\" premise is unaffected, and the node-read path still goes through `prepare_read`.\n\nA search found no other node-read `Snapshot` constructor. `prepare_edges` builds an edge snapshot, not a node read. The `Snapshot` struct in `outline/contents.rs` is unrelated.\n\nbehavioral: The earlier judgment stands. The only changed input is the consulted helper `crates/trust-but-verify/src/agent/tools.rs#impl[SessionTools<'a, D>]/fn[read_node]`. The old rationale used it only for the agent-driven node-read path. Its premise was that the delivered `read_node` dependency carries the fingerprint of the contents the domain returned, with no second read.\n\nI read the current body, and it still supports that premise. It makes one `inspection.prepare_read(&node)` call, which yields a `snapshot`. The delivered text comes from `snapshot.content.format()`. The observation is `Dependency::Node(node, snapshot.fingerprint)`, so the fingerprint is the snapshot's own and is not recomputed. The body makes no other graph read of the node. Its other work is source-outline metadata and child entries, which apply only when a project address exists, and telemetry when `telemetry::full()` is set. Neither changes how the snapshot or its fingerprint is built.\n\nThe attached tests the old rationale relied on still match this behaviour:\n- `crates/trust-but-verify/src/agent/tests.rs#fn[graph_tools_record_delivered_snapshots_and_prepared_pages_do_not_record_delivery]` asserts that the delivered `Dependency::Node` fingerprint value equals the content read (`\"x\"` repeated 18000 times).\n- `crates/trust-but-verify/src/graph/validation_tests.rs#fn[explicit_insertions_preserve_order_repetition_and_selection_snapshots]` checks the per-read node fingerprints.\n\nThe remaining evidence does not depend on this helper and is unchanged. These tests still support the same conclusions, so I found no new gap:\n- `crates/trust-but-verify/src/graph/validation_tests.rs#fn[snapshots_record_exact_reads_and_retain_distinct_versions]`\n- `crates/trust-but-verify/src/graph/validation_tests.rs#fn[direct_reads_return_complete_unicode_contents_and_snapshots]`\n- `crates/trust-but-verify/tests/contracts.rs#fn[callers_can_pair_content_with_its_fingerprint]`\n- `crates/trust-but-verify/tests/contracts.rs#fn[identities_remain_stable_and_fingerprinting_uses_the_supplied_snapshot]`\n- `src/sdk.rs#mod[tests]/fn[requirement_edges_and_input_freshness_use_the_sdk]`\n\nThe requirement text for `requirements.sdk.graph.snapshot` and `requirements.sdk.graph.node_content.fingerprint` is unchanged as far as I can tell, so the old conclusion holds.",
   "references": "7290db95d15a52ae13670066a583d7a4ca63a120b6edb8d7acf9e507dcd96fe7",
   "inputs": [
     {
@@ -99,6 +99,16 @@
       ]
     },
     {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[SessionTools<'a,%20D>]/fn[read_node]",
+      "hash": "d53ccc3ba8adcac1232381ac7d8ad4d6a0a52fa3d30d1a0228cb76b4a3d01cad"
+    },
+    {
+      "file": "crates/trust-but-verify/src/procedure.rs",
+      "item": "impl[ValidationContext<'d,%20D>]#2/fn[prepare_edges]",
+      "hash": "917017f2c36bc75e21c8a5e20623856ae658a3d2fc0bb20fa3c424a66ff37dc7"
+    },
+    {
       "file": "crates/trust-but-verify/src/agent/tests.rs",
       "item": "fn[agent_edge_tools_record_selections_without_validating_targets]",
       "hash": "b6a97104378322ec71f0706145d948cd08299ea50133f0316b1795f099e9aa2c"
@@ -142,25 +152,168 @@
       "file": "crates/trust-but-verify/tests/public_api.rs",
       "item": "fn[public_exports_match_the_appendix]",
       "hash": "7a019a6e7509f79f88f9b158a50877f9ba6ac4b7df7244881ae8457b64b71d0b"
-    },
-    {
-      "file": "crates/trust-but-verify/src/procedure.rs",
-      "item": "impl[ValidationContext<'d,%20D>]#2/fn[read_snapshot]",
-      "hash": "5e3efe54a48c8f95e29eb184caacad03019678d83ccf4910bcd1f67c52801b00"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/tools.rs",
-      "item": "impl[SessionTools<'a,%20D>]/fn[read_node]",
-      "hash": "b999a065ceea7b75779e70f0347809fab9efa09b0276baa458269181e26f94cb"
-    },
-    {
-      "file": "crates/trust-but-verify/src/graph.rs",
-      "item": "impl[Snapshot<T>]",
-      "hash": "f005de92aa3d66c7efa5b63abe5ae8bfe58d2bdcd115dd820d8b62d0d49174a8"
     }
   ],
-  "format_version": 3,
-  "review_version": "habeas-review-v1",
+  "review_context": {
+    "attachments": [
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "struct[Snapshot]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Snapshot<T>]/fn[new]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[prepare_read]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "fn[agent_edge_tools_record_selections_without_validating_targets]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "fn[graph_tools_record_delivered_snapshots_and_prepared_pages_do_not_record_delivery]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "fn[snapshots_record_exact_reads_and_retain_distinct_versions]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "fn[explicit_insertions_preserve_order_repetition_and_selection_snapshots]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "fn[direct_reads_return_complete_unicode_contents_and_snapshots]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "fn[callers_can_pair_content_with_its_fingerprint]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "fn[identities_remain_stable_and_fingerprinting_uses_the_supplied_snapshot]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/sdk.rs"
+            },
+            "selector": "mod[tests]/fn[requirement_edges_and_input_freshness_use_the_sdk]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/public_api.rs"
+            },
+            "selector": "fn[public_exports_match_the_appendix]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "structural": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "I retain the previous judgment. The only change is to the consulted context `crates/trust-but-verify/src/agent/tools.rs#impl[SessionTools<'a, D>]/fn[read_node]`. It consumes the snapshot path and is not structural evidence. None of the old premises depends on its body.\n\n- `crates/trust-but-verify/src/graph.rs#struct[Snapshot]` is still `#[derive(Clone, Debug)]` and `#[non_exhaustive]`. It still has public `content` and `fingerprint` fields.\n- `crates/trust-but-verify/src/graph.rs#impl[Snapshot<T>]/fn[new]` still has the prescribed signature and stores both arguments.\n- `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d, D>]#2/fn[prepare_read]` still calls `self.graph.node_content(node)` once. It then takes `content.fingerprint()` from the retained contents and builds the `Snapshot`, with no second read.\n\nI re-read the current `read_node`. It gets its snapshot only from `inspection.prepare_read(&node)`. It then uses `snapshot.content.format()` and `snapshot.fingerprint`, and builds `Dependency::Node(node, snapshot.fingerprint)`. It does not construct a `Snapshot` itself and does not re-read the node to compute a fingerprint. So the \"without another read\" premise is unaffected, and the node-read path still goes through `prepare_read`.\n\nA search found no other node-read `Snapshot` constructor. `prepare_edges` builds an edge snapshot, not a node read. The `Snapshot` struct in `outline/contents.rs` is unrelated."
+      },
+      "behavioral": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "The earlier judgment stands. The only changed input is the consulted helper `crates/trust-but-verify/src/agent/tools.rs#impl[SessionTools<'a, D>]/fn[read_node]`. The old rationale used it only for the agent-driven node-read path. Its premise was that the delivered `read_node` dependency carries the fingerprint of the contents the domain returned, with no second read.\n\nI read the current body, and it still supports that premise. It makes one `inspection.prepare_read(&node)` call, which yields a `snapshot`. The delivered text comes from `snapshot.content.format()`. The observation is `Dependency::Node(node, snapshot.fingerprint)`, so the fingerprint is the snapshot's own and is not recomputed. The body makes no other graph read of the node. Its other work is source-outline metadata and child entries, which apply only when a project address exists, and telemetry when `telemetry::full()` is set. Neither changes how the snapshot or its fingerprint is built.\n\nThe attached tests the old rationale relied on still match this behaviour:\n- `crates/trust-but-verify/src/agent/tests.rs#fn[graph_tools_record_delivered_snapshots_and_prepared_pages_do_not_record_delivery]` asserts that the delivered `Dependency::Node` fingerprint value equals the content read (`\"x\"` repeated 18000 times).\n- `crates/trust-but-verify/src/graph/validation_tests.rs#fn[explicit_insertions_preserve_order_repetition_and_selection_snapshots]` checks the per-read node fingerprints.\n\nThe remaining evidence does not depend on this helper and is unchanged. These tests still support the same conclusions, so I found no new gap:\n- `crates/trust-but-verify/src/graph/validation_tests.rs#fn[snapshots_record_exact_reads_and_retain_distinct_versions]`\n- `crates/trust-but-verify/src/graph/validation_tests.rs#fn[direct_reads_return_complete_unicode_contents_and_snapshots]`\n- `crates/trust-but-verify/tests/contracts.rs#fn[callers_can_pair_content_with_its_fingerprint]`\n- `crates/trust-but-verify/tests/contracts.rs#fn[identities_remain_stable_and_fingerprinting_uses_the_supplied_snapshot]`\n- `src/sdk.rs#mod[tests]/fn[requirement_edges_and_input_freshness_use_the_sdk]`\n\nThe requirement text for `requirements.sdk.graph.snapshot` and `requirements.sdk.graph.node_content.fingerprint` is unchanged as far as I can tell, so the old conclusion holds."
+      }
+    }
+  },
   "dependencies": [
     {
       "Node": [
@@ -254,6 +407,40 @@
         {
           "scheme": "habeas-input-v1",
           "value": "9fcff1854eb767707b8efdb4a3a1edb436b8e6992cf8da3f4ccfc486672a1cdd"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[SessionTools<'a,%20D>]/fn[read_node]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "d53ccc3ba8adcac1232381ac7d8ad4d6a0a52fa3d30d1a0228cb76b4a3d01cad"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[prepare_edges]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "917017f2c36bc75e21c8a5e20623856ae658a3d2fc0bb20fa3c424a66ff37dc7"
         }
       ]
     },
@@ -409,61 +596,12 @@
           "value": "7a019a6e7509f79f88f9b158a50877f9ba6ac4b7df7244881ae8457b64b71d0b"
         }
       ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/procedure.rs"
-            },
-            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[read_snapshot]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "5e3efe54a48c8f95e29eb184caacad03019678d83ccf4910bcd1f67c52801b00"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/tools.rs"
-            },
-            "selector": "impl[SessionTools<'a,%20D>]/fn[read_node]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "b999a065ceea7b75779e70f0347809fab9efa09b0276baa458269181e26f94cb"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/graph.rs"
-            },
-            "selector": "impl[Snapshot<T>]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "b2c440ccb85b681b462a9518b81a17e2bb272dabadcc47894def6b047362200b"
-        }
-      ]
     }
   ],
+  "format_version": 3,
+  "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "6dbff3672e1130dbcc5897847f343dde1b4539ba26da620b0503f9a99f168578",
-    "behavioral": "0beae5721132b0d9317c01890da3207b8f35e54397da7fc68990592076ed5ce8"
+    "structural": "b5678cbe08037ee5695e5c3d71d42d8afc638f92e91d0fdafb7c2ee8c02699a3",
+    "behavioral": "ffa6aee2c14287b9041361d8a2f461b61eb114ca5b95a2d18f5fb5ce05195c33"
   }
 }

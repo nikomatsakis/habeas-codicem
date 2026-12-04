@@ -1,7 +1,7 @@
 {
   "requirement": "So that concurrent assessments find their system prompt cached under\n{cite}`requirements.authoring.cache_checkpoints`, a batch MUST start one\nassessment of each kind it contains before any other of that kind, and start the\nothers once its first conversation with a provider attempt finishes, including a failed conversation.",
   "determination": true,
-  "rationale": "structural: `requirements.authoring.cache_warmup` has no structural obligation, so it needs no implementation root. Its clauses say only what a batch must do and in what order:\n- \"a batch MUST start one assessment of each kind it contains before any other of that kind\" is a scheduling order.\n- \"start the others once its first conversation with a provider attempt finishes, including a failed conversation\" is a release condition.\n\nNothing in the text names a library, algorithm, signature, type, field or interface. Each clause could be met in several ways without changing the observable start order. A scheduler could use per-kind gates, a sequential first-pass followed by a fan-out, or a semaphore or latch per kind. Any of these meets the requirement, so the choice is discretionary.\n\nThe text cites `requirements.authoring.cache_checkpoints` only for context. That requirement concerns checkpoint placement and content in requests. It adds no structural obligation to the warm-up requirement.\n\nThe requirement has no `Implements` edges and no review roots were supplied. That is consistent with this, and I found no missing impl evidence. Whether tests verify the ordering belongs to the behavioral criterion, not to this one.\n\nbehavioral: I kept the previous judgment. Only secondary context changed: the consulted helper `tests/authoring_batch.rs#fn[serve]`. The obligations in `requirements.authoring.cache_warmup` and the attached tests are unchanged. I re-read the current `serve` and `assert_warmed_first`, and `serve` still supplies each of the four things the old rationale relied on.\n\n- **Timeline.** `serve` pushes `(subject, Instant::now(), None)` onto `state.timeline` when a request arrives. It sets the answered instant after the response is written. `assert_warmed_first` reads that timeline. It checks that the first request of each kind was answered before any other subject of the kind arrived, so the ordering check is still grounded.\n- **Warmup barrier.** With `Behavior::WarmupBarrier`, a `requirement ` request that is not the first waits until all four requirement requests have arrived, and it asserts on timeout. The first request does not wait. This is why `peak >= 3` in `a_batch_warms_each_kind_with_one_assessment_before_starting_the_others` shows the released peers running concurrently. The expected counts of 4 requirements and 2 examples are unchanged.\n- **Failure.** A subject named by `Behavior::Judgments { failing_subject }` gets a 400 response with \"fixture model rejected this subject\". This still supports the failed-warmer case in `failed_assessment_keeps_other_results_and_reports_failure`. That test still checks `kinds[0][0]` and the four requirement requests, with peers released after the failed first request.\n- **Retry.** `Behavior::ThrottledOnce` returns a 429 with `Retry-After: 0` on the named subject's first request only. The retry then succeeds. This still supports `a_failed_first_request_still_releases_its_kind`, which asserts that peers arrive at or after the retry's answer.\n\nThe `Behavior::ReadEachSubject` branch still gives the warmer a tool-call turn before it submits. `peers_wait_until_the_warmers_tool_conversation_finishes` depends on that. The unit tests in `src/authoring/batch.rs` do not depend on `serve`. Nothing defeats the old premises or conclusion.",
+  "rationale": "structural: `requirements.authoring.cache_warmup` has no structural obligation, so it needs no implementation root. Its clauses say only what a batch must do and in what order:\n- \"a batch MUST start one assessment of each kind it contains before any other of that kind\" is a scheduling order.\n- \"start the others once its first conversation with a provider attempt finishes, including a failed conversation\" is a release condition.\n\nNothing in the text names a library, algorithm, signature, type, field or interface. Each clause could be met in several ways without changing the observable start order. A scheduler could use per-kind gates, a sequential first-pass followed by a fan-out, or a semaphore or latch per kind. Any of these meets the requirement, so the choice is discretionary.\n\nThe text cites `requirements.authoring.cache_checkpoints` only for context. That requirement concerns checkpoint placement and content in requests. It adds no structural obligation to the warm-up requirement.\n\nThe requirement has no `Implements` edges and no review roots were supplied. That is consistent with this, and I found no missing impl evidence. Whether tests verify the ordering belongs to the behavioral criterion, not to this one.\n\nbehavioral: I kept the previous judgment. Only the consulted helper `tests/authoring_batch.rs#fn[serve]` changed. The obligation `requirements.authoring.cache_warmup` and the attached tests are unchanged. The related `requirements.authoring.cache_checkpoints` is also unchanged. I re-read the current `serve` and `assert_warmed_first`. `serve` still supplies each premise the old rationale relied on.\n\n- **Timeline.** `serve` pushes `(subject, Instant::now(), None)` onto `state.timeline` when a request arrives. After the response is written, it sets `state.timeline[position].2 = Some(Instant::now())`. That happens for success, 400 and 429 responses alike. `assert_warmed_first` reads this timeline. For each of \"requirement \" and \"example \", it requires every request for a different subject to arrive at or after the first request's answered instant. This still grounds the \"one first, others only after its first conversation attempt\" check.\n- **Warmup barrier.** With `Behavior::WarmupBarrier`, a `requirement ` request waits until four requirement requests have arrived. The wait applies only when more than one has arrived, so the warmer does not wait. It asserts on timeout. That is why `peak >= 3` in `a_batch_warms_each_kind_with_one_assessment_before_starting_the_others` shows that released peers run concurrently. The expected counts of 4 requirements and 2 examples are unchanged.\n- **Failure.** `Behavior::Judgments { failing_subject }` returns a 400 response with \"fixture model rejected this subject\" for the named subject. `failed_assessment_keeps_other_results_and_reports_failure` relies on this. The failed request is still stamped as answered. The test asserts that `kinds[0][0]` is the failing subject and that the four requirement requests follow it.\n- **Retry.** `Behavior::ThrottledOnce` returns a 429 with `Retry-After: 0` only on the named subject's first request. The retry then succeeds. `a_failed_first_request_still_releases_its_kind` asserts that the three other requirement requests arrived at or after the retry's answer.\n- **Tool conversation.** `Behavior::ReadEachSubject` makes a subject's first request a `read_node` tool call. Its second request submits. `peers_wait_until_the_warmers_tool_conversation_finishes` needs that.\n\nThe unit tests `each_kind_starts_one_assessment_until_its_first_conversation_finishes` and `requirements_share_a_cache_across_edge_combinations` in `src/authoring/batch.rs` exercise `CacheWarmup` directly. They do not depend on `serve`. Nothing in the current helper defeats the old premises or the conclusion.",
   "references": "bdf493d4374878e871e59023e97aff3c94fb0b0a1735846b3b0680e61c7f6627",
   "inputs": [
     {
@@ -73,12 +73,17 @@
     {
       "file": "tests/authoring_batch.rs",
       "item": "fn[serve]",
-      "hash": "988cd5af01a2c820e6e9896c135042082ed3ecddb738353fa3ffc53758ed95ce"
+      "hash": "cebe9a88dad3c2a42c9395bf18524ef144e47d8491a3810c2f13a58d04facd11"
     },
     {
       "file": "tests/authoring_batch.rs",
       "item": "fn[assert_warmed_first]",
       "hash": "5b45b2cf8cf81e3b72927f64bcfbfa9e31100fdd89739661c566a3add963cc6d"
+    },
+    {
+      "file": "tests/authoring_batch.rs",
+      "item": "enum[Behavior]",
+      "hash": "ac331d1885d20e09c36c46e6cfdba6b2312bad655127247762b9f2affdb511df"
     }
   ],
   "review_context": {
@@ -160,7 +165,7 @@
       "behavioral": {
         "previous_judgment": true,
         "decision": "retained",
-        "rationale": "I kept the previous judgment. Only secondary context changed: the consulted helper `tests/authoring_batch.rs#fn[serve]`. The obligations in `requirements.authoring.cache_warmup` and the attached tests are unchanged. I re-read the current `serve` and `assert_warmed_first`, and `serve` still supplies each of the four things the old rationale relied on.\n\n- **Timeline.** `serve` pushes `(subject, Instant::now(), None)` onto `state.timeline` when a request arrives. It sets the answered instant after the response is written. `assert_warmed_first` reads that timeline. It checks that the first request of each kind was answered before any other subject of the kind arrived, so the ordering check is still grounded.\n- **Warmup barrier.** With `Behavior::WarmupBarrier`, a `requirement ` request that is not the first waits until all four requirement requests have arrived, and it asserts on timeout. The first request does not wait. This is why `peak >= 3` in `a_batch_warms_each_kind_with_one_assessment_before_starting_the_others` shows the released peers running concurrently. The expected counts of 4 requirements and 2 examples are unchanged.\n- **Failure.** A subject named by `Behavior::Judgments { failing_subject }` gets a 400 response with \"fixture model rejected this subject\". This still supports the failed-warmer case in `failed_assessment_keeps_other_results_and_reports_failure`. That test still checks `kinds[0][0]` and the four requirement requests, with peers released after the failed first request.\n- **Retry.** `Behavior::ThrottledOnce` returns a 429 with `Retry-After: 0` on the named subject's first request only. The retry then succeeds. This still supports `a_failed_first_request_still_releases_its_kind`, which asserts that peers arrive at or after the retry's answer.\n\nThe `Behavior::ReadEachSubject` branch still gives the warmer a tool-call turn before it submits. `peers_wait_until_the_warmers_tool_conversation_finishes` depends on that. The unit tests in `src/authoring/batch.rs` do not depend on `serve`. Nothing defeats the old premises or conclusion."
+        "rationale": "I kept the previous judgment. Only the consulted helper `tests/authoring_batch.rs#fn[serve]` changed. The obligation `requirements.authoring.cache_warmup` and the attached tests are unchanged. The related `requirements.authoring.cache_checkpoints` is also unchanged. I re-read the current `serve` and `assert_warmed_first`. `serve` still supplies each premise the old rationale relied on.\n\n- **Timeline.** `serve` pushes `(subject, Instant::now(), None)` onto `state.timeline` when a request arrives. After the response is written, it sets `state.timeline[position].2 = Some(Instant::now())`. That happens for success, 400 and 429 responses alike. `assert_warmed_first` reads this timeline. For each of \"requirement \" and \"example \", it requires every request for a different subject to arrive at or after the first request's answered instant. This still grounds the \"one first, others only after its first conversation attempt\" check.\n- **Warmup barrier.** With `Behavior::WarmupBarrier`, a `requirement ` request waits until four requirement requests have arrived. The wait applies only when more than one has arrived, so the warmer does not wait. It asserts on timeout. That is why `peak >= 3` in `a_batch_warms_each_kind_with_one_assessment_before_starting_the_others` shows that released peers run concurrently. The expected counts of 4 requirements and 2 examples are unchanged.\n- **Failure.** `Behavior::Judgments { failing_subject }` returns a 400 response with \"fixture model rejected this subject\" for the named subject. `failed_assessment_keeps_other_results_and_reports_failure` relies on this. The failed request is still stamped as answered. The test asserts that `kinds[0][0]` is the failing subject and that the four requirement requests follow it.\n- **Retry.** `Behavior::ThrottledOnce` returns a 429 with `Retry-After: 0` only on the named subject's first request. The retry then succeeds. `a_failed_first_request_still_releases_its_kind` asserts that the three other requirement requests arrived at or after the retry's answer.\n- **Tool conversation.** `Behavior::ReadEachSubject` makes a subject's first request a `read_node` tool call. Its second request submits. `peers_wait_until_the_warmers_tool_conversation_finishes` needs that.\n\nThe unit tests `each_kind_starts_one_assessment_until_its_first_conversation_finishes` and `requirements_share_a_cache_across_edge_combinations` in `src/authoring/batch.rs` exercise `CacheWarmup` directly. They do not depend on `serve`. Nothing in the current helper defeats the old premises or the conclusion."
       }
     },
     "reused": [
@@ -328,7 +333,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "988cd5af01a2c820e6e9896c135042082ed3ecddb738353fa3ffc53758ed95ce"
+          "value": "cebe9a88dad3c2a42c9395bf18524ef144e47d8491a3810c2f13a58d04facd11"
         }
       ]
     },
@@ -348,12 +353,29 @@
           "value": "5b45b2cf8cf81e3b72927f64bcfbfa9e31100fdd89739661c566a3add963cc6d"
         }
       ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_batch.rs"
+            },
+            "selector": "enum[Behavior]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ac331d1885d20e09c36c46e6cfdba6b2312bad655127247762b9f2affdb511df"
+        }
+      ]
     }
   ],
   "format_version": 3,
   "review_version": "habeas-review-v1",
   "criterion_files": {
     "structural": "f9c000f86d694bcbf4a7e16115585546cff7e24b0f2d736e0432b9eb99c2bc25",
-    "behavioral": "80f8097d6ea04bad8d96513f7fde42c8f5963a4f9c3d5bc56835bf521964577b"
+    "behavioral": "406ff0e238cc2c84c5ee8dcc42ea4e7e34fcf7637b2182fbe85f5f51b4b7b434"
   }
 }

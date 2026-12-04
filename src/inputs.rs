@@ -108,6 +108,8 @@ pub(crate) struct OutlineCache {
     catalogs: Arc<Mutex<HashMap<PathBuf, Arc<Result<ReferenceCatalog, String>>>>>,
     /// Source visibility for agent reads. Saved evidence uses its recorded-input resolver.
     project_sources: Option<Arc<crate::authoring::access::SourceAccess>>,
+    // Each live node read pins the complete hash used by application evidence.
+    observed_hashes: Arc<Mutex<HashMap<(String, String, String, String), String>>>,
 }
 
 // {cite}`habeas:util`
@@ -125,6 +127,7 @@ impl Clone for OutlineCache {
             overrides: self.overrides.clone(),
             catalogs: self.catalogs.clone(),
             project_sources: self.project_sources.clone(),
+            observed_hashes: self.observed_hashes.clone(),
         }
     }
 }
@@ -146,6 +149,7 @@ impl OutlineCache {
     ) -> Self {
         Self {
             project_sources: Some(access),
+            observed_hashes: Default::default(),
             files: Default::default(),
             ..self.clone()
         }
@@ -199,20 +203,51 @@ impl OutlineCache {
         selector: &str,
     ) -> std::io::Result<trust_but_verify::outline::OutlineContent> {
         use trust_but_verify::outline::OutlineContent;
-        let path = self
-            .check_project_file(root, file)
-            .map_err(std::io::Error::other)?;
-        let outline = match self
-            .overrides
-            .get(file)
-            .filter(|_| self.project_sources.is_none())
-        {
-            Some(text) => OutlineContent::from_source(&self.validation, path, text.as_str().into()),
-            None => OutlineContent::from_path(&self.validation, path),
+        let outline = if let Some(sources) = &self.project_sources {
+            let (path, snapshot) = sources.read(root, Path::new(file))?;
+            let text = snapshot.text().map_err(std::io::Error::other)?;
+            OutlineContent::from_source(&self.validation, path, text.into())
+        } else {
+            let path = self
+                .check_project_file(root, file)
+                .map_err(std::io::Error::other)?;
+            match self.overrides.get(file) {
+                Some(text) => {
+                    OutlineContent::from_source(&self.validation, path, text.as_str().into())
+                }
+                None => OutlineContent::from_path(&self.validation, path),
+            }
         };
-        outline
+        let selected = outline
             .and_then(|root| root.select(selector))
-            .map_err(std::io::Error::other)
+            .map_err(std::io::Error::other)?;
+        if self.project_sources.is_some() {
+            use trust_but_verify::domain::NodeContents;
+            let fp = selected.fingerprint();
+            self.observed_hashes.lock().unwrap().insert(
+                (file.into(), selector.into(), fp.scheme, fp.value),
+                selected.structural_hash().into(),
+            );
+        }
+        Ok(selected)
+    }
+
+    pub(crate) fn observed_hash(
+        &self,
+        file: &str,
+        item: &str,
+        fp: &trust_but_verify::graph::Fingerprint,
+    ) -> Option<String> {
+        self.observed_hashes
+            .lock()
+            .unwrap()
+            .get(&(
+                file.into(),
+                item.into(),
+                fp.scheme.clone(),
+                fp.value.clone(),
+            ))
+            .cloned()
     }
 
     /// The retained SDK outline for a permitted file or supplied refactoring snapshot.

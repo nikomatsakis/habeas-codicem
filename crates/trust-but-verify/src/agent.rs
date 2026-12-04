@@ -9,7 +9,10 @@ use std::{future::Future, io, time::Duration};
 
 #[path = "agent/pages.rs"]
 mod pages;
+#[path = "agent/telemetry.rs"]
+mod telemetry;
 use pages::Pages;
+use serde_json::json;
 #[path = "agent/backoff.rs"]
 #[doc(hidden)]
 pub mod backoff;
@@ -117,8 +120,12 @@ fn tool_error(call: &ToolCall, text: impl Into<String>) -> ToolResult {
     }
 }
 
+// {impl}`requirements.authoring.history.execution.cause`
+// {impl}`requirements.authoring.history.transcript.submissions`
 // {impl}`requirements.sdk.graph.agent-harness.submission_count`
 #[doc(hidden)]
+// {impl}`requirements.authoring.history.transcript.tools`
+// {impl}`requirements.authoring.history.transcript.source_access`
 pub async fn converse<P: CompletionProvider, C: Conversation, D: crate::domain::Domain, T>(
     context: &crate::request::ValidationContext<'_, D>,
     provider: &P,
@@ -153,11 +160,24 @@ where
     };
     let mut backoff = ProviderBackoff::default();
     let mut pending_inputs = opening_inputs.len() as u64;
+    for input in &opening_inputs {
+        telemetry::emit(
+            "input_observed",
+            true,
+            || json!({"dependency":context.graph().cache().node_data(input.node).as_deref(),"fingerprint":input.fingerprint,"resolved_value":input.text,"delivered_value":input.text}),
+        )?;
+    }
     let mut opening_inputs = opening_inputs.into_iter();
+    let mut cause_seq = 0;
     let mut retrying = false;
     let mut continued = false;
     let mut reminded = false;
     loop {
+        let attempt_seq = telemetry::emit(
+            "attempt_started",
+            false,
+            || json!({"reason":if retrying{"retry"}else if cause_seq==0{"initial"}else{"continuation"},"cause_seq":cause_seq}),
+        )?;
         let mut attempt = ProviderAttempt {
             context,
             usage: crate::graph::UsageStats::attempt(retrying, false, None),
@@ -174,6 +194,21 @@ where
                 "provider request had no response within ten minutes",
             )),
         };
+        cause_seq = match &response {
+            Ok(response) => telemetry::emit(
+                "provider_response",
+                true,
+                || json!({"attempt_seq":attempt_seq,"payload":response.raw}),
+            )?,
+            Err(error) => telemetry::emit(
+                "provider_error",
+                true,
+                || json!({"attempt_seq":attempt_seq,"error":error.to_string()}),
+            )?,
+        };
+        if cause_seq == 0 {
+            cause_seq = attempt_seq;
+        }
         attempt.usage = crate::graph::UsageStats::attempt(
             retrying,
             response.is_err(),
@@ -236,6 +271,40 @@ where
             .iter()
             .filter(|call| call.function.name.as_str() == submit)
             .collect();
+        // The provider can return several calls in a submission turn. Record each
+        // refused call, including duplicate submissions on the final reminder.
+        for call in &calls {
+            let name = call.function.name.as_str();
+            let error = if submissions.len() > 1 {
+                format!("not run: invoke {submit} exactly once")
+            } else if submissions.len() == 1 && name != submit {
+                "not run: the response also made a submission".to_owned()
+            } else {
+                continue;
+            };
+            let call_seq = telemetry::emit(
+                "tool_called",
+                true,
+                || json!({"attempt_seq":attempt_seq,"call_id":call.id,"name":name,"arguments":call.function.arguments}),
+            )?;
+            if name == submit {
+                let submission_seq = telemetry::emit(
+                    "submission",
+                    true,
+                    || json!({"value":call.function.arguments.get("result")}),
+                )?;
+                telemetry::emit(
+                    "submission_decided",
+                    true,
+                    || json!({"submission_seq":submission_seq,"error":error}),
+                )?;
+            }
+            telemetry::emit(
+                "tool_finished",
+                true,
+                || json!({"call_seq":call_seq,"error":error}),
+            )?;
+        }
         if calls.is_empty() || submissions.len() > 1 {
             if reminded {
                 return Err(io::Error::other(format!(
@@ -264,13 +333,41 @@ where
         if !submissions.is_empty() {
             begin_tool(submit);
             let arguments = Value::Object(submissions[0].function.arguments.clone());
+            let call_seq = telemetry::emit(
+                "tool_called",
+                true,
+                || json!({"attempt_seq":attempt_seq,"call_id":submissions[0].id,"name":submit,"arguments":arguments}),
+            )?;
+            let submission_seq = telemetry::emit(
+                "submission",
+                true,
+                || json!({"value":arguments.get("result").unwrap_or(&arguments)}),
+            )?;
             let vetted = match tools::submitted_value(&arguments) {
-                Ok(value) => match session.submit(submit, &value)? {
-                    Submission::Accepted(value) => finish(value),
-                    Submission::Retry(message) => Ok(Submission::Retry(message)),
+                Ok(value) => match session.submit(submit, &value) {
+                    Ok(Submission::Accepted(value)) => finish(value),
+                    Ok(Submission::Retry(message)) => Ok(Submission::Retry(message)),
+                    Err(error) => Err(error.into()),
                 },
                 Err(error) => Ok(Submission::Retry(error.to_string())),
             };
+            let disposition = match &vetted {
+                Ok(Submission::Accepted(_)) => {
+                    json!({"accepted":arguments.get("result").unwrap_or(&arguments)})
+                }
+                Ok(Submission::Retry(text)) => json!({"error":text}),
+                Err(_) => json!({"error":"submission validation failed"}),
+            };
+            telemetry::emit("submission_decided", true, || {
+                let mut fields = disposition.clone();
+                fields["submission_seq"] = json!(submission_seq);
+                fields
+            })?;
+            telemetry::emit(
+                "tool_finished",
+                true,
+                || json!({"call_seq":call_seq,"result":disposition}),
+            )?;
             match vetted {
                 Ok(Submission::Accepted(value)) => {
                     return Ok(value);
@@ -318,7 +415,41 @@ where
             if known {
                 begin_tool(name);
             }
+            let call_seq = telemetry::emit(
+                "tool_called",
+                true,
+                || json!({"attempt_seq":attempt_seq,"call_id":call.id,"name":name,"arguments":arguments}),
+            )?;
             let delivery = session.dispatch(name, &arguments).await;
+            if let Err(error) = &delivery
+                && matches!(
+                    name,
+                    "read_node"
+                        | "outline_source"
+                        | "outgoing_edges"
+                        | "search_text"
+                        | "search_structure"
+                )
+            {
+                telemetry::emit("input_observed", true, || {
+                    let message = error.to_string();
+                    let denied = error.kind() == io::ErrorKind::PermissionDenied
+                        || [
+                            "excluded",
+                            "outside the selected root",
+                            "relative",
+                            "denied",
+                        ]
+                        .iter()
+                        .any(|part| message.contains(part));
+                    let reason = if denied { "denied" } else { "unavailable" };
+                    json!({"dependency":arguments,"fingerprint":null,"delivered_value":null,"omissions":[{"field":"/resolved_value","reason":reason},{"field":"/fingerprint","reason":"unavailable"}],"error":message})
+                })?;
+            }
+            telemetry::emit("tool_finished", true, || match &delivery {
+                Ok((text, _)) => json!({"call_seq":call_seq,"result":text}),
+                Err(error) => json!({"call_seq":call_seq,"error":error.to_string()}),
+            })?;
             let result = match delivery {
                 Ok((text, inputs)) => {
                     if inputs > 0 {

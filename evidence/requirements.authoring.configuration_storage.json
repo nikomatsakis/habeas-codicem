@@ -1,7 +1,7 @@
 {
   "requirement": "{impl}`requirements.configuration.feature_sections`\nConfiguration names MUST match `[A-Za-z0-9][A-Za-z0-9_-]*` and be case-sensitive.\nProject-selection keys MUST be canonical absolute project-root paths. Model IDs\nMUST be nonempty opaque strings, preserving tags and ARNs. `api_key_env` MUST\nname a nonempty environment variable without `=` or NUL.\n\nAuthoring MUST validate its fields under {cite}`requirements.configuration.loading`.\nThe `options` map MUST accept backend-defined inference settings rather than a\nclosed Habeas list; the adapter MUST pass them through Rig's provider parameter\nmechanism and report rejection by Rig or the provider. These options MUST NOT\nreplace the selected model, the assessment prompt, or tool definitions.",
   "determination": true,
-  "rationale": "structural: Most clauses of `requirements.authoring.configuration_storage` specify observable behavior. These are the name pattern and case sensitivity, canonical absolute project-selection keys, nonempty opaque model IDs, `api_key_env` validity, validation under `requirements.configuration.loading`, and options not replacing the model, prompt or tools. Any implementation that gives the same accept/reject results satisfies them, so they carry no structural obligation.\n\nTwo clauses are structural:\n\n1. \"The `options` map MUST accept backend-defined inference settings rather than a closed Habeas list.\" A closed enum or struct of known option fields would give the same results for known options but would violate this clause.\n   - `src/config.rs#enum[BackendConfig]` is a root, and its variants wrap `BedrockConfig`, `OllamaConfig` and `OpenAiConfig`.\n   - Each of those structs declares `options: BTreeMap<String, OptionValue>`, an open string-keyed map. I confirmed this with a text search over `src/config.rs`.\n2. \"the adapter MUST pass them through Rig's provider parameter mechanism\". Sending the options through a custom HTTP field or a Habeas-specific request path would violate this clause.\n   - `crates/trust-but-verify/src/agent/providers.rs#impl[RigProvider/CompletionProvider]/fn[complete]` clones the configured options map and sets `request.additional_params` to it. That is Rig's `CompletionRequest` provider parameter field.\n   - It then calls the Rig model and maps failures through `provider_failure`, so rejection by Rig or the provider is reported.\n\nBoth structural obligations map to the supplied roots, and both roots carry `{impl}` for this requirement. I found no other structural root to add.\n\nbehavioral: The marked tests cover each behavioral obligation of `requirements.authoring.configuration_storage`.\n\n**Configuration names.** `tests/configuration.rs#fn[storage_rules_reject_each_invalid_field_with_its_setting]` rejects these names and checks that the error names the setting:\n- an empty name, `a.b`, `a b`, `é`, `-x` and `_x` as config names;\n- an invalid `authoring.default`;\n- an invalid project `config` reference.\n\nThe same test accepts `Local`, `local` and `A-1_b` as distinct, case-sensitive names. `explicit_project_and_default_selections_choose_whole_configs` rejects `DEFAULT` when only `default` exists.\n\n**Project-selection keys.** `storage_rules_reject_each_invalid_field_with_its_setting` rejects a relative key, `/../`, `/./`, a trailing slash, and a symlink. It accepts a canonical existing root and a canonical root that does not exist. `user_and_workspace_authoring_tables_round_trip_every_map` keeps the canonical key through a round trip.\n\n**Model IDs.**\n- Empty models are rejected for bedrock in `storage_rules_reject_each_invalid_field_with_its_setting` and for ollama in `invalid_schema_and_feature_values_report_the_configuration_path`.\n- Tags and ARNs are preserved exactly in `storage_rules_reject_each_invalid_field_with_its_setting`, `user_and_workspace_authoring_tables_round_trip_every_map` (via `model_ref`), `backend_configuration_round_trips_without_materializing_defaults` and `openai_configuration_preserves_model_and_resolves_credentials`.\n\n**`api_key_env`.** Empty, `=` and NUL values are each rejected with the setting named.\n\n**Validation under `requirements.configuration.loading`.** Every rejection case asserts that the error contains both the file path and the setting. This covers user files, workspace files, and the broader invalid-schema cases in `invalid_schema_and_feature_values_report_the_configuration_path`.\n\n**`options` map.**\n- Arbitrary backend-defined and nested keys are accepted and round-trip (`backend_configuration_round_trips_without_materializing_defaults`, `user_and_workspace_authoring_tables_round_trip_every_map`).\n- Options reach the provider through Rig in `ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free` (temperature, num_ctx), `openai_responses_replays_tool_calls_and_records_usage` (max_output_tokens, reasoning) and `bedrock_cli_uses_selected_profile_region_and_converse_tools` (inferenceConfig, additionalModelRequestFields).\n- `apply_bedrock_options` rejects options with wrong types.\n- Rejection by Rig or the provider is reported in `provider_rejection_of_inference_options_is_reported`. It covers both a provider 400 whose message surfaces in stderr and a Rig-side Bedrock type error.\n- Options cannot replace the model, prompt, or tools. Config-time rejection of `model`, `modelId`, `model_id`, `prompt`, `messages`, `system`, `tools`, `tool_choice`, `toolChoice` and `toolConfig` is tested for ollama and bedrock. openai `input` and `instructions` are rejected in `openai_configuration_preserves_model_and_resolves_credentials`. The CLI tests assert that the model in the request is the configured model.\n\nOnly ollama and bedrock are exercised for the full reserved-key list. I read `src/config.rs#impl[BackendConfig]/fn[validate]` to check this. It applies a single shared reserved-key list across backends, so no backend-specific distinction is left untested.\n\nThere are no acknowledgments, and I found no gaps.",
+  "rationale": "structural: I kept the previous judgment. Only the body of `crates/trust-but-verify/src/agent/providers.rs#impl[RigProvider/CompletionProvider]/fn[complete]` changed. The `src/config.rs#enum[BackendConfig]` root is unchanged. In `crates/trust-but-verify/src/agent/config.rs`, `BedrockConfig`, `OllamaConfig` and `OpenAiConfig` each still declare `options: BTreeMap<String, OptionValue>`. That is an open map, not a closed Habeas list, so the first structural obligation still holds.\n\nThe second obligation was that the adapter passes options through Rig's provider parameter mechanism and reports rejection. I re-read the current `complete`. It still clones the configured options map and sets `request.additional_params` from it whenever the map is nonempty. It then calls `self.model.call` and maps failures through `provider_failure`, which wraps the `ProviderError` as an `io::Error`. So rejection by Rig or the provider is still reported.\n\nI re-read `apply_bedrock_options` and found three things that keep the third obligation intact.\n- It moves `temperature`, `maxTokens`, `topP` and `stopSequences` into Rig's typed `CompletionRequest` fields. These are still Rig request parameters.\n- It rejects a nested `inferenceConfig` and type-invalid values with `io::Error`.\n- It never touches the model, the prompt or the tool definitions.\n\nThe cache checkpoint code uses `place_cache_checkpoints`, which sets only `request.options.cache`. The retry on an unsupported `cache` option sets `on_unsupported` to `Ignore`. Neither replaces the model, the prompt or the tools through options, and neither routes options anywhere other than Rig.\n\nThe mandatory input `requirements.configuration.loading` concerns behavioral validation. It adds no structural obligation that the changed body could defeat.\n\nbehavioral: I retain the previous judgment. The only change is to the body of `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]`. The old rationale relied on that test for one premise: configured `options` reach the provider through Rig, and the request carries the configured model.\n\nThe current body still supports that premise. On every request it asserts that the POST goes to `/api/chat` and that `body[\"model\"]` equals `MODEL`. It also asserts `options.temperature == 0.25` and `options.num_ctx == 4096`. It additionally checks that the user config file is not rewritten.\n\nThe edits are to other parts of the test: the evidence, usage and prompt assertions, and the report output. They do not touch the configuration-storage premise. I found nothing in the current body that undermines the old conclusion.\n\nThe other grounds are unchanged and not affected by this edit:\n- `provider_rejection_of_inference_options_is_reported` covers rejection by the provider and by Rig. It also shows the options reaching the provider unchanged, with the configured model.\n- `bedrock_cli_uses_selected_profile_region_and_converse_tools` and `openai_responses_replays_tool_calls_and_records_usage` cover Bedrock and OpenAI option pass-through.\n- `storage_rules_reject_each_invalid_field_with_its_setting`, `user_and_workspace_authoring_tables_round_trip_every_map`, `invalid_schema_and_feature_values_report_the_configuration_path`, `openai_configuration_preserves_model_and_resolves_credentials` and the other marked configuration tests still cover these obligations:\n  - config names;\n  - project keys;\n  - model IDs;\n  - `api_key_env`;\n  - validation errors that identify the file and setting;\n  - rejection of reserved option keys.\n\nThere are no acknowledgments, and no gap is introduced by the change.",
   "references": "51b542ed746f5b2e38cde147e5e84412e35d2f22b8cdbe12ade0a6ef71feb517",
   "inputs": [
     {
@@ -65,19 +65,34 @@
       "hash": "021d3215d0c12d74640c3ca5707ac7430c183ef7654f3d5c25909d839124e06f"
     },
     {
-      "file": "src/config.rs",
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "fn[apply_bedrock_options]",
+      "hash": "f469a46a9d4ff0bdb10ee9b7acff7bdc793b65f5a1247eaaf9133c7e46e63025"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/config.rs",
       "item": "struct[BedrockConfig]",
-      "hash": "e123937a7e339468258c2a8a9a0926311f6b446c5430b1aaf5668aa82d758e15"
+      "hash": "5102a7bdbb89a0b0985297359edcfda271aca9887e84cd7acd6d2cdc2f3f1e88"
     },
     {
-      "file": "src/config.rs",
-      "item": "struct[OllamaConfig]",
-      "hash": "75a1dacb21ac62202f7a625fbd76627d723870f174a00fed5d8ec05515f76fc9"
-    },
-    {
-      "file": "src/config.rs",
+      "file": "crates/trust-but-verify/src/agent/config.rs",
       "item": "struct[OpenAiConfig]",
-      "hash": "e461a99c1e9e9f37109a845e66b022b00f9aeae0af212d81f0dac2ebb39d0a51"
+      "hash": "3c6a24d2ee693ee12b34f32c9489ee9b77e4731d7a62b4308ecdbff8ace23990"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/config.rs",
+      "item": "struct[OllamaConfig]",
+      "hash": "ad7251cc9d50cd62caa43fd3b2aac6cb84885dd6252328fb0dcdcbef79ddc80e"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "fn[provider_failure]",
+      "hash": "ae8deb26d03ba456a1ccf49ee2237e2cbecefc6588cc04e4c27c56edad14db96"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/providers.rs",
+      "item": "fn[place_cache_checkpoints]",
+      "hash": "1bd374236f1d2d044db29487bd189021b26258577e99329fb425c0a8ff8b397a"
     },
     {
       "file": "crates/trust-but-verify/src/agent/providers.rs",
@@ -87,7 +102,7 @@
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]",
-      "hash": "8f945f0f3bc778f21e5d2a1d0c25a6e867e2239a71a25cbf0346dda2cc5d8e31"
+      "hash": "4baee7964a079ab7da753be20914abb82dc7c5ff5255ee3bdb6e56b32641044f"
     },
     {
       "file": "tests/authoring_cli.rs",
@@ -143,33 +158,204 @@
       "file": "tests/configuration.rs",
       "item": "fn[openai_configuration_preserves_model_and_resolves_credentials]",
       "hash": "4b8c2e93b7d4fa5507be8ba0f41b539908d15b85b59c964f54d1fa129a777c56"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "impl[BackendConfig]/fn[validate]",
-      "hash": "7db57db8dea4e31b26daf43c7b090deb233f224706d914e07668423f8d4cf28f"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "impl[UserAuthoringConfig]/fn[validate]",
-      "hash": "5473444689500a71c33a09d29291b3be423c46afe6c6a23813c12524b46107fc"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "struct[ProjectSelection]",
-      "hash": "9c20bc057d63c1972e2664967a18366422b22742143a834e81e89927f892ce30"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "impl[BackendConfig]/fn[options_json]",
-      "hash": "3da4add93895e110bcc955074911feb54095840cfd648b2eb0a201329140e691"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "impl[OptionValue]/fn[validate]",
-      "hash": "c4d8657a0632ecf6e2514f5b2de4dd916d1dffe4c12beafd956c415fc4a7305e"
     }
   ],
+  "review_context": {
+    "attachments": [
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "impl[RigProvider/CompletionProvider]/fn[complete]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "enum[BackendConfig]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[bedrock_native_option_types_are_checked_and_only_max_tokens_is_defaulted]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[provider_rejection_of_inference_options_is_reported]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[openai_responses_replays_tool_calls_and_records_usage]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[backend_configuration_round_trips_without_materializing_defaults]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[authoring_concurrency_defaults_overrides_and_invalid_values]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[explicit_project_and_default_selections_choose_whole_configs]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[invalid_schema_and_feature_values_report_the_configuration_path]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[workspace_defaults_and_configs_combine_with_existing_user_selections]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[user_and_workspace_authoring_tables_round_trip_every_map]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[storage_rules_reject_each_invalid_field_with_its_setting]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[openai_configuration_preserves_model_and_resolves_credentials]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "structural": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "I kept the previous judgment. Only the body of `crates/trust-but-verify/src/agent/providers.rs#impl[RigProvider/CompletionProvider]/fn[complete]` changed. The `src/config.rs#enum[BackendConfig]` root is unchanged. In `crates/trust-but-verify/src/agent/config.rs`, `BedrockConfig`, `OllamaConfig` and `OpenAiConfig` each still declare `options: BTreeMap<String, OptionValue>`. That is an open map, not a closed Habeas list, so the first structural obligation still holds.\n\nThe second obligation was that the adapter passes options through Rig's provider parameter mechanism and reports rejection. I re-read the current `complete`. It still clones the configured options map and sets `request.additional_params` from it whenever the map is nonempty. It then calls `self.model.call` and maps failures through `provider_failure`, which wraps the `ProviderError` as an `io::Error`. So rejection by Rig or the provider is still reported.\n\nI re-read `apply_bedrock_options` and found three things that keep the third obligation intact.\n- It moves `temperature`, `maxTokens`, `topP` and `stopSequences` into Rig's typed `CompletionRequest` fields. These are still Rig request parameters.\n- It rejects a nested `inferenceConfig` and type-invalid values with `io::Error`.\n- It never touches the model, the prompt or the tool definitions.\n\nThe cache checkpoint code uses `place_cache_checkpoints`, which sets only `request.options.cache`. The retry on an unsupported `cache` option sets `on_unsupported` to `Ignore`. Neither replaces the model, the prompt or the tools through options, and neither routes options anywhere other than Rig.\n\nThe mandatory input `requirements.configuration.loading` concerns behavioral validation. It adds no structural obligation that the changed body could defeat."
+      },
+      "behavioral": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "I retain the previous judgment. The only change is to the body of `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]`. The old rationale relied on that test for one premise: configured `options` reach the provider through Rig, and the request carries the configured model.\n\nThe current body still supports that premise. On every request it asserts that the POST goes to `/api/chat` and that `body[\"model\"]` equals `MODEL`. It also asserts `options.temperature == 0.25` and `options.num_ctx == 4096`. It additionally checks that the user config file is not rewritten.\n\nThe edits are to other parts of the test: the evidence, usage and prompt assertions, and the report output. They do not touch the configuration-storage premise. I found nothing in the current body that undermines the old conclusion.\n\nThe other grounds are unchanged and not affected by this edit:\n- `provider_rejection_of_inference_options_is_reported` covers rejection by the provider and by Rig. It also shows the options reaching the provider unchanged, with the configured model.\n- `bedrock_cli_uses_selected_profile_region_and_converse_tools` and `openai_responses_replays_tool_calls_and_records_usage` cover Bedrock and OpenAI option pass-through.\n- `storage_rules_reject_each_invalid_field_with_its_setting`, `user_and_workspace_authoring_tables_round_trip_every_map`, `invalid_schema_and_feature_values_report_the_configuration_path`, `openai_configuration_preserves_model_and_resolves_credentials` and the other marked configuration tests still cover these obligations:\n  - config names;\n  - project keys;\n  - model IDs;\n  - `api_key_env`;\n  - validation errors that identify the file and setting;\n  - rejection of reserved option keys.\n\nThere are no acknowledgments, and no gap is introduced by the change."
+      }
+    }
+  },
   "dependencies": [
     {
       "Node": [
@@ -239,14 +425,19 @@
       ]
     },
     {
-      "OutgoingEdges": [
+      "Node": [
         {
-          "Requirement": "requirements.authoring.configuration_storage"
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "fn[apply_bedrock_options]"
+          }
         },
-        "Implements",
         {
-          "scheme": "node-path-set-sha256-v1",
-          "value": "46615a25590eff5751cbcf515319a7416d89c17a8d2eb2bd072ae835110e444e"
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "f469a46a9d4ff0bdb10ee9b7acff7bdc793b65f5a1247eaaf9133c7e46e63025"
         }
       ]
     },
@@ -256,14 +447,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "src/config.rs"
+              "location": "crates/trust-but-verify/src/agent/config.rs"
             },
             "selector": "struct[BedrockConfig]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "e123937a7e339468258c2a8a9a0926311f6b446c5430b1aaf5668aa82d758e15"
+          "value": "5102a7bdbb89a0b0985297359edcfda271aca9887e84cd7acd6d2cdc2f3f1e88"
         }
       ]
     },
@@ -273,31 +464,65 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "struct[OllamaConfig]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "75a1dacb21ac62202f7a625fbd76627d723870f174a00fed5d8ec05515f76fc9"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
+              "location": "crates/trust-but-verify/src/agent/config.rs"
             },
             "selector": "struct[OpenAiConfig]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "e461a99c1e9e9f37109a845e66b022b00f9aeae0af212d81f0dac2ebb39d0a51"
+          "value": "3c6a24d2ee693ee12b34f32c9489ee9b77e4731d7a62b4308ecdbff8ace23990"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/config.rs"
+            },
+            "selector": "struct[OllamaConfig]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ad7251cc9d50cd62caa43fd3b2aac6cb84885dd6252328fb0dcdcbef79ddc80e"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "fn[provider_failure]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "ae8deb26d03ba456a1ccf49ee2237e2cbecefc6588cc04e4c27c56edad14db96"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "fn[place_cache_checkpoints]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "1bd374236f1d2d044db29487bd189021b26258577e99329fb425c0a8ff8b397a"
         }
       ]
     },
@@ -331,7 +556,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "8f945f0f3bc778f21e5d2a1d0c25a6e867e2239a71a25cbf0346dda2cc5d8e31"
+          "value": "4baee7964a079ab7da753be20914abb82dc7c5ff5255ee3bdb6e56b32641044f"
         }
       ]
     },
@@ -521,97 +746,12 @@
           "value": "4b8c2e93b7d4fa5507be8ba0f41b539908d15b85b59c964f54d1fa129a777c56"
         }
       ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "impl[BackendConfig]/fn[validate]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "7db57db8dea4e31b26daf43c7b090deb233f224706d914e07668423f8d4cf28f"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "impl[UserAuthoringConfig]/fn[validate]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "5473444689500a71c33a09d29291b3be423c46afe6c6a23813c12524b46107fc"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "struct[ProjectSelection]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "9c20bc057d63c1972e2664967a18366422b22742143a834e81e89927f892ce30"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "impl[BackendConfig]/fn[options_json]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "3da4add93895e110bcc955074911feb54095840cfd648b2eb0a201329140e691"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "impl[OptionValue]/fn[validate]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "c4d8657a0632ecf6e2514f5b2de4dd916d1dffe4c12beafd956c415fc4a7305e"
-        }
-      ]
     }
   ],
   "format_version": 3,
   "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "480b3b0b42348293a2f945e770d9195434e67b5a94de5f42a6eefc44d20e6b6b",
-    "behavioral": "b463eb4185cae81c857f55322164f92b76e93172c37913f1216193172a0a2ca1"
+    "structural": "9ced96c1cdf1f4c1338112678609a52a04cbda19bf68a6abdc402d8dc7809c5b",
+    "behavioral": "edd37eebb4c7c16682e71ab29aa8c4042ccd4ca8903a2a1609c36a27aeb0736b"
   }
 }

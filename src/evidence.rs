@@ -124,6 +124,7 @@ pub fn validate_repository(root: &Path) -> io::Result<EvidenceReport> {
 // evidence validation errors, so a batch reports them instead of treating a
 // partial scan as an empty batch.
 pub(crate) struct RepositoryInspection {
+    authoring_domain: std::sync::OnceLock<Result<crate::sdk::HabeasDomain, String>>,
     /// The canonical project root.
     pub(crate) root: PathBuf,
     pub(crate) source_files: Vec<PathBuf>,
@@ -134,6 +135,21 @@ pub(crate) struct RepositoryInspection {
     pub(crate) report: EvidenceReport,
     pub(crate) discovery_errors: Vec<String>,
     pub(crate) outlines: OutlineCache,
+}
+
+impl RepositoryInspection {
+    /// All selection decisions and assessments from this inspection share its graph.
+    pub(crate) fn authoring_domain(&self) -> io::Result<crate::sdk::HabeasDomain> {
+        self.authoring_domain
+            .get_or_init(|| {
+                let mut domain =
+                    crate::sdk::HabeasDomain::new(&self.root, &self.definitions, &self.outlines);
+                domain.populate_graph().map_err(|error| error.to_string())?;
+                Ok(domain)
+            })
+            .clone()
+            .map_err(io::Error::other)
+    }
 }
 
 // {cite}`habeas:util`
@@ -333,6 +349,7 @@ pub(crate) fn inspect_repository_with_progress(
         .filter(|definition| definition.kind == DefinitionKind::Requirement)
         .count();
     Ok(RepositoryInspection {
+        authoring_domain: Default::default(),
         source_files: files,
         root: root.clone(),
         report: EvidenceReport {

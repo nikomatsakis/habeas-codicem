@@ -1,8 +1,8 @@
 {
-  "requirement": "{impl}`requirements.configuration.feature_sections`\nHabeas MUST define its authoring configuration using these data structures:\n\n```text\nUserAuthoringConfig {\n    default: Optional<ConfigName>,\n    configs: Map<ConfigName, AuthoringConfig>,\n    projects: Map<CanonicalProjectRoot, ProjectSelection>,\n}\n\nWorkspaceAuthoringConfig {\n    default: Optional<ConfigName>,\n    configs: Map<ConfigName, AuthoringConfig>,  // omitted means empty\n}\n\nProjectSelection {\n    config: ConfigName,\n}\n\nAuthoringConfig {\n    backend: BackendConfig,                   // tagged union, flattened in TOML\n    concurrency: Optional<PositiveInteger>,   // simultaneous assessments\n    policy: Optional<AssessmentPolicy>,       // default: Once for OpenAI; Confirm otherwise\n}\n\nAssessmentPolicy = Confirm | Once             // TOML: \"confirm\" or \"once\"\n\nModelRef {\n    backend: BackendKind,                     // Bedrock, Ollama, or Openai\n    model: ModelId,\n}\n```\n\n`BackendConfig` uses the backend tags and fields in the TBV\n[backend settings and credentials](sdk/graph/agent-harness.md#backend-settings-and-credentials)\nunder {cite}`requirements.sdk.graph.agent-harness.agent_config.settings`.\nHabeas flattens those fields into each named authoring configuration.\n\n`ModelRef` MUST be derived from the selected backend configuration and MUST\npreserve the exact model identifier. It MUST identify the model without replacing\nconnection settings such as AWS profile, region, or Ollama endpoint.",
+  "requirement": "{impl}`requirements.configuration.feature_sections`\nHabeas MUST define its authoring configuration using these data structures:\n\n```text\nUserAuthoringConfig {\n    default: Optional<ConfigName>,\n    capture_transcripts: Optional<Boolean>,   // omitted means true\n    configs: Map<ConfigName, AuthoringConfig>,\n    projects: Map<CanonicalProjectRoot, ProjectSelection>,\n}\n\nWorkspaceAuthoringConfig {\n    default: Optional<ConfigName>,\n    configs: Map<ConfigName, AuthoringConfig>,  // omitted means empty\n}\n\nProjectSelection {\n    config: ConfigName,\n}\n\nAuthoringConfig {\n    backend: BackendConfig,                   // tagged union, flattened in TOML\n    concurrency: Optional<PositiveInteger>,   // simultaneous assessments\n    policy: Optional<AssessmentPolicy>,       // default: Once for OpenAI; Confirm otherwise\n}\n\nAssessmentPolicy = Confirm | Once             // TOML: \"confirm\" or \"once\"\n\nModelRef {\n    backend: BackendKind,                     // Bedrock, Ollama, or Openai\n    model: ModelId,\n}\n```\n\n`BackendConfig` uses the backend tags and fields in the TBV\n[backend settings and credentials](sdk/graph/agent-harness.md#backend-settings-and-credentials)\nunder {cite}`requirements.sdk.graph.agent-harness.agent_config.settings`.\nHabeas flattens those fields into each named authoring configuration.\n\n`ModelRef` MUST be derived from the selected backend configuration and MUST\npreserve the exact model identifier. It MUST identify the model without replacing\nconnection settings such as AWS profile, region, or Ollama endpoint.",
   "determination": true,
-  "rationale": "structural: **Structural obligations.** The text prescribes the data model:\n- `UserAuthoringConfig`, `WorkspaceAuthoringConfig`, `ProjectSelection`, `AuthoringConfig`, `AssessmentPolicy` and `ModelRef`, with their fields.\n- A `BackendConfig` tagged union flattened into `AuthoringConfig`.\n- `ModelRef` derived from the selected backend configuration.\n\nThe field names, types and TOML forms are structural. An alternative that stored `projects` as a list, or that didn't flatten the backend fields, would give different results, so these are not discretionary.\n\n**Mapping to source in `src/config.rs`:**\n- `struct[UserAuthoringConfig]` has `default`, `configs` and `projects`. `projects` is a `BTreeMap<PathBuf, ProjectSelection>`, which is a map keyed by project root.\n- `struct[WorkspaceAuthoringConfig]` has `default` and `configs`. `configs` is `#[serde(default)]`, so omitting it means an empty map.\n- `struct[ProjectSelection]` has `config: String`. No root marks it, but it is reached through the `projects` field of the marked `UserAuthoringConfig`, so it needs no marker.\n- `struct[AuthoringConfig]` has `concurrency: Option<NonZeroUsize>`, `policy: Option<AssessmentPolicy>` and `#[serde(flatten)] backend: BackendConfig`. It is reached through the `configs` fields of both marked structs.\n- `enum[BackendConfig]` has `#[serde(tag = \"backend\", rename_all = \"lowercase\")]` and the variants Bedrock, Ollama and Openai. It is reached through `AuthoringConfig`.\n- `enum[AssessmentPolicy]` has `Confirm | Once`, serialized in lowercase. It is reached through `AuthoringConfig`.\n- `struct[ModelRef]` is marked and has `backend: BackendKind` and `model: String`. `enum[BackendKind]` has Bedrock, Ollama and Openai, and it is reached through `ModelRef`.\n- `impl[BackendConfig]/fn[model_ref]` is marked. It builds a `ModelRef` from the selected variant. It copies the model string unchanged. For OpenAI it uses `OpenAiConfig::model()`, which returns the configured model or the documented default. The result holds only the backend kind and the model id, so it replaces no profile, region or endpoint settings.\n\n**Not structural.** The per-backend default policy (Once for OpenAI, Confirm otherwise) is resolved behavior, not a structural clause. Tests cover it. The `ConfigName` and `CanonicalProjectRoot` aliases being `String` and `PathBuf` is discretionary. Canonicalization is behavior.\n\n**`BackendConfig` tags and fields.** These are cited from `requirements.sdk.graph.agent-harness.agent_config.settings` as context. The tag and variants match that text.\n\nNo missing roots and no acknowledgments were needed.\n\nbehavioral: The reviewed tests cover each observable obligation of `requirements.authoring.configuration_structure`.\n\n- **User and workspace structure.** `tests/configuration.rs#fn[user_and_workspace_authoring_tables_round_trip_every_map]` covers `UserAuthoringConfig`, including the `projects` map keyed by canonical root and its round trip. It also covers a present-but-empty `configs` and a populated workspace `configs` with options. `tests/configuration.rs#fn[workspace_discovery_uses_nearest_file_without_merging_or_rewriting_it]` covers the workspace `default` and `configs` omitted meaning empty, and asserts that `configs.is_empty()`. `tests/configuration.rs#fn[explicit_project_and_default_selections_choose_whole_configs]` covers `default` and a `ProjectSelection { config }` choosing a whole config.\n- **Backend union flattened in TOML.** The `bedrock`, `ollama` and `openai` tags with their flattened fields are parsed and round-tripped in `tests/configuration.rs#fn[backend_configuration_round_trips_without_materializing_defaults]`, `tests/configuration.rs#fn[explicit_credentials_round_trip_but_diagnostics_and_debug_redact_them]` and `tests/configuration.rs#fn[openai_configuration_preserves_model_and_resolves_credentials]`.\n- **`concurrency` as an optional positive integer.** `tests/configuration.rs#fn[authoring_concurrency_defaults_overrides_and_invalid_values]` runs all three backends. It checks that an absent value stays `None` and is not serialized, that 7 round-trips, and that `0`, `-1`, `1.5` and `'2'` are rejected with the setting named.\n- **`policy` and `AssessmentPolicy`.** `tests/configuration.rs#fn[authoring_policy_defaults_to_confirm_and_round_trips]` checks the optional field and the \"confirm\"/\"once\" TOML forms. It checks the default of Confirm for Ollama, and that `'twice'`, `'Confirm'` and `true` are rejected. `tests/configuration.rs#fn[openai_policy_defaults_to_once_without_changing_explicit_policy]` checks the default of Once for OpenAI and that an explicit `confirm` is preserved. `tests/authoring_batch.rs#fn[policy_comes_from_the_flag_then_the_configuration_then_defaults_to_confirm]` checks the default end to end. The Bedrock default is not tested separately, but the text distinguishes only OpenAI from every other backend, and Ollama represents that class.\n- **`ModelRef`.** The model is preserved exactly. The tests check an ARN, a tagged id, an opaque `name:tag@sha256:...`, an OpenAI account model id and the OpenAI default model. `ModelRef` equals `{backend, model}` for Bedrock, and the backend kind is asserted for Ollama and OpenAI. The connection settings stay on the backend config (`aws_profile`, `region`, and the Ollama `endpoint` such as `http://server:11434`). These checks are in `tests/configuration.rs#fn[user_and_workspace_authoring_tables_round_trip_every_map]`, `tests/configuration.rs#fn[openai_defaults_are_effective_only_and_explicit_values_win]` and `tests/configuration.rs#fn[explicit_project_and_default_selections_choose_whole_configs]`.\n- **Field validation.** `tests/configuration.rs#fn[storage_rules_reject_each_invalid_field_with_its_setting]` covers the invalid forms of the structure's fields. These are names, project keys and model ids, and the tests assert that the setting is named in the error.\n\nThe behavior of the cited backend settings requirement, `requirements.sdk.graph.agent-harness.agent_config.settings`, is not reassessed here. I found no unaddressed obligation or missing marker.",
-  "references": "9a9e4e4c6b178c08d7677dee5750f9aa9225ca1940903274ed8a4c967f21a343",
+  "rationale": "structural: **Decision retained.** The only change is to the body of the attached test `tests/authoring_batch.rs#fn[request_history_links_provider_calls_and_respects_the_users_capture_mode]`. The requirement text and the implementation roots are unchanged: `src/config.rs#struct[UserAuthoringConfig]`, `src/config.rs#struct[WorkspaceAuthoringConfig]`, `src/config.rs#struct[ModelRef]`, `src/config.rs#impl[BackendConfig]/fn[model_ref]` and `requirements.sdk.graph.agent-harness.agent_config.settings`. I reread all of them and the old premises still hold:\n- `UserAuthoringConfig` has `capture_transcripts: Option<bool>`, which is `None` when the key is omitted. It also has `default`, `configs` and `projects`.\n- `WorkspaceAuthoringConfig` has `default` and `configs`. `configs` defaults to an empty map.\n- `ModelRef` holds `backend` and `model`.\n- `model_ref` copies the exact model string for each backend variant. It carries no profile, region or endpoint settings.\n\n**The changed test.** I read its current body. It still runs the CLI twice. In the second run it inserts `capture_transcripts = false` under `[authoring]`. It then asserts that the history header's `capture_mode` is `full` when the key is omitted and `metadata_only` when it is false. It checks payload events only in full mode. So the test still shows that the optional boolean parses and that omitting it means true. That is the same premise the old rationale relied on for the `Optional<Boolean>` field. The test adds no new premise. Nothing in it undermines the structural conclusions. The test is a secondary attachment, and its changed body does not change what the implementation roots define.\n\nNo premise is too vague to check.\n\nbehavioral: The previous judgment holds. Only one input changed: the body of `tests/authoring_batch.rs#fn[request_history_links_provider_calls_and_respects_the_users_capture_mode]`. The old rationale used it for one premise. An omitted `capture_transcripts` gives `capture_mode` \"full\", and `capture_transcripts = false` gives \"metadata_only\".\n\nThe current body still supports that premise.\n- It loops over `full` in `[true, false]`.\n- For `false`, it rewrites the fixture's `[authoring]` header to add `capture_transcripts = false`. `Fixture::new` in `tests/authoring_batch.rs` does emit that `[authoring]` header, and its config text has no `capture_transcripts` line. So the `true` case exercises the omitted-value default.\n- It asserts `header[\"capture_mode\"]` equals \"full\" or \"metadata_only\" to match.\n- In the `false` case it also checks that only metadata events appear and that no payload text is recorded.\n\nThe new body adds many assertions about history linkage, settings and exports. These do not weaken or contradict the capture-mode premise. The requirement `requirements.authoring.configuration_structure` is unchanged, and so are the other marked tests and their roles. The other obligations were established in the old rationale by the unchanged tests in `tests/configuration.rs` and by `policy_comes_from_the_flag_then_the_configuration_then_defaults_to_confirm`. In particular, `user_authoring_capture_preference_round_trips_both_boolean_values` still covers the true and false parse and round-trip. I found no invalidated premise, so the decision stands.",
+  "references": "1109563775dfbde90e24f6f7902a4a4f7a5d29b0017d4ef696c19848c8f79727",
   "inputs": [
     {
       "requirements": "requirements.authoring.configuration_structure",
@@ -17,6 +17,7 @@
         "```text",
         "UserAuthoringConfig {",
         "    default: Optional<ConfigName>,",
+        "    capture_transcripts: Optional<Boolean>,   // omitted means true",
         "    configs: Map<ConfigName, AuthoringConfig>,",
         "    projects: Map<CanonicalProjectRoot, ProjectSelection>,",
         "}",
@@ -95,7 +96,7 @@
     {
       "file": "src/config.rs",
       "item": "struct[UserAuthoringConfig]",
-      "hash": "d2e5b7da032551910106c5024d9b6a286b1603c0268a63b9a2b851fe3330153b"
+      "hash": "6e6f496baa9b337afce64a34a81cc1091c99fd6b73893da2f365131ae4d5fdbc"
     },
     {
       "file": "src/config.rs",
@@ -108,54 +109,9 @@
       "hash": "6b39ba6a6ed8ed6eb5457c03cc48916a94fdaebe74e2be6058cad2dbdf3343a4"
     },
     {
-      "file": "src/config.rs",
-      "item": "",
-      "hash": "e7149a953699fcb78d559a0e4ebc3cc81c8afe0720452ac54890f714f0f81966"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "struct[ProjectSelection]",
-      "hash": "9c20bc057d63c1972e2664967a18366422b22742143a834e81e89927f892ce30"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "struct[AuthoringConfig]",
-      "hash": "d374f32df0798a6e989353a20db09dd6fbf087ffd4ba829ba3bc3dcf0eb3b133"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "enum[BackendConfig]",
-      "hash": "021d3215d0c12d74640c3ca5707ac7430c183ef7654f3d5c25909d839124e06f"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "enum[AssessmentPolicy]",
-      "hash": "dbb3e10811bc37e45c590d79863df8dc23214c5e9af7731079fdc818e58245ff"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "enum[BackendKind]",
-      "hash": "95df6fe040bf4139b65ed0eabe4eb18e54bf76a76be6bbff286956efc65ebdf7"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "struct[BedrockConfig]",
-      "hash": "e123937a7e339468258c2a8a9a0926311f6b446c5430b1aaf5668aa82d758e15"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "impl[OpenAiConfig]",
-      "hash": "89c19a8e3d3706fbae13fc5bdd6bafb212eb8e2e76ecee8b71b98bf6c2f8e4e1"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "impl[BackendConfig]",
-      "hash": "89f9609ad7fd98c1f422467495d9329d8db47300ad32edeeaea77fb4adfa95c1"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "impl[OpenAiConfig]/fn[model]",
-      "hash": "bb2a918ac25f44a81c1b36b7dea982ea364704b0ed8b528505a86840a1319d6d"
+      "file": "tests/authoring_batch.rs",
+      "item": "fn[request_history_links_provider_calls_and_respects_the_users_capture_mode]",
+      "hash": "1f63ca780aaa07490b03222b60eb198b4d6500e6354cda6a3fa50595f790fea9"
     },
     {
       "file": "tests/authoring_batch.rs",
@@ -216,10 +172,250 @@
       "file": "tests/configuration.rs",
       "item": "fn[openai_defaults_are_effective_only_and_explicit_values_win]",
       "hash": "694de1ad2802366f472b78c3a6bf63c800fee820e569933eadb308bd2367fb14"
+    },
+    {
+      "file": "tests/configuration.rs",
+      "item": "fn[user_authoring_capture_preference_round_trips_both_boolean_values]",
+      "hash": "cc5894402ced345e5b8d937c7dfc416bda62072302ff14acbe280a36910a2a29"
+    },
+    {
+      "file": "tests/authoring_batch.rs",
+      "item": "impl[Fixture]/fn[new]",
+      "hash": "4232a9d642af56c7f0602db994ae0c5ec034f0548d1eb34d695a9845328845c0"
     }
   ],
-  "format_version": 3,
-  "review_version": "habeas-review-v1",
+  "review_context": {
+    "attachments": [
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[WorkspaceAuthoringConfig]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[UserAuthoringConfig]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[ModelRef]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "impl[BackendConfig]/fn[model_ref]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_batch.rs"
+            },
+            "selector": "fn[policy_comes_from_the_flag_then_the_configuration_then_defaults_to_confirm]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_batch.rs"
+            },
+            "selector": "fn[request_history_links_provider_calls_and_respects_the_users_capture_mode]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[backend_configuration_round_trips_without_materializing_defaults]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[authoring_concurrency_defaults_overrides_and_invalid_values]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[authoring_policy_defaults_to_confirm_and_round_trips]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[explicit_project_and_default_selections_choose_whole_configs]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[workspace_discovery_uses_nearest_file_without_merging_or_rewriting_it]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[explicit_credentials_round_trip_but_diagnostics_and_debug_redact_them]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[user_and_workspace_authoring_tables_round_trip_every_map]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[storage_rules_reject_each_invalid_field_with_its_setting]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[openai_configuration_preserves_model_and_resolves_credentials]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[openai_policy_defaults_to_once_without_changing_explicit_policy]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[openai_defaults_are_effective_only_and_explicit_values_win]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[user_authoring_capture_preference_round_trips_both_boolean_values]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "structural": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "**Decision retained.** The only change is to the body of the attached test `tests/authoring_batch.rs#fn[request_history_links_provider_calls_and_respects_the_users_capture_mode]`. The requirement text and the implementation roots are unchanged: `src/config.rs#struct[UserAuthoringConfig]`, `src/config.rs#struct[WorkspaceAuthoringConfig]`, `src/config.rs#struct[ModelRef]`, `src/config.rs#impl[BackendConfig]/fn[model_ref]` and `requirements.sdk.graph.agent-harness.agent_config.settings`. I reread all of them and the old premises still hold:\n- `UserAuthoringConfig` has `capture_transcripts: Option<bool>`, which is `None` when the key is omitted. It also has `default`, `configs` and `projects`.\n- `WorkspaceAuthoringConfig` has `default` and `configs`. `configs` defaults to an empty map.\n- `ModelRef` holds `backend` and `model`.\n- `model_ref` copies the exact model string for each backend variant. It carries no profile, region or endpoint settings.\n\n**The changed test.** I read its current body. It still runs the CLI twice. In the second run it inserts `capture_transcripts = false` under `[authoring]`. It then asserts that the history header's `capture_mode` is `full` when the key is omitted and `metadata_only` when it is false. It checks payload events only in full mode. So the test still shows that the optional boolean parses and that omitting it means true. That is the same premise the old rationale relied on for the `Optional<Boolean>` field. The test adds no new premise. Nothing in it undermines the structural conclusions. The test is a secondary attachment, and its changed body does not change what the implementation roots define.\n\nNo premise is too vague to check."
+      },
+      "behavioral": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "The previous judgment holds. Only one input changed: the body of `tests/authoring_batch.rs#fn[request_history_links_provider_calls_and_respects_the_users_capture_mode]`. The old rationale used it for one premise. An omitted `capture_transcripts` gives `capture_mode` \"full\", and `capture_transcripts = false` gives \"metadata_only\".\n\nThe current body still supports that premise.\n- It loops over `full` in `[true, false]`.\n- For `false`, it rewrites the fixture's `[authoring]` header to add `capture_transcripts = false`. `Fixture::new` in `tests/authoring_batch.rs` does emit that `[authoring]` header, and its config text has no `capture_transcripts` line. So the `true` case exercises the omitted-value default.\n- It asserts `header[\"capture_mode\"]` equals \"full\" or \"metadata_only\" to match.\n- In the `false` case it also checks that only metadata events appear and that no payload text is recorded.\n\nThe new body adds many assertions about history linkage, settings and exports. These do not weaken or contradict the capture-mode premise. The requirement `requirements.authoring.configuration_structure` is unchanged, and so are the other marked tests and their roles. The other obligations were established in the old rationale by the unchanged tests in `tests/configuration.rs` and by `policy_comes_from_the_flag_then_the_configuration_then_defaults_to_confirm`. In particular, `user_authoring_capture_preference_round_trips_both_boolean_values` still covers the true and false parse and round-trip. I found no invalidated premise, so the decision stands."
+      }
+    }
+  },
   "dependencies": [
     {
       "Node": [
@@ -228,7 +424,7 @@
         },
         {
           "scheme": "habeas-reference-set-v1",
-          "value": "9a9e4e4c6b178c08d7677dee5750f9aa9225ca1940903274ed8a4c967f21a343"
+          "value": "1109563775dfbde90e24f6f7902a4a4f7a5d29b0017d4ef696c19848c8f79727"
         }
       ]
     },
@@ -239,7 +435,7 @@
         },
         {
           "scheme": "habeas-input-v1",
-          "value": "6c89bded4553a8d768fa8b6afe4058e4b234c03ffebc40bef882e61916cf9af0"
+          "value": "04098743e704c36966b1a3bae910e4c466febe0f3dafc7279551296218bcb4d1"
         }
       ]
     },
@@ -284,7 +480,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "d2e5b7da032551910106c5024d9b6a286b1603c0268a63b9a2b851fe3330153b"
+          "value": "6e6f496baa9b337afce64a34a81cc1091c99fd6b73893da2f365131ae4d5fdbc"
         }
       ]
     },
@@ -328,167 +524,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "src/config.rs"
+              "location": "tests/authoring_batch.rs"
             },
-            "selector": ""
+            "selector": "fn[request_history_links_provider_calls_and_respects_the_users_capture_mode]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "7aa6097491e40bfd6f7ecdc336b38df737b0905a882b2161f28719f1b6a3c9e0"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "struct[ProjectSelection]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "9c20bc057d63c1972e2664967a18366422b22742143a834e81e89927f892ce30"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "struct[AuthoringConfig]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "d374f32df0798a6e989353a20db09dd6fbf087ffd4ba829ba3bc3dcf0eb3b133"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "enum[BackendConfig]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "021d3215d0c12d74640c3ca5707ac7430c183ef7654f3d5c25909d839124e06f"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "enum[AssessmentPolicy]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "dbb3e10811bc37e45c590d79863df8dc23214c5e9af7731079fdc818e58245ff"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "enum[BackendKind]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "95df6fe040bf4139b65ed0eabe4eb18e54bf76a76be6bbff286956efc65ebdf7"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "struct[BedrockConfig]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "e123937a7e339468258c2a8a9a0926311f6b446c5430b1aaf5668aa82d758e15"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "impl[OpenAiConfig]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "d32f6f1c8685e85617998b61c5cf88a6607321005bfcb6f77a69d1561baa18bd"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "impl[BackendConfig]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "228d63a1376ced64c1fa43b094911d93059ed324cfc4ca35a7dc72ead040fb84"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "impl[OpenAiConfig]/fn[model]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "bb2a918ac25f44a81c1b36b7dea982ea364704b0ed8b528505a86840a1319d6d"
+          "value": "c2f689865ff39baaeeee9ad438ef0ca56bf6d03a1f65faf0b0b7c3756fea28c2"
         }
       ]
     },
@@ -695,10 +738,46 @@
           "value": "694de1ad2802366f472b78c3a6bf63c800fee820e569933eadb308bd2367fb14"
         }
       ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[user_authoring_capture_preference_round_trips_both_boolean_values]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "cc5894402ced345e5b8d937c7dfc416bda62072302ff14acbe280a36910a2a29"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_batch.rs"
+            },
+            "selector": "impl[Fixture]/fn[new]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4232a9d642af56c7f0602db994ae0c5ec034f0548d1eb34d695a9845328845c0"
+        }
+      ]
     }
   ],
+  "format_version": 3,
+  "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "d949f8616bff116e4222f416fd53c94b4a41c170975525fdb6b2bb7af191585f",
-    "behavioral": "e14b6f2310bb036f6042f05693f09a54fd140c4b6c7a53bc7c0927297e8ffd7d"
+    "structural": "e23785ff74030f0a8557ff8b55efe663a8bbf2a85864ba0e7d91f2c2fa8a7524",
+    "behavioral": "45081b4af552ce819aab8f4803b673bf4feffde7b77a02d2524129919387adfc"
   }
 }

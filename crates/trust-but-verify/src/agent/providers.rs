@@ -33,6 +33,69 @@ pub struct RigProvider {
     caches: bool,
 }
 
+/// Observe only the serialized JSON body, before credentials are attached or sent.
+#[derive(Debug)]
+struct RequestHistory;
+
+impl RequestHistory {
+    // {impl}`requirements.authoring.history.transcript`
+    fn record(body: &[u8]) -> io::Result<()> {
+        if super::telemetry::full() {
+            let payload: Value = serde_json::from_slice(body)?;
+            super::telemetry::emit(
+                "provider_request",
+                true,
+                || serde_json::json!({"payload":payload}),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl rig_core::http_client::HttpMiddleware for RequestHistory {
+    fn before_request_body<'a>(
+        &'a self,
+        _: rig_core::http_client::Exchange<'a>,
+        _: &'a rig_core::http_client::HeaderMap,
+        body: rig_core::http_client::Bytes,
+    ) -> rig_core::wasm_compat::WasmBoxedFuture<
+        'a,
+        rig_core::http_client::Result<rig_core::http_client::Bytes>,
+    > {
+        Box::pin(async move {
+            Self::record(&body)
+                .map_err(|e| rig_core::http_client::Error::Permanent(Box::new(e)))?;
+            Ok(body)
+        })
+    }
+}
+
+impl aws_sdk_bedrockruntime::config::Intercept for RequestHistory {
+    fn name(&self) -> &'static str {
+        "AuthoringRequestHistory"
+    }
+    fn read_before_signing(
+        &self,
+        context: &aws_sdk_bedrockruntime::config::interceptors::BeforeTransmitInterceptorContextRef<
+            '_,
+        >,
+        _: &aws_sdk_bedrockruntime::config::RuntimeComponents,
+        _: &mut aws_sdk_bedrockruntime::config::ConfigBag,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if let Some(body) = context.request().body().bytes() {
+            Self::record(body)?;
+        }
+        Ok(())
+    }
+}
+
+// {impl}`requirements.authoring.history.transcript`
+async fn bedrock_service_config(config: &BedrockConfig) -> aws_sdk_bedrockruntime::Config {
+    aws_sdk_bedrockruntime::config::Builder::from(&bedrock_sdk_config(config).await)
+        .interceptor(RequestHistory)
+        .build()
+}
+
 impl RigProvider {
     // {impl}`requirements.authoring.provider`
     // {impl}`requirements.authoring.rig_configuration_mapping`
@@ -40,7 +103,8 @@ impl RigProvider {
     pub async fn connect(config: &BackendConfig) -> io::Result<Self> {
         let model = match config {
             BackendConfig::Bedrock(config) => {
-                let sdk = aws_sdk_bedrockruntime::Client::new(&bedrock_sdk_config(config).await);
+                let service = bedrock_service_config(config).await;
+                let sdk = aws_sdk_bedrockruntime::Client::from_conf(service);
                 rig_bedrock::client::BedrockRuntime::from(sdk)
                     .completion(&config.model)
                     .erase()
@@ -49,7 +113,7 @@ impl RigProvider {
                 let key = config.resolved_api_key()?;
                 rig_core::providers::openai::OpenAIConfig::new(key)
                     .with_base_url(config.resolved_endpoint())
-                    .client()
+                    .connect(rig_reqwest::shared().with_middleware(RequestHistory))
                     .responses(config.resolved_model())
                     .erase()
             }
@@ -61,7 +125,10 @@ impl RigProvider {
                 if let Some(key) = config.resolved_api_key()? {
                     provider = provider.with_api_key(key);
                 }
-                provider.client().native_completion(&config.model).erase()
+                provider
+                    .connect(rig_reqwest::shared().with_middleware(RequestHistory))
+                    .native_completion(&config.model)
+                    .erase()
             }
         };
         Ok(Self {
@@ -609,7 +676,14 @@ mod tests {
     async fn bedrock_sdk_retries_are_disabled() {
         let config: BedrockConfig =
             toml::from_str("model = 'test'\nregion = 'us-west-2'\n").unwrap();
-        let sdk = bedrock_sdk_config(&config).await;
+        use aws_sdk_bedrockruntime::config::Intercept;
+        let sdk = bedrock_service_config(&config).await;
+        assert_eq!(
+            sdk.interceptors()
+                .filter(|entry| entry.name() == "AuthoringRequestHistory")
+                .count(),
+            1
+        );
         let retry = sdk.retry_config().expect("retry configuration is set");
         assert_eq!(retry.max_attempts(), 1, "{retry:?}");
     }

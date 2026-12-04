@@ -1,7 +1,7 @@
 {
   "requirement": "HC creates one `HabeasDomain` with an empty graph and a validation cache. It scans source snapshots through that cache, discovers declarations and references, and populates the domain's graph. Reviews query the populated domain using the same cache. A reference and its declaration resolve to the same node in either discovery order.",
   "determination": true,
-  "rationale": "structural: The previous judgment still holds. The only change is that `src/authoring/batch.rs#fn[assess_round]` was consulted as context. The earlier rationale used it for one premise: that `new` is followed by `populate_graph`. The current body still does this. It calls `crate::sdk::HabeasDomain::new(root, &inspection.definitions, &inspection.outlines)` and then `domain.populate_graph()?`. It then clones that populated domain for the reviews.\n\nThe two attached roots are unchanged. `src/sdk.rs#impl[HabeasDomain]/fn[discover]` still builds the domain with empty `relationships` and `fixmes` and a fresh `OutlineCache`. It loads the definition snapshots through `domain.outlines` and then calls `populate_graph`. `src/sdk.rs#impl[HabeasDomain]/fn[new]` still starts with empty `relationships` and clones the caller's `OutlineCache`. `cache()` still returns `&self.outlines.validation`, so the domain's own cache is the one used while populating and while reviewing.\n\n`populate_graph` still takes the reference catalog from `self.outlines`. The earlier rationale relied on it interning every node through the domain cache, which is why a reference and its declaration get the same node in either discovery order. This change does not touch that premise.\n\nbehavioral: Obligations from `requirements.sdk.habeas.graph_discovery`, with the tests that cover each:\n\n1. **Empty graph and cache at creation.** `src/sdk.rs` `mod[tests]/fn[a_reference_discovered_before_its_declaration_keeps_its_node]` builds `HabeasDomain::new`. It asserts that `definitions` and `relationships` are empty before population.\n\n2. **Scanning through the domain's cache, and populating the graph.**\n   - `src/authoring/sdk.rs` `mod[tests]/fn[domain_shares_discovery_snapshots_with_tracked_reads]` runs `HabeasDomain::discover` and checks `Implements` edges to the `fn[helper]` source node. It edits the file after discovery. A snapshot taken through `graph.cache()` and a re-read through `outlines.validation` both still return the original text, so both go through the one cache. It also checks the node paths.\n   - `src/inputs.rs` `mod[tests]/fn[clones_share_sources_loaded_after_cloning_but_new_runs_read_changes]` checks that clones of the cache share sources, that the cached parse is reused (`Arc::ptr_eq`), and that a fresh cache sees the change.\n   - `src/inputs.rs` `mod[tests]/fn[clones_share_overrides_and_failed_reads]` checks that overrides and failed reads are shared across clones.\n\n3. **Declarations and references discovered into the graph.** `src/authoring/domain_tools.rs` `mod[tests]/fn[domain_discovery_returns_readable_nodes_without_recording_their_contents]` discovers a project and asserts the following:\n   - The declarations are looked up (the full list and a glob selection).\n   - The `Cites`, `Implements`, `Tests` and `Acknowledges` edges each resolve to the right source selector.\n   - The site queries return the expected nodes.\n\n4. **Reviews query the populated domain with the same cache.** In the same test, `cx.read` and `cx.read_snapshot` on the discovered nodes work, and the dependencies they record match. In the `src/authoring/sdk.rs` test, `inspection.read(&source)` equals the snapshot's selection, and its dependency is recorded.\n\n5. **A reference and its declaration resolve to the same node in either order.**\n   - Reference first: `a_reference_discovered_before_its_declaration_keeps_its_node` interns the node from the reference first, then loads the definitions and populates the graph. It asserts the node from the reference equals the node from the declaration, and that the `Implements` edges from that node still resolve.\n   - Declaration first: the discovery tests intern the requirement node after discovery. Edges from it to the cited, implemented, tested and acknowledged sources only resolve if the declaration's node is the one the references attached to.\n\nI found no gap in the observable obligations.",
+  "rationale": "structural: The previous judgment still holds. The only change is to the consulted context `src/authoring/batch.rs#fn[assess_round]`. The earlier rationale used it for one premise: that a domain built with `new` is populated before reviews query it. That premise is still true, but `assess_round` no longer builds the domain itself. It now calls `inspection.authoring_domain()`. The body of `src/evidence.rs#impl[RepositoryInspection]/fn[authoring_domain]` creates the domain with `crate::sdk::HabeasDomain::new(&self.root, &self.definitions, &self.outlines)` and then calls `domain.populate_graph()`. It stores the result in a `OnceLock` and returns clones of it. So `assess_round` hands each assessment a clone of the populated domain, which keeps the cache of the `OutlineCache` that `new` cloned. The rest of `assess_round` covers concurrency, interrupts and record persistence. None of that affects graph discovery.\n\nThe two attached roots are unchanged. `src/sdk.rs#impl[HabeasDomain]/fn[discover]` builds the domain with empty `relationships` and `fixmes` and a fresh `OutlineCache`. It loads the definition snapshots through `domain.outlines` and then calls `populate_graph`. `src/sdk.rs#impl[HabeasDomain]/fn[new]` starts with empty `relationships` and clones the caller's `OutlineCache`.\n\n`src/sdk.rs#impl[HabeasDomain]/fn[populate_graph]` still takes the reference catalog from `self.outlines`. It interns declaration nodes through `self.cache().intern_node`, so a reference and its declaration get the same node in either discovery order. That premise is not touched by the change.\n\nThe old rationale also said `cache()` returns `&self.outlines.validation`. I did not re-read `cache()`, because the selector `impl[HabeasDomain]/fn[cache]` does not resolve in the current outline. That premise is too vague to check, and nothing in the change affects it. `populate_graph` still calls `self.cache()` for interning, as before.\n\nbehavioral: Obligations from `requirements.sdk.habeas.graph_discovery`, with the tests that cover each:\n\n1. **Empty graph and cache at creation.** `src/sdk.rs` `mod[tests]/fn[a_reference_discovered_before_its_declaration_keeps_its_node]` builds `HabeasDomain::new`. It asserts that `definitions` and `relationships` are empty before population.\n\n2. **Scanning through the domain's cache, and populating the graph.**\n   - `src/authoring/sdk.rs` `mod[tests]/fn[domain_shares_discovery_snapshots_with_tracked_reads]` runs `HabeasDomain::discover` and checks `Implements` edges to the `fn[helper]` source node. It edits the file after discovery. A snapshot taken through `graph.cache()` and a re-read through `outlines.validation` both still return the original text, so both go through the one cache. It also checks the node paths.\n   - `src/inputs.rs` `mod[tests]/fn[clones_share_sources_loaded_after_cloning_but_new_runs_read_changes]` checks that clones of the cache share sources, that the cached parse is reused (`Arc::ptr_eq`), and that a fresh cache sees the change.\n   - `src/inputs.rs` `mod[tests]/fn[clones_share_overrides_and_failed_reads]` checks that overrides and failed reads are shared across clones.\n\n3. **Declarations and references discovered into the graph.** `src/authoring/domain_tools.rs` `mod[tests]/fn[domain_discovery_returns_readable_nodes_without_recording_their_contents]` discovers a project and asserts the following:\n   - The declarations are looked up (the full list and a glob selection).\n   - The `Cites`, `Implements`, `Tests` and `Acknowledges` edges each resolve to the right source selector.\n   - The site queries return the expected nodes.\n\n4. **Reviews query the populated domain with the same cache.** In the same test, `cx.read` and `cx.read_snapshot` on the discovered nodes work, and the dependencies they record match. In the `src/authoring/sdk.rs` test, `inspection.read(&source)` equals the snapshot's selection, and its dependency is recorded.\n\n5. **A reference and its declaration resolve to the same node in either order.**\n   - Reference first: `a_reference_discovered_before_its_declaration_keeps_its_node` interns the node from the reference first, then loads the definitions and populates the graph. It asserts the node from the reference equals the node from the declaration, and that the `Implements` edges from that node still resolve.\n   - Declaration first: the discovery tests intern the requirement node after discovery. Edges from it to the cited, implemented, tested and acknowledged sources only resolve if the declaration's node is the one the references attached to.\n\nI found no gap in the observable obligations.",
   "references": "8dae3d41d9468cb6b65c70f1f79bb8696777c1276298d8ddf5a16a3b85b75884",
   "inputs": [
     {
@@ -28,17 +28,17 @@
     {
       "file": "src/authoring/batch.rs",
       "item": "fn[assess_round]",
-      "hash": "d3cb5d13820df3705343d648d28439d257cae0d7414aab096eb52f7029ca4635"
-    },
-    {
-      "file": "src/sdk.rs",
-      "item": "impl[HabeasDomain/Domain]/fn[cache]",
-      "hash": "a9d3e37fa7036ff9aa6efa26f7e78f8a403929dfa55178049a85968db78180c6"
+      "hash": "ab33e7b88e31007e7a8a7fb92716e7f9333573577740b7ff6b110c90c01d426f"
     },
     {
       "file": "src/sdk.rs",
       "item": "impl[HabeasDomain]/fn[populate_graph]",
       "hash": "1319254ddc07147e7b6265ea8bf40ad927ec9439785005bd4e5bf833b23b919f"
+    },
+    {
+      "file": "src/evidence.rs",
+      "item": "impl[RepositoryInspection]/fn[authoring_domain]",
+      "hash": "3d10bf7755f60e2dc31d27d1a4206961b251d05b8f01007bd7462ec9fda25898"
     },
     {
       "file": "src/authoring/domain_tools.rs",
@@ -157,7 +157,7 @@
       "structural": {
         "previous_judgment": true,
         "decision": "retained",
-        "rationale": "The previous judgment still holds. The only change is that `src/authoring/batch.rs#fn[assess_round]` was consulted as context. The earlier rationale used it for one premise: that `new` is followed by `populate_graph`. The current body still does this. It calls `crate::sdk::HabeasDomain::new(root, &inspection.definitions, &inspection.outlines)` and then `domain.populate_graph()?`. It then clones that populated domain for the reviews.\n\nThe two attached roots are unchanged. `src/sdk.rs#impl[HabeasDomain]/fn[discover]` still builds the domain with empty `relationships` and `fixmes` and a fresh `OutlineCache`. It loads the definition snapshots through `domain.outlines` and then calls `populate_graph`. `src/sdk.rs#impl[HabeasDomain]/fn[new]` still starts with empty `relationships` and clones the caller's `OutlineCache`. `cache()` still returns `&self.outlines.validation`, so the domain's own cache is the one used while populating and while reviewing.\n\n`populate_graph` still takes the reference catalog from `self.outlines`. The earlier rationale relied on it interning every node through the domain cache, which is why a reference and its declaration get the same node in either discovery order. This change does not touch that premise."
+        "rationale": "The previous judgment still holds. The only change is to the consulted context `src/authoring/batch.rs#fn[assess_round]`. The earlier rationale used it for one premise: that a domain built with `new` is populated before reviews query it. That premise is still true, but `assess_round` no longer builds the domain itself. It now calls `inspection.authoring_domain()`. The body of `src/evidence.rs#impl[RepositoryInspection]/fn[authoring_domain]` creates the domain with `crate::sdk::HabeasDomain::new(&self.root, &self.definitions, &self.outlines)` and then calls `domain.populate_graph()`. It stores the result in a `OnceLock` and returns clones of it. So `assess_round` hands each assessment a clone of the populated domain, which keeps the cache of the `OutlineCache` that `new` cloned. The rest of `assess_round` covers concurrency, interrupts and record persistence. None of that affects graph discovery.\n\nThe two attached roots are unchanged. `src/sdk.rs#impl[HabeasDomain]/fn[discover]` builds the domain with empty `relationships` and `fixmes` and a fresh `OutlineCache`. It loads the definition snapshots through `domain.outlines` and then calls `populate_graph`. `src/sdk.rs#impl[HabeasDomain]/fn[new]` starts with empty `relationships` and clones the caller's `OutlineCache`.\n\n`src/sdk.rs#impl[HabeasDomain]/fn[populate_graph]` still takes the reference catalog from `self.outlines`. It interns declaration nodes through `self.cache().intern_node`, so a reference and its declaration get the same node in either discovery order. That premise is not touched by the change.\n\nThe old rationale also said `cache()` returns `&self.outlines.validation`. I did not re-read `cache()`, because the selector `impl[HabeasDomain]/fn[cache]` does not resolve in the current outline. That premise is too vague to check, and nothing in the change affects it. `populate_graph` still calls `self.cache()` for interning, as before."
       }
     },
     "reused": [
@@ -234,24 +234,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "d3cb5d13820df3705343d648d28439d257cae0d7414aab096eb52f7029ca4635"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/sdk.rs"
-            },
-            "selector": "impl[HabeasDomain/Domain]/fn[cache]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "a9d3e37fa7036ff9aa6efa26f7e78f8a403929dfa55178049a85968db78180c6"
+          "value": "ab33e7b88e31007e7a8a7fb92716e7f9333573577740b7ff6b110c90c01d426f"
         }
       ]
     },
@@ -269,6 +252,23 @@
         {
           "scheme": "rust-structural-v1:own-v1",
           "value": "1319254ddc07147e7b6265ea8bf40ad927ec9439785005bd4e5bf833b23b919f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/evidence.rs"
+            },
+            "selector": "impl[RepositoryInspection]/fn[authoring_domain]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "3d10bf7755f60e2dc31d27d1a4206961b251d05b8f01007bd7462ec9fda25898"
         }
       ]
     },
@@ -361,7 +361,7 @@
   "format_version": 3,
   "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "9a5bd67c28435f383c85aab2f4f58b853a0fc0b6a646841b2a0126b7e9a1d563",
+    "structural": "67acdc18575cbe8f1f49c7572643e97f1dce15cbf26ca6eded1ff7388faf7385",
     "behavioral": "67ed09056fed94ae0d552cf4be09ae3a8050a9cc18033294bf76eb59d3fdb9b2"
   }
 }
