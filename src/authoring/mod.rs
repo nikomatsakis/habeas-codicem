@@ -5,6 +5,7 @@ mod adaptive;
 mod batch;
 pub(crate) mod corrections;
 mod domain_tools;
+mod history;
 pub(crate) mod inputs;
 mod line_numbers;
 mod progress;
@@ -192,6 +193,10 @@ impl PendingAssessment {
     ) -> io::Result<(AuthoringOutcome, Vec<corrections::Finding>)> {
         self.usage.record.evidence_written = true;
         self.outcome.evidence_path = Some(path);
+        if let Some(trace) = &self.usage.history {
+            trace.evidence(&self.record)?;
+            trace.finished("completed", Some(self.outcome.determination.kind()))?;
+        }
         self.usage.finish("completed").map_err(|error| {
             io::Error::other(format!(
                 "cannot record usage at {} (evidence written: true): {error}",
@@ -207,6 +212,11 @@ impl PendingAssessment {
         } else {
             "failed"
         };
+        if let Some(trace) = &self.usage.history
+            && let Err(e) = trace.finished(outcome, None)
+        {
+            return e;
+        }
         match self.usage.finish(outcome) {
             Ok(()) => io::Error::new(
                 error.kind(),
@@ -266,9 +276,47 @@ pub async fn author_evidence_with_options(
     options: AuthoringOptions,
 ) -> io::Result<Option<AuthoringOutcome>> {
     let root = fs::canonicalize(root)?;
+    let history = history::History::start(
+        &root,
+        subject,
+        options,
+        selection,
+        matches!(output, EvidenceOutput::Stdout),
+    )?;
+    let round_seq = history.round(None)?;
+    let result = author_one(
+        &root, subject, selection, output, options, &history, round_seq,
+    )
+    .await;
+    history.finish(result, |_| "completed")
+}
+async fn author_one(
+    root: &Path,
+    subject: &str,
+    selection: Option<&str>,
+    output: EvidenceOutput,
+    options: AuthoringOptions,
+    history: &history::History,
+    round_seq: u64,
+) -> io::Result<Option<AuthoringOutcome>> {
     let force = options.force || matches!(output, EvidenceOutput::Stdout);
-    if !force && batch::subject_is_current(&root, &AuthoringSubject::parse(subject))? {
-        let subject = AuthoringSubject::parse(subject);
+    let parsed = AuthoringSubject::parse(subject);
+    let (inspection, current, evidence) = batch::inspect_named(root, &parsed)?;
+    let skipped = current && !force;
+    let selection_seq = batch::record_selection(
+        history,
+        round_seq,
+        "initial",
+        &inspection,
+        &parsed,
+        &evidence,
+        if skipped { "keep" } else { "assess" },
+        force,
+        &[],
+    )?;
+    drop(inspection);
+    if skipped {
+        let subject = parsed;
         crate::evidence_format::convert_file(
             &subject.evidence_path(&root),
             &crate::sdk::HabeasNode::review_subject(&subject),
@@ -276,7 +324,14 @@ pub async fn author_evidence_with_options(
         return Ok(None);
     }
     let state = usage_state_root(&root)?;
+    let trace = history.queue(selection_seq)?;
     let mut usage = UsageLog::start(&state, &root, subject)?;
+    history.event(
+        "round_configured",
+        json!({"round_seq":round_seq,"concurrency":1}),
+    )?;
+    trace.started()?;
+    usage.history = Some(trace.clone());
     usage.record.subject_kind = AuthoringSubject::parse(subject)
         .kind_noun(&root)
         .map(str::to_owned);
@@ -313,6 +368,7 @@ pub async fn author_evidence_with_options(
             ),
         )
     })?;
+    trace.finished(outcome, usage.record.determination.as_deref())?;
     let (assessment, findings, config) = result.map_err(|error| {
         io::Error::new(
             error.kind(),
@@ -327,7 +383,11 @@ pub async fn author_evidence_with_options(
     }
     if findings.is_empty() || matches!(output, EvidenceOutput::Stdout) {
         for finding in &findings {
-            eprintln!("{subject}: proposed correction: {}", finding.description());
+            eprintln!(
+                "{subject}: proposed correction: {} (finding {})",
+                finding.description(),
+                finding.id
+            );
         }
         return Ok(Some(assessment));
     }
@@ -342,7 +402,17 @@ pub async fn author_evidence_with_options(
     };
     let round = [(subject.to_owned(), findings)].into();
     let mut progress = progress::BatchProgress::new(options.verbose, false);
-    batch::finish_corrections(&root, &config, policy, &mut progress, &mut batch, round).await?;
+    batch::finish_corrections(
+        &root,
+        &config,
+        policy,
+        &mut progress,
+        &mut batch,
+        round,
+        history,
+        round_seq,
+    )
+    .await?;
     if batch.cancelled {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
@@ -384,7 +454,7 @@ fn usage_state_root(root: &Path) -> io::Result<PathBuf> {
     Ok(state)
 }
 
-pub(crate) async fn prepare_assessment(
+async fn prepare_assessment(
     domain: crate::sdk::HabeasDomain,
     subject: &AuthoringSubject,
     config: &ResolvedAuthoringConfig,
@@ -392,10 +462,13 @@ pub(crate) async fn prepare_assessment(
     force: bool,
     mut cancellation: watch::Receiver<Option<&'static str>>,
     first_conversation_finished: Option<Box<dyn FnOnce() + Send>>,
+    trace: history::AssessmentHistory,
 ) -> io::Result<PendingAssessment> {
     let root = domain.root.clone();
+    trace.started()?;
     let state = usage_state_root(&root)?;
     let mut usage = UsageLog::start(&state, &root, &subject.label())?;
+    usage.history = Some(trace.clone());
     usage.record.subject_kind = match subject {
         AuthoringSubject::Definition(name) => domain.definitions.get(name).map(|d| d.kind.noun()),
         AuthoringSubject::Citation { .. } => Some("citation review"),
@@ -455,6 +528,7 @@ pub(crate) async fn prepare_assessment(
             } else {
                 "failed"
             };
+            trace.finished(outcome, None)?;
             usage.finish(outcome).map_err(|usage_error| {
                 io::Error::new(
                     error.kind(),
@@ -500,6 +574,9 @@ async fn configured_assessment(
         usage,
     )
     .await?;
+    if let Some(trace) = &usage.history {
+        trace.evidence(&evidence)?;
+    }
     let json = format!("{}\n", serde_json::to_string_pretty(&evidence)?);
     let evidence_path = match output {
         EvidenceOutput::File => {
@@ -680,6 +757,7 @@ fn favorability(assessment: &Assessment) -> (u8, bool) {
     (kind, assessment.record["applies"] == Value::Bool(false))
 }
 
+// {impl}`requirements.authoring.history.execution.cause`
 /// Starts the usage record of a further conversation about a subject.
 fn followup_log(
     state: &Path,
@@ -689,6 +767,17 @@ fn followup_log(
     purpose: &str,
 ) -> io::Result<UsageLog> {
     let mut usage = UsageLog::start(state, root, &format!("{} ({purpose})", subject.label()))?;
+    usage.history = first.history.clone();
+    usage.reason = if purpose.contains("confirmation") || purpose == "second assessment" {
+        "confirmation"
+    } else if matches!(
+        first.record.routing_reason,
+        Some("mini_false" | "mini_fixme" | "mini_assessment_failed")
+    ) {
+        "escalation"
+    } else {
+        first.reason
+    };
     usage.record.subject_kind = first.record.subject_kind.clone();
     usage.record.backend = first.record.backend.clone();
     usage.record.model = first.record.model.clone();

@@ -75,8 +75,8 @@ pub(super) fn kinds(sources: &AssessmentSources) -> &'static [ReviewKind] {
 
 #[derive(serde::Serialize, serde::Deserialize, PartialEq, Clone)]
 pub(super) struct Attachment {
-    role: String,
-    node: HabeasNode,
+    pub(super) role: String,
+    pub(super) node: HabeasNode,
 }
 
 pub(super) fn attachments(sources: &AssessmentSources) -> io::Result<Vec<Attachment>> {
@@ -354,6 +354,7 @@ fn changed_dependency(
         .filter(|r| &r.node == node)
         .map(|r| &r.role)
         .collect();
+    let observed = now.as_ref().ok().cloned();
     let event = match now {
         Ok(now) if &now == before => return Ok(None),
         Err(error) => json!({"unresolved":error.to_string()}),
@@ -368,9 +369,14 @@ fn changed_dependency(
         }
         Ok(_) => json!("consulted context"),
     };
-    Ok(Some(
-        json!({"node":node,"event":event,"current_attachment_roles":roles,"previous_attachment_roles":previous_roots.map(|_| former_roles)}),
-    ))
+    let mut delta = json!({"node":node,"event":event,"current_attachment_roles":roles,"previous_attachment_roles":previous_roots.map(|_| former_roles),"expected_fingerprint":before});
+    if node == subject {
+        delta["subject_dependency"] = json!(true);
+    }
+    if let Some(fp) = observed {
+        delta["observed_fingerprint"] = json!(fp);
+    }
+    Ok(Some(delta))
 }
 
 // {impl}`requirements.authoring.stale_reassessment`
@@ -604,4 +610,93 @@ mod tests {
         assert!(changes.contains(&json!({"historical_attachment_membership":"unknown"})));
         assert!(!changes.contains(&json!({"scope":"secondary inputs only"})));
     }
+}
+
+// {impl}`requirements.authoring.history.selection.fingerprints`
+/// Describe the independently changed observations, retaining the role from the saved review.
+pub(super) fn selection_causes(
+    inspection: &crate::evidence::RepositoryInspection,
+    subject: &AuthoringSubject,
+) -> io::Result<Vec<Value>> {
+    let sources = subject.domain_sources(inspection.authoring_domain()?)?;
+    let mut causes = Vec::new();
+    if let History::Saved { routes, .. } = load(&sources, subject)? {
+        for (criterion, route) in kinds(&sources).iter().zip(routes.iter()) {
+            match route {
+                Route::Fresh(reason) => {
+                    let kind = if reason.contains("version") {
+                        "version_incompatible"
+                    } else {
+                        "other"
+                    };
+                    causes.push(
+                        json!({"kind":kind,"code":"fresh_review","criterion":criterion.name()}),
+                    );
+                }
+                Route::Prior { changes, .. } => {
+                    for change in changes {
+                        let change = change.get("unattributed_observation").unwrap_or(change);
+                        if change.get("scope").is_none() {
+                            causes.push(selection_cause(criterion.name(), change));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(causes)
+}
+
+// {impl}`requirements.authoring.history.selection.prior_role`
+// {impl}`requirements.authoring.history.selection.fingerprints`
+// {impl}`requirements.authoring.history.selection.causes`
+fn selection_cause(criterion: &str, change: &Value) -> Value {
+    let mut cause = json!({"criterion":criterion});
+    let kind = if let Some(node) = change.get("node") {
+        let role = if change["event"] == "criterion source" || change["subject_dependency"] == true
+        {
+            "requirement"
+        } else {
+            match change["previous_attachment_roles"].as_array() {
+                None => "unknown",
+                Some(roles) if roles.is_empty() => "discovered",
+                Some(_) => "primary",
+            }
+        };
+        cause["dependency"] = node.clone();
+        cause["prior_role"] = json!(role);
+        cause["expected_fingerprint"] = change["expected_fingerprint"].clone();
+        if let Some(fp) = change.get("observed_fingerprint") {
+            cause["observed_fingerprint"] = fp.clone();
+        } else {
+            cause["resolution_error"] = json!("unresolved");
+        }
+        if change["event"] == "reference set" || change["event"].get("changed_edges").is_some() {
+            "attachments_changed"
+        } else {
+            match role {
+                "requirement" => "requirement_changed",
+                "primary" => "primary_changed",
+                "discovered" => "discovered_changed",
+                _ => "other",
+            }
+        }
+    } else if let Some(attachment) = change
+        .get("added_attachment")
+        .or_else(|| change.get("removed_attachment"))
+    {
+        cause["attachment"] = attachment.clone();
+        "attachments_changed"
+    } else {
+        match change["changed"].as_str() {
+            Some("criterion standard" | "criterion source") => "requirement_changed",
+            Some("reference set") => "attachments_changed",
+            _ => "other",
+        }
+    };
+    cause["kind"] = json!(kind);
+    if kind == "other" {
+        cause["code"] = json!(change["changed"].as_str().unwrap_or("validation"));
+    }
+    cause
 }

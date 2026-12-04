@@ -1,7 +1,7 @@
 {
   "requirement": "During one call to `verify`, direct reads by the criterion and\nreads served by the SDK's agent tools record inputs in the same\n`ValidationContext`. For example, if criterion code reads a test and the agent\nthen reads its helper, both node fingerprints accompany the returned answer.\nA subsequent verification starts with an empty dependency list.",
   "determination": true,
-  "rationale": "structural: The only structural clause is \"direct reads by the criterion and reads served by the SDK's agent tools record inputs in the same `ValidationContext`\". An implementation that gave the agent tools their own context and merged the dependency lists afterwards would look the same from outside but would break \"the same\". So this clause constrains the implementation. The rest is behavioral: \"both node fingerprints accompany the returned answer\", and \"a subsequent verification starts with an empty dependency list\".\n\nThe supplied roots cover it:\n- `crates/trust-but-verify/src/graph.rs#impl[Validator<'d, D>]/fn[execute]` builds one `ValidationContext::configured` for each call. It passes `&mut ctx` to `criterion.execute`, so the criterion's direct reads record into it. It then returns `ctx.dependencies()` in the `Fingerprinted` result. Each `verify` call goes through `verify` → `execute`, so every call creates a fresh context. That gives the empty starting dependency list.\n- `crates/trust-but-verify/src/procedure.rs#impl[Ask<'a, 'd, D, R, P>]#2/fn[execute]` reads nodes through `self.ctx.prepare_read` and `self.ctx.prepare_edges`. It then calls `agent.run(request, self.ctx)` with that same context.\n- The agent implementations take that context as `inspection: &ValidationContext`. `crates/trust-but-verify/src/agent/configured.rs#impl[ConfiguredAgent/Agent<D>]/fn[run]` and `crates/trust-but-verify/src/agent/tools.rs#impl[ToolAgent<P, T>/Agent<D>]/fn[run]` pass it on to `run_with_domain_tools`. `crates/trust-but-verify/src/agent/tools.rs#impl[SessionTools<'a, D>]/fn[read_node]` reads through `inspection.prepare_read`. Tool reads therefore land in the same context the criterion used.\n\nNo further root is needed. The agent run path is reached from the marked `Ask::execute`, and the context is created in the marked `Validator::execute`.\n\nbehavioral: The tests cover both obligations in `requirements.sdk.graph.validation-context.shared_context`. I did not read the `ReadThenAsk` or `Memory` fixtures. The verdict rests on the test bodies and their assertions.\n\n**1. One shared `ValidationContext` during a single `verify` call.**\n- `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]` runs the requirement's own example. The criterion (`ReadThenAsk`) reads a node directly, then the agent calls `read_node` on node handle 0, which is the pre-interned `TestNode{id:7}`. The test asserts that `answer.dependencies()` is exactly two `Dependency::Node` entries, for node 42 and node 7, each with its fingerprint. A context that recorded only direct reads, or only tool reads, would fail this assertion.\n- `crates/trust-but-verify/src/agent/configured.rs#mod[tests]/fn[configured_agent_uses_domain_source_tools_in_independent_executions]` runs a configured agent against a local server. The opening node is read by the criterion, and the agent reads other nodes and search excerpts through its tools. The test asserts the full ordered dependency list of five entries, mixing the direct read and the tool reads. It runs the verification twice, and the same exact list is asserted in each run.\n- `crates/trust-but-verify/src/agent/tests.rs#fn[concurrent_tool_agents_isolate_histories_pages_and_submissions_and_share_reads]` checks that two concurrent agent calls on one context accumulate their reads into one shared dependency set. It asserts that `ctx.dependencies()` contains the node and edge dependencies from both calls, and that `finish` returns the same set.\n\n**2. A subsequent verification starts with an empty dependency list.**\n- `crates/trust-but-verify/src/graph/validation_tests.rs#fn[a_second_verification_starts_with_an_empty_trace]` calls `verify` twice on the same `Validator`. The first answer's dependencies are exactly the subject node. The second answer's dependencies are exactly `[Dependency::Node(other, fp(\"other\"))]`. Nothing from the first call carries over, so a context or trace reused between calls would fail.\n- The `configured.rs` test repeats the same assertion on a reused domain. It asserts the identical five-entry dependency list on both iterations.\n\nI found no untested obligation and no missing marker.",
+  "rationale": "structural: I keep the earlier judgment. The changes to `read_node`, `converse` and `dispatch` don't undermine any premise the old rationale relied on.\n\n- **One context per call.** `Validator::execute` in `crates/trust-but-verify/src/graph.rs` still creates one fresh `ValidationContext::configured` per call. It still returns `ctx.dependencies()` with the answer. A later `verify` call therefore starts with an empty list.\n- **Judge calls use the criterion's context.** `Ask::execute` in `crates/trust-but-verify/src/procedure.rs` still passes `self.ctx` to `agent.run`. It also records the criterion's own reads, such as `prepare_read` and `observe_edges_by`, on that same context.\n- **The agent keeps that context.** `ToolAgent`'s `Agent::run` passes `inspection` to `run_with_domain_tools`. That call builds `GraphSession::new(inspection, ...)`, which stores the reference. It also passes `inspection` to `converse`.\n- **`read_node` (changed).** It reads through the shared context with `inspection.prepare_read`. It records nothing itself. It returns a `ToolDelivery` carrying `Dependency::Node(node, snapshot.fingerprint)`.\n- **`dispatch` (changed).** The `read_node` arm calls `self.tools.read_node(self.inspection, ...)` and queues the delivery's dependencies in `self.pending`. The `outgoing_edges` arm pushes `Dependency::OutgoingEdges` and the generic arm extends `pending`. All of these use the stored shared `inspection`.\n- **`converse` (changed).** After a provider response succeeds, it calls `context.record_read` for the opening inputs. It then calls `session.delivered()`. `GraphSession::delivered` drains `pending` and calls `self.inspection.record_read` or `observe_edges`. `context` and `inspection` are the same `ValidationContext`.\n\nSo tool reads and the criterion's direct reads both land in one `ValidationContext`. That matches the example in `requirements.sdk.graph.validation-context.shared_context`: a test read by criterion code and a helper read by the agent both accompany the answer. The changes only moved when a tool read is recorded, which is now at delivery rather than inside `read_node`. They didn't change which context records it.\n\nbehavioral: I keep the earlier judgment. The only change is the body of `crates/trust-but-verify/src/agent/tools.rs#impl[SessionTools<'a, D>]/fn[read_node]`, which the earlier verdict consulted as a helper. I re-read the current body. The requirement text has not changed. The test bodies, which I did not re-read, are not among the changed inputs, so I treat the earlier assessment of them as still valid.\n\nThe earlier rationale depended on one property of the tool read path. It must prepare the read through the caller's shared `ValidationContext` and return a `Dependency::Node(node, fingerprint)` observation. That observation puts the tool read in the same trace as the criterion's direct reads.\n\nThe current `read_node` still does this:\n- It calls `inspection.prepare_read(&node)` on the `ValidationContext` passed in, which is the context the criterion uses.\n- It builds `Dependency::Node(node, snapshot.fingerprint)` and attaches it to the returned `ToolDelivery`. Both the source-backed branch (`source_read`) and the plain branch (`prepare`) attach it.\n\nThe new code builds source child entries, redacts text and emits optional telemetry. None of it touches the shared trace or the context's lifetime. The tool keeps no dependency state of its own. A later `verify` call still starts with an empty dependency list. So the 'one shared context' premise and the 'empty trace on a later verification' premise both still hold.\n\nThe assertions in `verify_returns_direct_and_tool_reads_in_one_trace`, `configured_agent_uses_domain_source_tools_in_independent_executions`, `concurrent_tool_agents_isolate_histories_pages_and_submissions_and_share_reads` and `a_second_verification_starts_with_an_empty_trace` still check what the earlier rationale said they check. I found no concrete evidence that defeats that reasoning.",
   "references": "4097a7bf39a224b267c1b5d7f7ea4f0180658f088dd7ac08c8dd2a67cc73993b",
   "inputs": [
     {
@@ -30,9 +30,19 @@
       "hash": "13819c4675914551da6e0dde0cc498d09495c2f2124f3f03e353ca0cdfef866a"
     },
     {
-      "file": "crates/trust-but-verify/src/graph.rs",
-      "item": "impl[Validator<'d,%20D>]/fn[verify]",
-      "hash": "3a2bbdb3f06a33cbff7a1af2c5d08a4f87b3be750b183eba7c1b204ee1e50203"
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[SessionTools<'a,%20D>]/fn[read_node]",
+      "hash": "d53ccc3ba8adcac1232381ac7d8ad4d6a0a52fa3d30d1a0228cb76b4a3d01cad"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent.rs",
+      "item": "fn[converse]",
+      "hash": "01887fddf23f8cc7148ea49075bde543dcac12f8063bbd92ecf3a404c5125087"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[dispatch]",
+      "hash": "487c7195177aca210332ded9f927227993ece66644d62a6cdc3bb1663180296f"
     },
     {
       "file": "crates/trust-but-verify/src/agent/tools.rs",
@@ -40,9 +50,24 @@
       "hash": "11c648ce954553d3af7976142c39ab6e107827a43020170853329daea98d87fe"
     },
     {
-      "file": "crates/trust-but-verify/src/agent/configured.rs",
-      "item": "impl[ConfiguredAgent/Agent<D>]/fn[run]",
-      "hash": "f909ba44142455488cfee442b537f570268b6f8e757a6b8202323e54009fbf7b"
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[ToolAgent<P,%20T>]#2/fn[run_with_domain_tools]",
+      "hash": "cd6aad6d404e03666cd233feca81d302ccb7bce0dc053f4fe66ea3fc5f7ef79f"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "struct[GraphSession]",
+      "hash": "7dffaeb3b15f8e6f4347f355d8c6317c22d8e9ddf442f392930851e6d0bdbf7c"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[GraphSession<'a,%20'd,%20D>]/fn[new]",
+      "hash": "4e10f99f472d95e9b844a1242e39c407df7bad30558a5d5529f884eb1961c285"
+    },
+    {
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[delivered]",
+      "hash": "c5fc2757743fbf411ad3c510ec80c2bbb1e1a1dc1fde6f2ccfaa234fd476a8ef"
     },
     {
       "file": "crates/trust-but-verify/src/agent/configured.rs",
@@ -63,50 +88,96 @@
       "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
       "item": "fn[a_second_verification_starts_with_an_empty_trace]",
       "hash": "3807d36d75a29722008bd527d0ec846ec896838a25a6d8e251f22d319f7ec680"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/tools.rs",
-      "item": "impl[SessionTools<'a,%20D>]/fn[read_node]",
-      "hash": "b999a065ceea7b75779e70f0347809fab9efa09b0276baa458269181e26f94cb"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/tools.rs",
-      "item": "impl[ToolAgent<P,%20T>]#2/fn[run_with_domain_tools]",
-      "hash": "cd6aad6d404e03666cd233feca81d302ccb7bce0dc053f4fe66ea3fc5f7ef79f"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/configured.rs",
-      "item": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]",
-      "hash": "5451cf90a5b1d3c9d3975cef574cd40405ab788c6b9a1c594bc676d24b73663f"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/configured.rs",
-      "item": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/fn[execute]",
-      "hash": "2e034602d87923396388e013781aa7156f430e274aed4314ea53fe08ccc69f6a"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/configured.rs",
-      "item": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/fn[version]",
-      "hash": "39ba91029e394681371eb2fec0710b0912350a1a5a0f1fbfa5d75db0348cddf1"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/configured.rs",
-      "item": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/fn[criterion_path]",
-      "hash": "00532b0588a05b799176174e84adf1882efa40b718404377262581b7055c2bf3"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/configured.rs",
-      "item": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/fn[source_node_id]",
-      "hash": "6dc626bd3e590dde8e37bce0e030a49e9669e1df6388b02e08f174f3ab40c7f2"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/configured.rs",
-      "item": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/type[Ok]",
-      "hash": "213940d67b0e63866d0f2cbf24c0efde0b8abd278d454d5225c1dd26e489a248"
     }
   ],
-  "format_version": 3,
-  "review_version": "habeas-review-v1",
+  "review_context": {
+    "attachments": [
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "impl[Validator<'d,%20D>]/fn[execute]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/configured.rs"
+            },
+            "selector": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/configured.rs"
+            },
+            "selector": "mod[tests]/fn[configured_agent_uses_domain_source_tools_in_independent_executions]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tests.rs"
+            },
+            "selector": "fn[concurrent_tool_agents_isolate_histories_pages_and_submissions_and_share_reads]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "fn[a_second_verification_starts_with_an_empty_trace]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "structural": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "I keep the earlier judgment. The changes to `read_node`, `converse` and `dispatch` don't undermine any premise the old rationale relied on.\n\n- **One context per call.** `Validator::execute` in `crates/trust-but-verify/src/graph.rs` still creates one fresh `ValidationContext::configured` per call. It still returns `ctx.dependencies()` with the answer. A later `verify` call therefore starts with an empty list.\n- **Judge calls use the criterion's context.** `Ask::execute` in `crates/trust-but-verify/src/procedure.rs` still passes `self.ctx` to `agent.run`. It also records the criterion's own reads, such as `prepare_read` and `observe_edges_by`, on that same context.\n- **The agent keeps that context.** `ToolAgent`'s `Agent::run` passes `inspection` to `run_with_domain_tools`. That call builds `GraphSession::new(inspection, ...)`, which stores the reference. It also passes `inspection` to `converse`.\n- **`read_node` (changed).** It reads through the shared context with `inspection.prepare_read`. It records nothing itself. It returns a `ToolDelivery` carrying `Dependency::Node(node, snapshot.fingerprint)`.\n- **`dispatch` (changed).** The `read_node` arm calls `self.tools.read_node(self.inspection, ...)` and queues the delivery's dependencies in `self.pending`. The `outgoing_edges` arm pushes `Dependency::OutgoingEdges` and the generic arm extends `pending`. All of these use the stored shared `inspection`.\n- **`converse` (changed).** After a provider response succeeds, it calls `context.record_read` for the opening inputs. It then calls `session.delivered()`. `GraphSession::delivered` drains `pending` and calls `self.inspection.record_read` or `observe_edges`. `context` and `inspection` are the same `ValidationContext`.\n\nSo tool reads and the criterion's direct reads both land in one `ValidationContext`. That matches the example in `requirements.sdk.graph.validation-context.shared_context`: a test read by criterion code and a helper read by the agent both accompany the answer. The changes only moved when a tool read is recorded, which is now at delivery rather than inside `read_node`. They didn't change which context records it."
+      },
+      "behavioral": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "I keep the earlier judgment. The only change is the body of `crates/trust-but-verify/src/agent/tools.rs#impl[SessionTools<'a, D>]/fn[read_node]`, which the earlier verdict consulted as a helper. I re-read the current body. The requirement text has not changed. The test bodies, which I did not re-read, are not among the changed inputs, so I treat the earlier assessment of them as still valid.\n\nThe earlier rationale depended on one property of the tool read path. It must prepare the read through the caller's shared `ValidationContext` and return a `Dependency::Node(node, fingerprint)` observation. That observation puts the tool read in the same trace as the criterion's direct reads.\n\nThe current `read_node` still does this:\n- It calls `inspection.prepare_read(&node)` on the `ValidationContext` passed in, which is the context the criterion uses.\n- It builds `Dependency::Node(node, snapshot.fingerprint)` and attaches it to the returned `ToolDelivery`. Both the source-backed branch (`source_read`) and the plain branch (`prepare`) attach it.\n\nThe new code builds source child entries, redacts text and emits optional telemetry. None of it touches the shared trace or the context's lifetime. The tool keeps no dependency state of its own. A later `verify` call still starts with an empty dependency list. So the 'one shared context' premise and the 'empty trace on a later verification' premise both still hold.\n\nThe assertions in `verify_returns_direct_and_tool_reads_in_one_trace`, `configured_agent_uses_domain_source_tools_in_independent_executions`, `concurrent_tool_agents_isolate_histories_pages_and_submissions_and_share_reads` and `a_second_verification_starts_with_an_empty_trace` still check what the earlier rationale said they check. I found no concrete evidence that defeats that reasoning."
+      }
+    }
+  },
   "dependencies": [
     {
       "Node": [
@@ -170,14 +241,48 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/src/graph.rs"
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
             },
-            "selector": "impl[Validator<'d,%20D>]/fn[verify]"
+            "selector": "impl[SessionTools<'a,%20D>]/fn[read_node]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "3a2bbdb3f06a33cbff7a1af2c5d08a4f87b3be750b183eba7c1b204ee1e50203"
+          "value": "d53ccc3ba8adcac1232381ac7d8ad4d6a0a52fa3d30d1a0228cb76b4a3d01cad"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent.rs"
+            },
+            "selector": "fn[converse]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "01887fddf23f8cc7148ea49075bde543dcac12f8063bbd92ecf3a404c5125087"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[dispatch]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "487c7195177aca210332ded9f927227993ece66644d62a6cdc3bb1663180296f"
         }
       ]
     },
@@ -204,14 +309,65 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/configured.rs"
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
             },
-            "selector": "impl[ConfiguredAgent/Agent<D>]/fn[run]"
+            "selector": "impl[ToolAgent<P,%20T>]#2/fn[run_with_domain_tools]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "f909ba44142455488cfee442b537f570268b6f8e757a6b8202323e54009fbf7b"
+          "value": "cd6aad6d404e03666cd233feca81d302ccb7bce0dc053f4fe66ea3fc5f7ef79f"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "struct[GraphSession]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "7dffaeb3b15f8e6f4347f355d8c6317c22d8e9ddf442f392930851e6d0bdbf7c"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[GraphSession<'a,%20'd,%20D>]/fn[new]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "4e10f99f472d95e9b844a1242e39c407df7bad30558a5d5529f884eb1961c285"
+        }
+      ]
+    },
+    {
+      "Node": [
+        {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
+            },
+            "selector": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[delivered]"
+          }
+        },
+        {
+          "scheme": "rust-structural-v1:own-v1",
+          "value": "c5fc2757743fbf411ad3c510ec80c2bbb1e1a1dc1fde6f2ccfaa234fd476a8ef"
         }
       ]
     },
@@ -282,146 +438,12 @@
           "value": "3807d36d75a29722008bd527d0ec846ec896838a25a6d8e251f22d319f7ec680"
         }
       ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/tools.rs"
-            },
-            "selector": "impl[SessionTools<'a,%20D>]/fn[read_node]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "b999a065ceea7b75779e70f0347809fab9efa09b0276baa458269181e26f94cb"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/tools.rs"
-            },
-            "selector": "impl[ToolAgent<P,%20T>]#2/fn[run_with_domain_tools]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "cd6aad6d404e03666cd233feca81d302ccb7bce0dc053f4fe66ea3fc5f7ef79f"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/configured.rs"
-            },
-            "selector": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "ed74f020f42d8f4c1054615193ee9638a0521b86c9de36772923844f42146d17"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/configured.rs"
-            },
-            "selector": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/fn[execute]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "2e034602d87923396388e013781aa7156f430e274aed4314ea53fe08ccc69f6a"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/configured.rs"
-            },
-            "selector": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/fn[version]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "39ba91029e394681371eb2fec0710b0912350a1a5a0f1fbfa5d75db0348cddf1"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/configured.rs"
-            },
-            "selector": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/fn[criterion_path]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "00532b0588a05b799176174e84adf1882efa40b718404377262581b7055c2bf3"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/configured.rs"
-            },
-            "selector": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/fn[source_node_id]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "6dc626bd3e590dde8e37bce0e030a49e9669e1df6388b02e08f174f3ab40c7f2"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/configured.rs"
-            },
-            "selector": "mod[tests]/fn[verify_returns_direct_and_tool_reads_in_one_trace]/impl[ReadThenAsk/Criterion<TestDomain>]/type[Ok]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "213940d67b0e63866d0f2cbf24c0efde0b8abd278d454d5225c1dd26e489a248"
-        }
-      ]
     }
   ],
+  "format_version": 3,
+  "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "11eb6656e5984afce34109e786854f7faf582fc63aad3ae878414f4eeb3fbfca",
-    "behavioral": "30b7c7165e816c5782b963be062d9f68f3eca3048d7c61934f89832e629ef971"
+    "structural": "bdc49713a114ea4e187a3b7bcc4905eb708551644129268e495acc8612284a75",
+    "behavioral": "d23621a09419b2949bd1b99789e65c5d809c1acb224d9218bca3068967cbcf13"
   }
 }

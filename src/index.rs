@@ -282,6 +282,10 @@ impl LoadedDetailEvidence {
     }
 
     // {cite}`habeas:util`
+    pub(crate) fn raw(&self) -> Option<&str> {
+        self.record.as_deref()
+    }
+
     pub(crate) fn state(&self) -> EvidenceState {
         self.state
     }

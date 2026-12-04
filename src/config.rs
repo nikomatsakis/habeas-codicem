@@ -110,6 +110,8 @@ pub struct BedrockCredentials {
 #[serde(deny_unknown_fields)]
 pub struct UserAuthoringConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_transcripts: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<String>,
     pub configs: BTreeMap<String, AuthoringConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -754,6 +756,39 @@ fn required_directory(
             format!("cannot determine Habeas directory: {name} must be an absolute, nonempty path"),
         )
     })
+}
+
+/// Read just the privacy preference. A current-only request needs no model configuration.
+// {impl}`requirements.authoring.history.capture_preference`
+// {impl}`requirements.authoring.history.invalid_preference`
+pub(crate) fn capture_transcripts() -> io::Result<bool> {
+    let path = user_config_path()?;
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => {
+            return Err(io::Error::new(
+                error.kind(),
+                format!("{}: {error}", path.display()),
+            ));
+        }
+    };
+    // Defer unrelated malformed model settings to normal configuration resolution.
+    // Without a parseable document, do not capture any content.
+    let table = match parse_document(&text, &path) {
+        Ok(table) => table,
+        Err(_) if !text.contains("capture_transcripts") => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    match table
+        .get("authoring")
+        .and_then(|section| section.get("capture_transcripts"))
+    {
+        None => Ok(true),
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| invalid(&path, "authoring.capture_transcripts", "expected a boolean")),
+    }
 }
 
 pub fn load_user_config(path: &Path) -> io::Result<Option<UserConfig>> {

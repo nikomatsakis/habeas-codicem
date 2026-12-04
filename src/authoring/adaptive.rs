@@ -28,6 +28,7 @@ pub(super) async fn assess(
         }
         Err(error) => Err(error),
     };
+    usage.include_child_usage(&log);
     let second = finish_followup(log, "adaptive confirmation", result)?;
     let chosen = select_assessment(first, second);
     usage.record.determination = Some(chosen.determination.kind().into());
@@ -118,6 +119,7 @@ async fn attempt(
         AssessmentPolicy::Once,
     )
     .await;
+    parent.include_child_usage(&log);
     log.finish(if result.is_ok() {
         "completed"
     } else {

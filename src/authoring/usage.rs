@@ -13,7 +13,7 @@ static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 #[derive(Serialize)]
 pub(super) struct UsageRecord {
     version: u32,
-    run_id: String,
+    pub(super) run_id: String,
     project_root: PathBuf,
     subject: String,
     pub subject_kind: Option<String>,
@@ -36,6 +36,8 @@ pub(super) struct UsageRecord {
 }
 
 pub(super) struct UsageLog {
+    pub(super) history: Option<super::history::AssessmentHistory>,
+    pub(super) reason: &'static str,
     pub record: UsageRecord,
     pub path: PathBuf,
     started: Instant,
@@ -66,6 +68,8 @@ impl UsageLog {
                 )
             })?;
         let log = Self {
+            history: None,
+            reason: "initial",
             record: UsageRecord {
                 version: 3,
                 run_id,
@@ -111,7 +115,41 @@ impl UsageLog {
         }
     }
 
+    pub(super) fn include_child_usage(&mut self, child: &Self) {
+        let total = &mut self.record.provider_usage;
+        let measured = &child.record.provider_usage;
+        total.attempts += measured.attempts;
+        total.retries += measured.retries;
+        total.failed_attempts += measured.failed_attempts;
+        total.prepared_inputs += measured.prepared_inputs;
+        total.delivered_inputs += measured.delivered_inputs;
+        for (total, part) in [
+            (&mut total.input_tokens, measured.input_tokens),
+            (&mut total.output_tokens, measured.output_tokens),
+            (&mut total.cached_input_tokens, measured.cached_input_tokens),
+            (
+                &mut total.cache_creation_input_tokens,
+                measured.cache_creation_input_tokens,
+            ),
+            (&mut total.reasoning_tokens, measured.reasoning_tokens),
+        ] {
+            total.reported += part.reported;
+            total.missing_attempts += part.missing_attempts;
+        }
+        for (name, part) in &measured.tools {
+            let tool = total.tools.entry(name.clone()).or_default();
+            tool.calls += part.calls;
+            tool.result_bytes += part.result_bytes;
+        }
+    }
     pub(super) fn finish(&mut self, outcome: &str) -> io::Result<()> {
+        if let Some(trace) = &self.history {
+            trace.usage(
+                &self.record.run_id,
+                &self.record.provider_usage,
+                &self.record.attempts,
+            )?;
+        }
         self.record.outcome = outcome.to_owned();
         self.record.end_time_ms = Some(timestamp());
         self.record.elapsed_ms = self.started.elapsed().as_millis();

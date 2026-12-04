@@ -2191,7 +2191,7 @@ evidence bodies, and patches.
 :::
 
 To opt out, add `capture_transcripts = false` to the existing `[authoring]`
-table in the [user configuration file](configuration.md#locations-and-scope).
+table in the user `config.toml` described under [configuration locations](configuration.md#locations-and-scope).
 Keep any existing model definitions. A complete user file for someone whose
 model definitions live in the workspace is:
 

@@ -158,6 +158,9 @@ impl Server {
                     body: request,
                 });
                 before_reply();
+                if response == json!({"__no_reply":true}) {
+                    continue;
+                }
                 let mut response = response;
                 if response == json!({"__next_page":true}) {
                     let messages = requests.last().unwrap().body["messages"]
@@ -347,6 +350,29 @@ impl Fixture {
         command
     }
 
+    fn history_path(&self, output: &Output) -> PathBuf {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let id = stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("Authoring request "))
+            .expect("request id");
+        self.state
+            .join(if cfg!(windows) {
+                "habeas/state"
+            } else {
+                "habeas"
+            })
+            .join("authoring/history")
+            .join(format!("{id}.jsonl"))
+    }
+
+    fn history(&self, output: &Output) -> Vec<Value> {
+        fs::read_to_string(self.history_path(output))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
     // {cite}`habeas:util`
     fn usage(&self) -> Value {
         let directory = if cfg!(windows) {
@@ -501,6 +527,9 @@ fn behavioral_review_discovers_implementation_locations_without_receiving_their_
 // {test}`requirements.authoring.persistence`
 // {test}`requirements.authoring.reporting`
 // {test}`requirements.sdk.habeas.evidence_format`
+// {test}`requirements.authoring.history.transcript.credentials`
+// {test}`requirements.authoring.history.identity`
+// {test}`requirements.authoring.history.storage.separation`
 fn ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free() {
     let server = Server::start(vec![
         reply(vec![
@@ -555,6 +584,31 @@ fn ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free() {
         assert_eq!(request.body["think"], false);
         assert_eq!(request.body["stream"], false);
     }
+    let history = fixture.history(&output);
+    let serialized = serde_json::to_string(&history).unwrap();
+    assert!(serialized.contains("SECRET_SOURCE_PAYLOAD"));
+    assert!(!serialized.contains(AUTH));
+    assert!(!serialized.to_lowercase().contains("authorization: bearer"));
+    let calls = history
+        .iter()
+        .filter(|r| r["event"] == "attempt_started")
+        .count();
+    assert_eq!(
+        calls,
+        fixture.usage()["provider_usage"]["attempts"]
+            .as_u64()
+            .unwrap() as usize
+    );
+    assert_eq!(history.last().unwrap()["provider_attempt_count"], calls);
+    let tracking = history
+        .iter()
+        .find(|r| r["event"] == "check_started" && r["criterion"] == "fixme-issue-relevance")
+        .unwrap();
+    assert!(
+        !history
+            .iter()
+            .any(|r| r["event"] == "attempt_started" && r["check_seq"] == tracking["seq"])
+    );
     let prompt = prompt_text(&requests[0].body);
     for text in [
         "Assess only the requirement's observable behavioral obligations.",
@@ -1145,8 +1199,12 @@ fn explicit_ignored_reads_return_an_error_and_the_assessment_continues() {
     assert_eq!(usage["provider_usage"]["attempts"], 5, "{tool}: {usage}");
 }
 
+// {test}`requirements.authoring.history.transcript.observations`
 // {test}`requirements.authoring.read_denial`
 #[test]
+// {test}`requirements.authoring.history.transcript.source_access`
+// {test}`requirements.authoring.history.transcript.omissions`
+// {test}`requirements.authoring.history.transcript.tools`
 fn explicit_source_addresses_report_exclusion_reasons_across_agent_tools() {
     let mut calls = vec![
         call(
@@ -1173,8 +1231,14 @@ fn explicit_source_addresses_report_exclusion_reasons_across_agent_tools() {
         "read_node",
         json!({"path":"outside-link.rs"}),
     ));
+    calls.push(call(
+        "missing",
+        "read_node",
+        json!({"path":"absent_file.rs","location":"fn[unknown]"}),
+    ));
+    let first_reply = reply(calls.clone());
     let server = Server::start(vec![
-        reply(calls),
+        first_reply.clone(),
         reply(vec![call(
             "submit",
             "submit_result",
@@ -1224,6 +1288,63 @@ fn explicit_source_addresses_report_exclusion_reasons_across_agent_tools() {
             && messages[5].contains("outside the selected root"),
         "{}",
         messages[5]
+    );
+    let history = fixture.history(&output);
+    let provider_reply = history
+        .iter()
+        .find(|r| {
+            r["event"] == "provider_response"
+                && r["payload"]["message"]["tool_calls"]
+                    .as_array()
+                    .is_some_and(|c| c.len() == calls.len())
+        })
+        .unwrap();
+    assert_eq!(provider_reply["payload"], first_reply);
+    let missing = history
+        .iter()
+        .find(|r| r["event"] == "input_observed" && r["dependency"]["path"] == "absent_file.rs")
+        .unwrap();
+    assert_eq!(missing["delivered_value"], Value::Null);
+    assert!(
+        missing["omissions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"field":"/resolved_value","reason":"unavailable"}))
+    );
+    let encoded = serde_json::to_string(&history).unwrap();
+    assert!(!encoded.contains("do not disclose"));
+    let tool_calls: Vec<_> = history
+        .iter()
+        .filter(|r| r["event"] == "tool_called" && r["name"] != "submit_result")
+        .collect();
+    assert_eq!(tool_calls.len(), calls.len());
+    for (call, expected) in tool_calls.into_iter().zip(calls) {
+        assert!(!call["call_id"].is_null());
+        assert_eq!(call["name"], expected["function"]["name"]);
+        assert_eq!(call["arguments"], expected["function"]["arguments"]);
+        let attempt = &history[call["attempt_seq"].as_u64().unwrap() as usize - 1];
+        assert_eq!(attempt["event"], "attempt_started");
+        let result = history
+            .iter()
+            .find(|r| r["event"] == "tool_finished" && r["call_seq"] == call["seq"])
+            .unwrap();
+        let error = result["error"].as_str().unwrap();
+        assert!(messages.iter().any(|message| message.contains(error)));
+    }
+    let denials: Vec<_> = history
+        .iter()
+        .filter(|r| {
+            r["event"] == "input_observed"
+                && r["omissions"].as_array().is_some_and(|o| {
+                    o.contains(&json!({"field":"/resolved_value","reason":"denied"}))
+                })
+        })
+        .collect();
+    assert!(denials.len() >= 4);
+    assert!(
+        denials
+            .iter()
+            .all(|r| r.get("resolved_value").is_none() && r["delivered_value"].is_null())
     );
     let evidence = fs::read_to_string(&fixture.evidence).unwrap();
     for path in [
@@ -2715,6 +2836,7 @@ fn listing_charges_result_bytes_while_only_the_explicit_read_adds_an_input() {
 
 // {test}`requirements.authoring.usage_inputs`
 #[test]
+// {test}`requirements.authoring.history.transcript.observations`
 fn paged_reads_and_searches_charge_only_the_delivered_pages_and_excerpts() {
     let submit = call(
         "submit",
@@ -2781,6 +2903,38 @@ fn paged_reads_and_searches_charge_only_the_delivered_pages_and_excerpts() {
         let matches = search["matches"].as_array().unwrap();
         assert!(!matches.is_empty());
         inputs += matches.len();
+    }
+    let history = fixture.history(&output);
+    let observations: Vec<_> = history
+        .iter()
+        .filter(|r| r["event"] == "input_observed")
+        .collect();
+    for observed in &observations {
+        let check = &history[observed["check_seq"].as_u64().unwrap() as usize - 1];
+        assert_eq!(check["event"], "check_started");
+        assert_eq!(check["seq"], observed["check_seq"]);
+    }
+    for text in &pages[..2] {
+        let observed = observations
+            .iter()
+            .find(|r| r["delivered_value"] == *text)
+            .unwrap();
+        assert!(observed["fingerprint"].is_object() && observed["dependency"].is_object());
+        let page: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(observed["truncated"], page.get("next").is_some());
+    }
+    for text in &pages[2..] {
+        let page: Value = serde_json::from_str(text).unwrap();
+        for hit in page["matches"].as_array().unwrap() {
+            assert!(
+                observations
+                    .iter()
+                    .any(|r| r["search_id"] == page["search_id"]
+                        && r["tag"] == hit["tag"]
+                        && r["resolved_value"] == hit["excerpt"]
+                        && r["delivered_value"] == *hit)
+            );
+        }
     }
     let stats = &fixture.usage()["provider_usage"];
     assert_eq!(stats["prepared_inputs"], inputs);
@@ -2880,6 +3034,7 @@ fn outstanding_search_preserves_the_rationale_correction_attempt() {
 #[test]
 // {test}`requirements.authoring.invocation`
 // {test}`requirements.authoring.line_numbers.rejection`
+// {test}`requirements.authoring.history.transcript.submissions`
 fn missing_duplicate_and_invalid_submissions_preserve_existing_evidence() {
     let valid = json!({"status":"success","rationale":"The reviewed sources support the subject."});
     for calls in [
@@ -2937,6 +3092,16 @@ fn missing_duplicate_and_invalid_submissions_preserve_existing_evidence() {
             assert!(!output.status.success());
             assert!(output.stdout.is_empty());
             assert_eq!(server.finish().len(), count);
+            let history=fixture.history(&output);
+            let rejected:Vec<_>=history.iter().filter(|r|r["event"]=="submission_decided" && r.get("error").is_some()).collect();
+            assert_eq!(rejected.len(),calls.len()*if calls.len()>1 {2} else{1});
+            for decision in rejected {
+                let submitted=&history[decision["submission_seq"].as_u64().unwrap() as usize-1];
+                assert_eq!(submitted["event"],"submission");
+                assert_eq!(submitted["check_seq"],decision["check_seq"]);
+                assert!(calls.iter().any(|call|call["function"]["arguments"]["result"]==submitted["value"]));
+                assert!(decision["error"].is_string());
+            }
             if calls.is_empty() {
                 assert!(String::from_utf8_lossy(&output.stderr).contains("even after a reminder"));
             }
@@ -4115,6 +4280,7 @@ fn authoring_uses_the_same_user_config_path_in_different_projects() {
     }
 }
 
+// {test}`requirements.authoring.history.storage`
 // {test}`requirements.configuration.state_location`
 #[cfg(unix)]
 #[test]
@@ -4162,6 +4328,7 @@ fn undeterminable_unwritable_or_project_state_fails_before_a_model_request() {
     );
 }
 
+// {test}`requirements.authoring.history.storage`
 // {test}`requirements.configuration.state_location`
 #[cfg(unix)]
 #[test]
@@ -6986,6 +7153,8 @@ fn mock_server_waits_for_remaining_request_headers() {
 #[test]
 // {test}`requirements.authoring.usage_storage`
 // {test}`requirements.authoring.confirmation`
+// {test}`requirements.authoring.history.execution.usage`
+// {test}`requirements.authoring.history.execution.cause`
 fn adaptive_routes_fresh_assessments_and_records_each_model() {
     let response = |arguments: Value| {
         json!({
@@ -7126,6 +7295,72 @@ fn adaptive_routes_fresh_assessments_and_records_each_model() {
             .unwrap();
         assert_eq!(parent["routing_reason"].as_str(), reason);
         assert!(!parent["attempts"].as_array().unwrap().is_empty());
+        let rows = fixture.history(&output);
+        let aggregate = rows
+            .iter()
+            .find(|r| r["event"] == "usage_recorded" && r["run_id"] == parent["run_id"])
+            .unwrap();
+        let attempts: Vec<_> = rows
+            .iter()
+            .filter(|r| r["event"] == "attempt_started")
+            .map(|r| r["seq"].clone())
+            .collect();
+        assert_eq!(aggregate["attempt_seqs"], json!(attempts));
+        assert_eq!(aggregate["provider_usage"], parent["provider_usage"]);
+        assert_eq!(parent["provider_usage"]["attempts"], attempts.len());
+        for child in logs.iter().filter(|log| log["model"] != "adaptive") {
+            let usage = rows
+                .iter()
+                .find(|r| r["event"] == "usage_recorded" && r["run_id"] == child["run_id"])
+                .unwrap();
+            let own: Vec<_> = rows
+                .iter()
+                .filter(|r| r["event"] == "attempt_started" && r["run_id"] == child["run_id"])
+                .map(|r| &r["seq"])
+                .collect();
+            assert_eq!(usage["attempt_seqs"], json!(own));
+            assert_eq!(usage["provider_usage"], child["provider_usage"]);
+        }
+        for reason in ["confirmation", "escalation"] {
+            let expected = if reason == "confirmation" {
+                expected_policy == "confirm"
+            } else {
+                matches!(
+                    parent["routing_reason"].as_str(),
+                    Some("mini_false" | "mini_fixme" | "mini_assessment_failed")
+                )
+            };
+            let causes: Vec<_> = rows
+                .iter()
+                .filter(|r| r["event"] == "check_started" && r["reason"] == reason)
+                .collect();
+            assert_eq!(!causes.is_empty(), expected, "{reason}");
+            for row in causes {
+                let cause = row["cause_seq"].as_u64().unwrap();
+                assert!(cause < row["seq"].as_u64().unwrap());
+                let outcome = &rows[cause as usize - 1];
+                assert!(
+                    matches!(
+                        outcome["event"].as_str(),
+                        Some("submission_decided" | "provider_error" | "provider_response")
+                    ),
+                    "{outcome}"
+                );
+                let previous_check = &rows[outcome["check_seq"].as_u64().unwrap() as usize - 1];
+                assert_eq!(previous_check["event"], "check_started");
+                assert_eq!(previous_check["assessment_seq"], row["assessment_seq"]);
+                assert!(matches!(
+                    row["criterion"].as_str(),
+                    Some("structural" | "behavioral")
+                ));
+                let attempt = rows
+                    .iter()
+                    .find(|r| r["event"] == "attempt_started" && r["check_seq"] == row["seq"])
+                    .unwrap();
+                assert_eq!(attempt["cause_seq"], row["seq"]);
+                assert_eq!(attempt["reason"], reason);
+            }
+        }
         let actual: Vec<_> = logs
             .iter()
             .filter(|log| log["model"] != "adaptive")
@@ -8019,6 +8254,7 @@ fn only_delivered_item_contents_or_retained_search_excerpts_qualify_reference_ed
 
 // {test}`requirements.authoring.corrections.apply`
 #[test]
+// {test}`requirements.authoring.history.transcript.corrections`
 fn one_round_inserts_markers_at_multiple_items_and_the_root_of_the_same_file() {
     let targets = [("fn[second]", "test"), ("", "impl"), ("fn[first]", "test")];
     let reads = targets.map(|(selector, _)| {
@@ -8057,6 +8293,59 @@ fn one_round_inserts_markers_at_multiple_items_and_the_root_of_the_same_file() {
     let output = fixture.run(&["author", SUBJECT]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
+    let history = fixture.history(&output);
+    let selection = history
+        .iter()
+        .find(|r| {
+            r["event"] == "selection_decided"
+                && r["phase"] == "after_edit"
+                && r["subject"] == SUBJECT
+        })
+        .unwrap();
+    let edits: Vec<_> = history
+        .iter()
+        .filter(|r| r["event"] == "edit_applied")
+        .collect();
+    assert_eq!(edits.len(), 3);
+    let marker = format!("// {{test}}`{SUBJECT}`\n");
+    let final_source = fs::read_to_string(&file).unwrap();
+    let initial_source = format!("{first}{middle}{second}");
+    for (before, after) in [
+        (
+            first.trim_end().to_string(),
+            format!("{marker}{}", first.trim_end()),
+        ),
+        (
+            second.trim_end().to_string(),
+            format!("{marker}{}", second.trim_end()),
+        ),
+        (
+            initial_source.trim_end().to_string(),
+            final_source.trim_end().to_string(),
+        ),
+    ] {
+        assert!(
+            edits
+                .iter()
+                .any(|r| r["before"] == before && r["after"] == after),
+            "missing {before:?} to {after:?}: {edits:?}"
+        );
+    }
+    let mut ids = std::collections::HashSet::new();
+    for edit in edits {
+        assert_eq!(edit["path"], "src/lib.rs");
+        assert!(ids.insert(edit["finding_id"].as_str().unwrap()));
+        assert_ne!(edit["before"], edit["after"]);
+        assert!(!edit["before"].as_str().unwrap().contains(SUBJECT));
+        assert!(edit["after"].as_str().unwrap().contains(SUBJECT));
+        assert!(
+            selection["causes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["kind"] == "automatic_correction" && c["edit_seq"] == edit["seq"])
+        );
+    }
     let marker = format!("// {{test}}`{SUBJECT}`\n");
     assert_eq!(
         fs::read_to_string(file).unwrap(),
@@ -8875,4 +9164,468 @@ fn a_renewed_criterion_records_current_reads_and_drops_precedent_only_inputs() {
     }
     let structural = record["criteria"]["structural"]["dependencies"].to_string();
     assert!(!structural.contains("fn[current_check]") && !structural.contains("fn[old_check]"));
+}
+
+// {test}`requirements.authoring.interrupted_history`
+// {test}`requirements.authoring.history.transcript.redaction`
+// {test}`requirements.authoring.history.transcript.credentials`
+// {test}`requirements.authoring.history.transcript.source_access`
+// {test}`requirements.authoring.history.transcript.omissions`
+// {test}`requirements.authoring.history.incomplete`
+#[test]
+fn killing_an_open_retry_preserves_the_redacted_read_denial_and_provider_error() {
+    let (arrived, waiting) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let mut attempt = 0;
+    let server = Server::start_with(
+        vec![
+            reply(vec![
+                call(
+                    "visible",
+                    "read_node",
+                    json!({"path":"src/public.rs","location":"fn[visible]"}),
+                ),
+                call("denied", "read_node", json!({"path":"ignored.rs"})),
+            ]),
+            json!({"__http_status":429,"error":"fixture throttling"}),
+            json!({"__no_reply":true}),
+        ],
+        move || {
+            attempt += 1;
+            if attempt == 3 {
+                arrived.send(()).unwrap();
+                resume.recv().unwrap();
+            }
+        },
+    );
+    let fixture = Fixture::new(&server.endpoint);
+    let token = format!("gh{}_{}", "p", "16C7e42F292c6912E7710c838347Ae178B4a");
+    fs::write(
+        fixture.project.join("src/public.rs"),
+        format!("fn visible() {{ show(\"{token}\"); }}"),
+    )
+    .unwrap();
+    fs::write(fixture.project.join(".gitignore"), "ignored.rs\n").unwrap();
+    fs::write(
+        fixture.project.join("ignored.rs"),
+        "fn withheld_body() {}\n",
+    )
+    .unwrap();
+    let mut child = fixture
+        .command()
+        .args(["author", SUBJECT])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ready = waiting.recv_timeout(Duration::from_secs(20));
+    child.kill().unwrap();
+    let output = child.wait_with_output().unwrap();
+    ready.expect("provider received retry");
+    release.send(()).unwrap();
+    let requests = server.finish();
+    let destination = tempfile::tempdir().unwrap();
+    let copy = destination.path().join("export.jsonl");
+    fs::copy(fixture.history_path(&output), &copy).unwrap();
+    drop(fixture);
+    let bytes = fs::read_to_string(copy).unwrap();
+    for excluded in [&token[..], AUTH, "withheld_body"] {
+        assert!(!bytes.contains(excluded));
+    }
+    let rows: Vec<Value> = bytes
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let observed = rows
+        .iter()
+        .find(|r| {
+            r["event"] == "input_observed"
+                && r["resolved_value"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("fn visible"))
+        })
+        .unwrap();
+    assert!(
+        observed["resolved_value"]
+            .as_str()
+            .unwrap()
+            .contains("[REDACTED:GitHub Token]")
+    );
+    assert!(
+        observed["omissions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"field":"/resolved_value","reason":"redacted"}))
+    );
+    assert!(
+        requests[1].body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["content"] == observed["delivered_value"])
+    );
+    assert!(rows.iter().any(|r| r["event"] == "input_observed"
+        && r["dependency"]["path"] == "ignored.rs"
+        && r["omissions"][0]["reason"] == "denied"));
+    let error = rows
+        .iter()
+        .find(|r| r["event"] == "provider_error")
+        .unwrap();
+    let retry = rows
+        .iter()
+        .find(|r| r["event"] == "attempt_started" && r["reason"] == "retry")
+        .unwrap();
+    assert_eq!(retry["cause_seq"], error["seq"]);
+    assert!(!rows.iter().any(|r| r["event"] == "request_finished"
+        || (r["attempt_seq"] == retry["seq"]
+            && (r["event"] == "provider_response" || r["event"] == "provider_error"))));
+}
+
+// {test}`requirements.authoring.history.transcript.observations`
+// {test}`requirements.authoring.shared_helper_invalidation`
+// {test}`requirements.authoring.promoted_helper_history`
+// {test}`requirements.authoring.history.selection.causes`
+// {test}`requirements.authoring.history.selection.prior_role`
+// {test}`requirements.authoring.history.selection.fingerprints`
+// {test}`requirements.authoring.history.selection.transitions`
+// {test}`requirements.authoring.history.transcript.versions`
+// {test}`requirements.authoring.history.offline`
+#[test]
+fn promoted_helper_history_retains_old_role_fingerprints_and_each_paged_read() {
+    let (send, receive) = std::sync::mpsc::channel::<(PathBuf, String)>();
+    let read = || {
+        reply(vec![call(
+            "read",
+            "read_node",
+            json!({"path":"src/helper.rs","location":"fn[helper]"}),
+        )])
+    };
+    let mut turn = 0;
+    let server = Server::start_with(
+        vec![
+            reply(vec![call(
+                "discover",
+                "search_text",
+                json!({"path":"src/helper.rs","pattern":"prior_body"}),
+            )]),
+            json!({"__finish_search":0,"use_first":true}),
+            successful_review(),
+            read(),
+            read(),
+            successful_review(),
+        ],
+        move || {
+            turn += 1;
+            if turn == 5 {
+                let (path, body) = receive.recv().unwrap();
+                fs::write(path, body).unwrap();
+            }
+        },
+    );
+    let fixture = Fixture::new(&server.endpoint);
+    let helper = fixture.project.join("src/helper.rs");
+    let original = "fn helper() { prior_body(); }\n";
+    fs::write(&helper, original).unwrap();
+    let first = fixture.run(&["author", SUBJECT]);
+    assert!(first.status.success(), "{first:?}");
+    let keep = fixture.run(&["author", SUBJECT]);
+    let initial = fixture.history(&keep);
+    let selection = |rows: &[Value]| {
+        rows.iter()
+            .find(|r| r["event"] == "selection_decided" && r["subject"] == SUBJECT)
+            .unwrap()
+            .clone()
+    };
+    let current = selection(&initial);
+    assert_eq!(current["validity"], "current");
+    let observe = || {
+        let result = fixture.run(&["author", SUBJECT, "--config", "nonexistent"]);
+        assert!(!result.status.success());
+        fixture.history(&result)
+    };
+    let promoted = format!(
+        "// {{test}}`{SUBJECT}`\nfn helper() {{ new_body(\"{}\"); }}\n",
+        "long fragment ".repeat(800)
+    );
+    fs::write(&helper, &promoted).unwrap();
+    let stale = observe();
+    let change = selection(&stale);
+    assert_eq!(change["transition"], "became_stale");
+    assert_eq!(
+        change["previous_observation"],
+        json!({"request_id":initial[0]["request_id"],"seq":current["seq"]})
+    );
+    let causes = change["causes"].as_array().unwrap();
+    assert!(causes.iter().any(|c| c["kind"] == "attachments_changed"));
+    let dependency = causes
+        .iter()
+        .find(|c| {
+            c["kind"] == "discovered_changed" && c["dependency"].to_string().contains("fn[helper]")
+        })
+        .unwrap();
+    assert_eq!(dependency["prior_role"], "discovered");
+    assert!(
+        dependency["expected_fingerprint"].is_object()
+            && dependency["observed_fingerprint"].is_object()
+    );
+    assert_ne!(
+        dependency["expected_fingerprint"],
+        dependency["observed_fingerprint"]
+    );
+    let still = selection(&observe());
+    assert_eq!(still["transition"], "still_stale");
+    assert_eq!(
+        still["previous_observation"],
+        json!({"request_id":stale[0]["request_id"],"seq":change["seq"]})
+    );
+    fs::remove_file(&helper).unwrap();
+    let missing = selection(&observe());
+    assert!(
+        missing["causes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["dependency"] == dependency["dependency"]
+                && c["expected_fingerprint"] == dependency["expected_fingerprint"]
+                && c["resolution_error"].is_string()
+                && c.get("observed_fingerprint").is_none())
+    );
+    fs::write(&helper, original).unwrap();
+    let reset = fixture.run(&["author", SUBJECT]);
+    let current_rows = fixture.history(&reset);
+    let current = selection(&current_rows);
+    assert_eq!(current["validity"], "current");
+    fs::write(&helper, &promoted).unwrap();
+    let changed_again = selection(&observe());
+    assert_eq!(changed_again["transition"], "became_stale");
+    assert_eq!(
+        changed_again["previous_observation"],
+        json!({"request_id":current_rows[0]["request_id"], "seq":current["seq"]})
+    );
+    let directory = fixture.history_path(&reset).parent().unwrap().to_owned();
+    fs::remove_dir_all(directory).unwrap();
+    let unknown = selection(&observe());
+    assert_eq!(unknown["transition"], "unknown");
+    assert_eq!(unknown["previous_observation"], Value::Null);
+    send.send((helper, promoted.replace("new_body", "newest_body")))
+        .unwrap();
+    let result = fixture.run(&["author", SUBJECT]);
+    assert!(result.status.success(), "{result:?}");
+    let requests = server.finish();
+    let dest = tempfile::tempdir().unwrap();
+    let copy = dest.path().join("saved.jsonl");
+    fs::copy(fixture.history_path(&result), &copy).unwrap();
+    drop(fixture);
+    let rows: Vec<Value> = fs::read_to_string(copy)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    let reads: Vec<_> = rows
+        .iter()
+        .filter(|r| {
+            r["event"] == "input_observed"
+                && r["dependency"] == dependency["dependency"]
+                && r["page"] == 1
+        })
+        .collect();
+    assert_eq!(reads.len(), 2);
+    assert_eq!(reads[0]["check_seq"], reads[1]["check_seq"]);
+    assert_ne!(reads[0]["fingerprint"], reads[1]["fingerprint"]);
+    for ((read, request), body) in reads
+        .iter()
+        .zip(&requests[4..])
+        .zip(["new_body", "newest_body"])
+    {
+        assert!(read["resolved_value"].as_str().unwrap().contains(body));
+        assert_eq!(read["truncated"], true);
+        assert_eq!(
+            read["delivered_value"],
+            request.body["messages"].as_array().unwrap().last().unwrap()["content"]
+        );
+    }
+}
+
+// {test}`requirements.authoring.history.selection.causes`
+// {test}`requirements.authoring.history.selection.prior_role`
+// {test}`requirements.authoring.history.selection`
+// {test}`requirements.authoring.history.metadata_only`
+#[test]
+fn metadata_only_selection_names_changed_requirements_inputs_and_incompatible_versions() {
+    let server = Server::start(vec![successful_review()]);
+    let fixture = Fixture::new(&server.endpoint);
+    let config = fixture.config.join("habeas/config.toml");
+    let settings = fs::read_to_string(&config).unwrap();
+    fs::write(
+        config,
+        settings.replace("[authoring]", "[authoring]\ncapture_transcripts=false"),
+    )
+    .unwrap();
+    let first = fixture.run(&["author", SUBJECT]);
+    assert!(first.status.success(), "{first:?}");
+    let observe = |change: &str| {
+        let output = fixture.run(&["author", SUBJECT, "--config", "absent"]);
+        assert!(
+            !output.status.success(),
+            "{change}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let rows = fixture.history(&output);
+        assert_eq!(rows[0]["capture_mode"], "metadata_only");
+        assert!(
+            !serde_json::to_string(&rows)
+                .unwrap()
+                .contains("CHANGED_BODY_SENTINEL")
+        );
+        rows.into_iter()
+            .find(|r| r["event"] == "selection_decided" && r["subject"] == SUBJECT)
+            .unwrap()
+    };
+    for (path, old, new, role, kind) in [
+        (
+            "md/requirements.md",
+            REQUIREMENT,
+            "CHANGED_BODY_SENTINEL",
+            "requirement",
+            "requirement_changed",
+        ),
+        (
+            "src/lib.rs",
+            "fn ready() {}",
+            "fn ready() { CHANGED_BODY_SENTINEL(); }",
+            "primary",
+            "primary_changed",
+        ),
+    ] {
+        let path = fixture.project.join(path);
+        let original = fs::read_to_string(&path).unwrap();
+        fs::write(&path, original.replace(old, new)).unwrap();
+        let row = observe(kind);
+        assert_eq!(row["validity"], "stale");
+        let cause = row["causes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["kind"] == kind && c["prior_role"] == role)
+            .expect("changed dependency with its saved role");
+        assert!(cause["dependency"].is_object());
+        assert!(
+            cause["expected_fingerprint"]["value"].is_string()
+                && cause["observed_fingerprint"]["value"].is_string()
+        );
+        assert_ne!(cause["expected_fingerprint"], cause["observed_fingerprint"]);
+        fs::write(path, original).unwrap();
+    }
+    let mut manifest: Value =
+        serde_json::from_slice(&fs::read(&fixture.evidence).unwrap()).unwrap();
+    let mut legacy = manifest.clone();
+    legacy["review_context"]
+        .as_object_mut()
+        .unwrap()
+        .remove("attachments")
+        .expect("prior role data");
+    fs::write(&fixture.evidence, legacy.to_string()).unwrap();
+    let source = fixture.project.join("src/lib.rs");
+    let original = fs::read_to_string(&source).unwrap();
+    fs::write(
+        &source,
+        original.replace("fn ready() {}", "fn ready() { changed(); }"),
+    )
+    .unwrap();
+    let unknown = observe("prior roles unavailable");
+    assert!(
+        unknown["causes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["prior_role"] == "unknown"
+                && c["dependency"].to_string().contains("fn[ready]"))
+    );
+    fs::write(source, original).unwrap();
+    manifest["review_version"] = json!("older-review-version");
+    fs::write(&fixture.evidence, manifest.to_string()).unwrap();
+    let row = observe("version");
+    assert!(
+        row["causes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["kind"] == "version_incompatible")
+    );
+    fs::write(&fixture.evidence, "invalid json").unwrap();
+    let row = observe("malformed evidence");
+    assert_eq!(row["validity"], "invalid");
+    assert!(row["prior_determination"].is_null());
+    assert!(
+        row["causes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["kind"] == "other" && c["code"].is_string())
+    );
+    server.finish();
+}
+
+// {test}`requirements.authoring.history.transcript.redaction`
+// {test}`requirements.authoring.history.transcript.observations`
+#[test]
+fn mandatory_inputs_and_search_excerpts_persist_only_redacted_values() {
+    let server = Server::start(vec![
+        reply(vec![
+            call(
+                "text",
+                "search_text",
+                json!({"path":"src/lib.rs", "pattern":"sensitive_marker"}),
+            ),
+            call(
+                "syntax",
+                "search_structure",
+                json!({"language":"rust", "rule":{"rule":{"pattern":"sensitive_marker($VALUE)"}}}),
+            ),
+        ]),
+        json!({"__finish_search":0}),
+        json!({"__finish_search":1}),
+        successful_review(),
+    ]);
+    let fixture = Fixture::new(&server.endpoint);
+    let token = format!("gh{}_{}", "p", "16C7e42F292c6912E7710c838347Ae178B4a");
+    fs::write(fixture.project.join("src/lib.rs"),format!("// {{impl}}`{SUBJECT}`\npub fn ready() {{ sensitive_marker(\"{token} {AUTH}\"); }}\n// {{test}}`{SUBJECT}`\nfn ready_test() {{ ready(); }}\n")).unwrap();
+    let output = fixture.run(&["author", SUBJECT]);
+    assert!(output.status.success(), "{output:?}");
+    let rows = fixture.history(&output);
+    assert!(!serde_json::to_string(&rows).unwrap().contains(&token));
+    assert!(!serde_json::to_string(&rows).unwrap().contains(AUTH));
+    let mut opening = false;
+    let mut searches = std::collections::BTreeSet::new();
+    for row in rows.iter().filter(|r| {
+        r["event"] == "input_observed"
+            && r["resolved_value"]
+                .to_string()
+                .contains("[REDACTED:GitHub Token]")
+    }) {
+        assert_eq!(
+            rows[row["check_seq"].as_u64().unwrap() as usize - 1]["event"],
+            "check_started"
+        );
+        assert!(
+            row["delivered_value"]
+                .to_string()
+                .contains("[REDACTED:GitHub Token]")
+        );
+        assert!(
+            row["omissions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["field"] == "/resolved_value" && o["reason"] == "redacted")
+        );
+        if let Some(id) = row["search_id"].as_str() {
+            searches.insert(id);
+        } else {
+            opening = true;
+        }
+    }
+    assert!(opening, "missing redacted mandatory input");
+    assert_eq!(searches.len(), 2, "text and structural search excerpts");
+    server.finish();
 }

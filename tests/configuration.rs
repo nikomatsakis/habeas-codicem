@@ -1959,3 +1959,24 @@ fn openai_defaults_are_effective_only_and_explicit_values_win() {
     }
     assert!(UserConfig::parse(&format!("{base}model = ''\n"), path).is_err());
 }
+
+// {test}`requirements.authoring.configuration_structure`
+#[test]
+fn user_authoring_capture_preference_round_trips_both_boolean_values() {
+    for flag in [false, true] {
+        let path = Path::new("config.toml");
+        let user = UserConfig::parse(
+            &format!("version=1\n[authoring]\ncapture_transcripts={flag}\nconfigs={{}}"),
+            path,
+        )
+        .unwrap();
+        assert_eq!(
+            user.authoring.as_ref().unwrap().capture_transcripts,
+            Some(flag)
+        );
+        assert_eq!(
+            UserConfig::parse(&user.to_toml().unwrap(), path).unwrap(),
+            user
+        );
+    }
+}

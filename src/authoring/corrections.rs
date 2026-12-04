@@ -165,6 +165,7 @@ pub(crate) fn combine_criteria(criteria: &serde_json::Value) -> io::Result<Asses
 
 #[derive(Debug)]
 pub(super) struct Finding {
+    pub(super) id: String,
     correction: Correction,
     fingerprint: Option<Fingerprint>,
 }
@@ -188,6 +189,7 @@ impl Finding {
             None
         };
         Self {
+            id: uuid::Uuid::new_v4().to_string(),
             correction,
             fingerprint,
         }
@@ -205,6 +207,7 @@ impl Finding {
                 role,
                 ..
             } => Ok(ReferenceEdit {
+                finding_id: self.id,
                 subject: subject.to_owned(),
                 file,
                 selector,
@@ -216,6 +219,7 @@ impl Finding {
     }
 }
 pub(super) struct ReferenceEdit {
+    finding_id: String,
     subject: String,
     file: String,
     selector: String,
@@ -232,16 +236,21 @@ impl ReferenceEdit {
     }
 }
 pub(super) struct Repairs {
+    pub events: Vec<(String, HabeasNode, u64)>,
     pub changed: BTreeSet<String>,
     pub outstanding: Vec<(String, String)>,
 }
 
+// {impl}`requirements.authoring.history.transcript.corrections`
+// {impl}`requirements.authoring.history.metadata_only`
 pub(super) async fn apply(
     inspection: &crate::evidence::RepositoryInspection,
     edits: &[ReferenceEdit],
-) -> Repairs {
+    history: &super::history::History,
+) -> io::Result<Repairs> {
     let root = &inspection.root;
     let mut repairs = Repairs {
+        events: Default::default(),
         changed: BTreeSet::new(),
         outstanding: Vec::new(),
     };
@@ -318,6 +327,27 @@ pub(super) async fn apply(
         match result {
             Ok(()) => {
                 for edit in planned {
+                    let mut fields =
+                        serde_json::json!({"finding_id":edit.finding_id,"path":edit.file});
+                    let seq = if history.full {
+                        let index = p.resolve(file, &edit.selector).map_err(io::Error::other)?;
+                        let new = checked
+                            .as_ref()
+                            .as_ref()
+                            .map_err(|msg| io::Error::other(msg.clone()))?;
+                        fields["before"] =
+                            serde_json::json!(p.node_range(file, index).1.join("\n"));
+                        fields["after"] =
+                            serde_json::json!(new.node_range(file, index).1.join("\n"));
+                        history.content("edit_applied", fields)?
+                    } else {
+                        history.event("edit_applied", fields)?
+                    };
+                    let target = HabeasNode::from(&crate::inputs::InputSelector::Outline {
+                        file: edit.file.clone(),
+                        item: edit.selector.clone(),
+                    });
+                    repairs.events.push((edit.subject.clone(), target, seq));
                     eprintln!("{}: {} (applied)", edit.subject, edit.description);
                     repairs.changed.insert(edit.subject.clone());
                 }
@@ -327,7 +357,7 @@ pub(super) async fn apply(
                 .extend(planned.into_iter().map(|edit| edit.failed(&e))),
         }
     }
-    repairs
+    Ok(repairs)
 }
 
 /// Stage the replacement before locking. Recheck the path and bytes on the

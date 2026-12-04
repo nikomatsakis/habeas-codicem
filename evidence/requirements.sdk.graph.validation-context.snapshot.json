@@ -1,7 +1,7 @@
 {
   "requirement": "For a tracked label-specific edge query, the SDK constructs a\n{term}`requirements.sdk.graph.content_snapshot` from the returned targets and\ntheir target-set fingerprint, without another query.\n\nThe public `trust_but_verify::graph::edge_fingerprint(graph, targets)` helper\ncomputes this `Fingerprint` from the domain and a slice of target node IDs.\nIt fingerprints the set of distinct stable paths obtained from `Domain::node_path` under a versioned\nscheme, including when the set is empty. Changing\norder, duplicate edges, or another label's relationships leaves this fingerprint\nunchanged. Assigning different integers to the same targets in a fresh cache preserves the fingerprint. Reading target contents is a separate observation;\n`NodeContents::fingerprint` describes those contents under\n{cite}`requirements.sdk.graph.node_content.fingerprint`.\n\nThe returned vector preserves the graph's ordering and duplicates.\n\n```rust,ignore\npub fn edge_fingerprint<D: Domain>(\n    graph: &D,\n    targets: &[NodeId<D>],\n) -> Fingerprint;\n```",
   "determination": true,
-  "rationale": "structural: Structural obligations in `requirements.sdk.graph.validation-context.snapshot`, and where they are met:\n\n1. **Public signature.** The text says `trust_but_verify::graph::edge_fingerprint(graph, targets)` is a public helper with the signature `edge_fingerprint<D: Domain>(graph: &D, targets: &[NodeId<D>]) -> Fingerprint`. An alternative that renamed it, made it private, moved it out of `graph`, or changed its parameters would break the stated public API even though the runtime values would be the same. `crates/trust-but-verify/src/graph.rs#fn[edge_fingerprint]` is `pub` with exactly that signature. `crates/trust-but-verify/src/lib.rs#mod[graph]` is `pub mod graph`. It carries the `{impl}` marker.\n\n2. **Fingerprint construction.** The text says the fingerprint covers \"the set of distinct stable paths obtained from `Domain::node_path` under a versioned scheme, including when the set is empty\". An alternative that hashed the raw `NodeId` integers, or kept the order or duplicates, would violate this. `edge_fingerprint` maps each target through `graph.node_path`, sorts and dedups the paths, and serializes them to JSON. It then hashes the JSON with SHA-256 under the scheme `node-path-set-sha256-v1`. The empty set is hashed like any other. This gives the required behavior: reordering, duplicates and fresh integer assignments leave the fingerprint unchanged. Other labels' edges never enter the input.\n\n3. **Snapshot built from the returned targets without another query.** The text says the SDK constructs a content snapshot \"from the returned targets and their target-set fingerprint, without another query\". The text also says \"The returned vector preserves the graph's ordering and duplicates.\" An alternative that queried the graph a second time for the fingerprint, or deduplicated or sorted the returned vector, would violate these. `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d, D>]#2/fn[prepare_edges]` makes a single `self.graph.outgoing_edges` call. It passes that same `content` to `edge_fingerprint` and returns `Snapshot { content, fingerprint }` with the vector unchanged. It carries the `{impl}` marker.\n\nCallers and other users need no marker. `ValidationContext::outgoing_edges` and `Ask::execute` call `prepare_edges`, and the graph tool dispatch calls it through `self.inspection`. They are reached through the marked `prepare_edges`, so no further root is needed. `dependencies_are_current` only recomputes fingerprints to revalidate dependencies and does not construct snapshots. The statement that reading target contents is separate, and the `{cite}` of `requirements.sdk.graph.node_content.fingerprint`, only give context. `NodeContents::fingerprint` is governed by its own requirement.\n\nbehavioral: The three marked tests cover every observable obligation of `requirements.sdk.graph.validation-context.snapshot`. I did not read the helpers `durable_inputs`, `persist` or the `Memory` and `Application` fixtures. I relied on how the tests use them.\n\n- **Snapshot built from the returned targets and their fingerprint, without another query.** In `crates/trust-but-verify/src/graph/validation_tests.rs#fn[labeled_selections_track_only_target_membership_without_reading_contents]`, `outgoing_edges` returns a snapshot whose `content` is `[5,3,5]`. Its `fingerprint` equals `edge_fingerprint` of nodes 3 and 5. The test asserts that exactly one selection (`[1]`) was recorded for that call. It also asserts that `reads` is empty.\n- **Returned vector keeps order and duplicates.** The same test asserts `snapshot.content` and `successors` equal `[5,3,5]`.\n- **Fingerprint covers the set of distinct paths, including the empty set.** `crates/trust-but-verify/tests/contracts.rs#fn[edge_fingerprints_preserve_path_boundaries_and_version_membership_encoding]` asserts a golden empty-set fingerprint with scheme `node-path-set-sha256-v1`. It also asserts a golden value for one path. It checks that path-boundary and encoding variants all give pairwise-distinct fingerprints. These variants are `a/b` vs `a`,`b`, empty string, `é` vs `e\\u{301}`, quote, newline and backslash. The first test also checks that changed target sets give different fingerprints.\n- **Order, duplicates and other labels leave the fingerprint unchanged.**\n  - The contracts test shows `[0,1,0]` and `[1,0]` give the same fingerprint.\n  - The first test shows `[5,3,5]` and `[3,5]` give the same fingerprint, and the recorded dependency uses that fingerprint.\n  - The same test adds an unrelated label-8 edge and keeps the record current. Changing a label-7 target (6 instead of 5) makes it not current.\n- **Same targets under different integers in a fresh cache keep the fingerprint.** `crates/trust-but-verify/tests/contracts.rs#fn[saved_node_and_edge_inputs_survive_a_different_handle_allocation_order]` saves a record. It then reloads it in a fresh `ValidationCache` where the handle differs (`assert_ne!(fresh_target, target)`). The loaded `OutgoingEdges` dependency still passes `check_inputs`. Clearing the edges makes the check fail.\n- **Target contents are a separate observation.** The first test and the contracts test assert that no content reads occurred. The content fingerprint belongs to the cited `requirements.sdk.graph.node_content.fingerprint`, which is context only.\n- **Public helper signature.** `crates/trust-but-verify/tests/public_api.rs#fn[public_exports_match_the_appendix]` checks the public export inventory against the spec.",
+  "rationale": "structural: The old judgment still holds. The only change is to the consulted context `crates/trust-but-verify/src/agent/tools.rs#impl[GraphSession<'_, '_, D>/Conversation]/fn[dispatch]`. The old rationale used it for one premise: the graph tool dispatch is only a caller of the marked `prepare_edges`, so it needs no `{impl}` marker. I read the current body. Its `outgoing_edges` arm still calls `self.inspection.prepare_edges(&node, label.clone())`. It then uses `snapshot.content` and `snapshot.fingerprint` unchanged. It pushes `Dependency::OutgoingEdges(node, label, snapshot.fingerprint)` and emits telemetry. It does not build a snapshot or compute a fingerprint itself, and it does not query the graph again. The new telemetry and the other arms don't touch the structural obligations.\n\nCurrent evidence for the original premises:\n- `crates/trust-but-verify/src/graph.rs#fn[edge_fingerprint]` is unchanged. It is `pub` with the signature `edge_fingerprint<D: Domain>(graph: &D, targets: &[NodeId<D>]) -> Fingerprint`. It maps targets through `node_path`, sorts and dedups the paths, serializes them to JSON, and hashes with SHA-256 under the scheme `node-path-set-sha256-v1`. The empty set is hashed like any other.\n- `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d, D>]#2/fn[prepare_edges]` is unchanged. It makes one `outgoing_edges` call, passes that same `content` to `edge_fingerprint`, and returns `Snapshot { content, fingerprint }` with the vector's order and duplicates preserved.\n- The definitions `requirements.sdk.graph.content_snapshot` and `requirements.sdk.graph.observation_fingerprint` and the cited requirement `requirements.sdk.graph.node_content.fingerprint` still support the same reading. The last one covers `NodeContents::fingerprint`, which is separate from this requirement.\n\nNo premise is invalidated, so I retain the decision.\n\nbehavioral: I keep the previous judgment. The only change is the body of the consulted context `crates/trust-but-verify/src/agent/tools.rs#impl[GraphSession<'_, '_, D>/Conversation]/fn[dispatch]`. The old rationale never relied on it.\n\nThe old rationale rested on the three marked tests and the requirement text. All of those are unchanged, and I re-read them. `dispatch` is the agent harness's fixed-tool dispatcher. Its `outgoing_edges` branch calls `prepare_edges`, emits telemetry and records `Dependency::OutgoingEdges(node, label, snapshot.fingerprint)`. That branch only consumes the snapshot. It does not define the snapshot, so it does not decide whether the tests cover the obligation. The obligation is about `ValidationContext` building the snapshot from the returned targets and their fingerprint, `edge_fingerprint` semantics, and ordering and duplicates.\n\nThe premises that still hold:\n- **Snapshot construction.** `labeled_selections_track_only_target_membership_without_reading_contents` still shows one selection per call, a `content` of `[5,3,5]`, the fingerprint equal to `edge_fingerprint` of nodes 3 and 5, and no content reads.\n- **Fingerprint semantics.** `edge_fingerprints_preserve_path_boundaries_and_version_membership_encoding` still asserts the golden empty-set and single-path fingerprints under `node-path-set-sha256-v1`, pairwise-distinct encodings, and order and duplicate invariance.\n- **Handle reassignment.** `saved_node_and_edge_inputs_survive_a_different_handle_allocation_order` still shows a record passing `check_inputs` in a fresh cache after the handle changes.\n- **Public signature.** `public_exports_match_the_appendix` still covers the public helper signature.\n\nThe mandatory inputs `requirements.sdk.graph.node_content.fingerprint`, `requirements.sdk.graph.content_snapshot` and `requirements.sdk.graph.observation_fingerprint` support the same reading. The `dispatch` change does not invalidate any premise or conclusion.\n\nThe old rationale said it had not read the helpers `durable_inputs`, `persist` and the `Memory` and `Application` fixtures. I could not check that premise any further. It stays a documented, unverified reliance, and nothing in the change contradicts it.",
   "references": "7b84d2b03f6da3c22944b1a3bd2d8959eb616005c6ccaab1e03ad8732a3425ea",
   "inputs": [
     {
@@ -105,19 +105,9 @@
       ]
     },
     {
-      "file": "crates/trust-but-verify/src/lib.rs",
-      "item": "mod[graph]",
-      "hash": "9c1793226bb73de59a2f0c081f85af315a8b1d3313980ba2074ed9bf11398b27"
-    },
-    {
-      "file": "crates/trust-but-verify/src/procedure.rs",
-      "item": "impl[ValidationContext<'d,%20D>]#2/fn[outgoing_edges]",
-      "hash": "eb9fdf9b1da5d58821486f1def4d05602048096954f29399f5ee43b9904459b2"
-    },
-    {
-      "file": "crates/trust-but-verify/src/procedure.rs",
-      "item": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]",
-      "hash": "13819c4675914551da6e0dde0cc498d09495c2f2124f3f03e353ca0cdfef866a"
+      "file": "crates/trust-but-verify/src/agent/tools.rs",
+      "item": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[dispatch]",
+      "hash": "487c7195177aca210332ded9f927227993ece66644d62a6cdc3bb1663180296f"
     },
     {
       "file": "crates/trust-but-verify/src/graph/validation_tests.rs",
@@ -138,20 +128,96 @@
       "file": "crates/trust-but-verify/tests/public_api.rs",
       "item": "fn[public_exports_match_the_appendix]",
       "hash": "7a019a6e7509f79f88f9b158a50877f9ba6ac4b7df7244881ae8457b64b71d0b"
-    },
-    {
-      "file": "crates/trust-but-verify/src/graph.rs",
-      "item": "fn[dependencies_are_current]",
-      "hash": "4c26499b686c87c01a0d27a9ea401cdf5cdcf3bd0c3d52cb2d13d7772c69d0b1"
-    },
-    {
-      "file": "crates/trust-but-verify/src/agent/tools.rs",
-      "item": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[dispatch]",
-      "hash": "6d43b82a764c61f1316015f0fbc1b93fe17bcb02f4c46747de7f5748c4b4f8df"
     }
   ],
-  "format_version": 3,
-  "review_version": "habeas-review-v1",
+  "review_context": {
+    "attachments": [
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph.rs"
+            },
+            "selector": "fn[edge_fingerprint]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/procedure.rs"
+            },
+            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[prepare_edges]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/graph/validation_tests.rs"
+            },
+            "selector": "fn[labeled_selections_track_only_target_membership_without_reading_contents]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "fn[edge_fingerprints_preserve_path_boundaries_and_version_membership_encoding]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/contracts.rs"
+            },
+            "selector": "fn[saved_node_and_edge_inputs_survive_a_different_handle_allocation_order]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/tests/public_api.rs"
+            },
+            "selector": "fn[public_exports_match_the_appendix]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "structural": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "The old judgment still holds. The only change is to the consulted context `crates/trust-but-verify/src/agent/tools.rs#impl[GraphSession<'_, '_, D>/Conversation]/fn[dispatch]`. The old rationale used it for one premise: the graph tool dispatch is only a caller of the marked `prepare_edges`, so it needs no `{impl}` marker. I read the current body. Its `outgoing_edges` arm still calls `self.inspection.prepare_edges(&node, label.clone())`. It then uses `snapshot.content` and `snapshot.fingerprint` unchanged. It pushes `Dependency::OutgoingEdges(node, label, snapshot.fingerprint)` and emits telemetry. It does not build a snapshot or compute a fingerprint itself, and it does not query the graph again. The new telemetry and the other arms don't touch the structural obligations.\n\nCurrent evidence for the original premises:\n- `crates/trust-but-verify/src/graph.rs#fn[edge_fingerprint]` is unchanged. It is `pub` with the signature `edge_fingerprint<D: Domain>(graph: &D, targets: &[NodeId<D>]) -> Fingerprint`. It maps targets through `node_path`, sorts and dedups the paths, serializes them to JSON, and hashes with SHA-256 under the scheme `node-path-set-sha256-v1`. The empty set is hashed like any other.\n- `crates/trust-but-verify/src/procedure.rs#impl[ValidationContext<'d, D>]#2/fn[prepare_edges]` is unchanged. It makes one `outgoing_edges` call, passes that same `content` to `edge_fingerprint`, and returns `Snapshot { content, fingerprint }` with the vector's order and duplicates preserved.\n- The definitions `requirements.sdk.graph.content_snapshot` and `requirements.sdk.graph.observation_fingerprint` and the cited requirement `requirements.sdk.graph.node_content.fingerprint` still support the same reading. The last one covers `NodeContents::fingerprint`, which is separate from this requirement.\n\nNo premise is invalidated, so I retain the decision."
+      },
+      "behavioral": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "I keep the previous judgment. The only change is the body of the consulted context `crates/trust-but-verify/src/agent/tools.rs#impl[GraphSession<'_, '_, D>/Conversation]/fn[dispatch]`. The old rationale never relied on it.\n\nThe old rationale rested on the three marked tests and the requirement text. All of those are unchanged, and I re-read them. `dispatch` is the agent harness's fixed-tool dispatcher. Its `outgoing_edges` branch calls `prepare_edges`, emits telemetry and records `Dependency::OutgoingEdges(node, label, snapshot.fingerprint)`. That branch only consumes the snapshot. It does not define the snapshot, so it does not decide whether the tests cover the obligation. The obligation is about `ValidationContext` building the snapshot from the returned targets and their fingerprint, `edge_fingerprint` semantics, and ordering and duplicates.\n\nThe premises that still hold:\n- **Snapshot construction.** `labeled_selections_track_only_target_membership_without_reading_contents` still shows one selection per call, a `content` of `[5,3,5]`, the fingerprint equal to `edge_fingerprint` of nodes 3 and 5, and no content reads.\n- **Fingerprint semantics.** `edge_fingerprints_preserve_path_boundaries_and_version_membership_encoding` still asserts the golden empty-set and single-path fingerprints under `node-path-set-sha256-v1`, pairwise-distinct encodings, and order and duplicate invariance.\n- **Handle reassignment.** `saved_node_and_edge_inputs_survive_a_different_handle_allocation_order` still shows a record passing `check_inputs` in a fresh cache after the handle changes.\n- **Public signature.** `public_exports_match_the_appendix` still covers the public helper signature.\n\nThe mandatory inputs `requirements.sdk.graph.node_content.fingerprint`, `requirements.sdk.graph.content_snapshot` and `requirements.sdk.graph.observation_fingerprint` support the same reading. The `dispatch` change does not invalidate any premise or conclusion.\n\nThe old rationale said it had not read the helpers `durable_inputs`, `persist` and the `Memory` and `Application` fixtures. I could not check that premise any further. It stays a documented, unverified reliance, and nothing in the change contradicts it."
+      }
+    }
+  },
   "dependencies": [
     {
       "Node": [
@@ -248,48 +314,14 @@
           "Source": {
             "resource": {
               "scheme": "repo",
-              "location": "crates/trust-but-verify/src/lib.rs"
+              "location": "crates/trust-but-verify/src/agent/tools.rs"
             },
-            "selector": "mod[graph]"
+            "selector": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[dispatch]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "9c1793226bb73de59a2f0c081f85af315a8b1d3313980ba2074ed9bf11398b27"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/procedure.rs"
-            },
-            "selector": "impl[ValidationContext<'d,%20D>]#2/fn[outgoing_edges]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "eb9fdf9b1da5d58821486f1def4d05602048096954f29399f5ee43b9904459b2"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/procedure.rs"
-            },
-            "selector": "impl[Ask<'a,%20'd,%20D,%20R,%20P>]#2/fn[execute]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "13819c4675914551da6e0dde0cc498d09495c2f2124f3f03e353ca0cdfef866a"
+          "value": "487c7195177aca210332ded9f927227993ece66644d62a6cdc3bb1663180296f"
         }
       ]
     },
@@ -360,44 +392,12 @@
           "value": "7a019a6e7509f79f88f9b158a50877f9ba6ac4b7df7244881ae8457b64b71d0b"
         }
       ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/graph.rs"
-            },
-            "selector": "fn[dependencies_are_current]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "4c26499b686c87c01a0d27a9ea401cdf5cdcf3bd0c3d52cb2d13d7772c69d0b1"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "crates/trust-but-verify/src/agent/tools.rs"
-            },
-            "selector": "impl[GraphSession<'_,%20'_,%20D>/Conversation]/fn[dispatch]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "6d43b82a764c61f1316015f0fbc1b93fe17bcb02f4c46747de7f5748c4b4f8df"
-        }
-      ]
     }
   ],
+  "format_version": 3,
+  "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "d90d4251a05cbc44e004e1ac144a6f1f2c31e46b7040da33aeda0524367b84b6",
-    "behavioral": "c9fae68340ac1a6658477d6888de554c775ac3360c0009f2cc91b09bb4bce0d4"
+    "structural": "1040bb43e35b5aa67a44f819abacc8089af3c2809aadfd75b1c0be5fa0bbbb31",
+    "behavioral": "20999c773e33d4a51524be0b8203b5f201c25bdd8ef15a993a65bb21584c5b38"
   }
 }

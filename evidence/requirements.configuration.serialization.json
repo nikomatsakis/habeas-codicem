@@ -1,7 +1,7 @@
 {
   "requirement": "Saved configuration MUST remain distinct from resolved runtime configuration.\nSerializing and deserializing a valid configuration MUST preserve its semantic\nvalues, including explicit versus omitted settings. Optional fields MAY be\nomitted on serialization; defaults and environment-derived values MUST NOT be\nmaterialized into omitted fields. TOML comments and formatting need not\nround-trip.\n\nLoading configuration or running a configured feature MUST NOT rewrite the user\nor project configuration as a side effect. Resolved credentials and live runtime\nobjects MUST NOT enter the serialized data structures. Explicitly supplied\ncredential values are permitted only in the fields documented by the authoring\nfeature; credentials resolved from a profile or environment MUST NOT be written\nback to configuration.",
   "determination": true,
-  "rationale": "structural: **Structural obligations found**\n\n1. \"Saved configuration MUST remain distinct from resolved runtime configuration.\" An alternative design uses one struct for both saved and resolved data, or serializes the resolved struct. That design could give the same outputs in simple cases, so the clause does constrain the types.\n2. \"Resolved credentials and live runtime objects MUST NOT enter the serialized data structures.\" An alternative design adds a resolved-key or client field to a `Serialize` type. That violates the clause.\n3. \"Explicitly supplied credential values are permitted only in the fields documented by the authoring feature.\" This constrains which fields of the serialized types may hold credentials.\n4. \"Optional fields MAY be omitted on serialization; defaults ... MUST NOT be materialized into omitted fields.\" This is a type-shape matter. Explicit versus omitted values need `Option` fields with `serde(default, skip_serializing_if = ...)`.\n\nThe other clauses are behavioral: round-trip preservation, no rewriting of configuration on load, and credentials from a profile or environment not being written back. Tests cover them.\n\n**Implementation roots reviewed**\n\n- `src/config.rs#struct[UserConfig]` and `src/config.rs#struct[WorkspaceConfig]` are the saved, serializable types. They use `Option` fields with `default` and `skip_serializing_if = \"Option::is_none\"`, so an omitted setting stays omitted and no default is materialized. They also use `deny_unknown_fields`.\n- `src/config.rs#struct[ProjectConfig]` is an empty `Serialize` struct, so it cannot carry runtime data or credentials.\n- `src/config.rs#struct[ResolvedAuthoringConfig]` is a separate runtime type. It derives only `Clone` and `Debug`, with no `Serialize`. It holds the selected saved `BackendConfig`, paths and policy, and no resolved secrets, so the saved and resolved types are distinct.\n\n**Types reached from the roots (no marker needed)**\n\n- `UserAuthoringConfig`, `WorkspaceAuthoringConfig`, `AuthoringConfig`, `ProjectSelection`, `EvidenceConfig`, `BackendConfig`, `BedrockConfig`, `OllamaConfig`, `OpenAiConfig`, `OptionValue`, `BedrockCredentials` and `SecretString` are all reached from `UserConfig` and `WorkspaceConfig`.\n- Their only credential-bearing fields are the explicit `api_key` and `credentials` fields. Those hold `SecretString` values the user supplied. The other credential-related fields, `api_key_env` and `aws_profile`, hold names, not resolved values.\n- None of these types has a field for a resolved key or a live client object.\n- `LoadedWorkspaceConfig` and `WorkspaceEvidenceConfig` are runtime wrappers that derive no `Serialize`.\n\nThe structural obligations are satisfied by the supplied roots and the types they reach, and I found no gap.\n\nbehavioral: The reviewed tests cover each behavioral obligation of `requirements.configuration.serialization`. I did not request implementation source.\n\n**Round trip preserves semantic values, including explicit versus omitted settings**\n- `tests/configuration.rs#fn[backend_configuration_round_trips_without_materializing_defaults]` round-trips a mixed bedrock/ollama user config and compares it with `assert_eq!` after reparsing.\n- `tests/configuration.rs#fn[user_and_workspace_authoring_tables_round_trip_every_map]` round-trips project selections, a present-but-empty `configs`, and workspace options.\n- `tests/configuration.rs#fn[explicit_connection_settings_survive_serialization]` checks that an explicit `endpoint` and `api_key_env` survive for openai and ollama.\n- `tests/configuration.rs#fn[authoring_concurrency_defaults_overrides_and_invalid_values]` and `tests/configuration.rs#fn[authoring_policy_defaults_to_confirm_and_round_trips]` check that an explicit `concurrency` or `policy` survives and an omitted one stays omitted.\n\n**Defaults and environment-derived values are not materialized into omitted fields**\n- `backend_configuration_round_trips_without_materializing_defaults` asserts that the default ollama endpoint, `concurrency` and `http://localhost` are absent from the serialized text.\n- `authoring_concurrency_defaults_overrides_and_invalid_values` asserts the same for the effective `concurrency`.\n- `authoring_policy_defaults_to_confirm_and_round_trips` asserts the same for the effective `policy`.\n- `tests/configuration.rs#fn[openai_defaults_are_effective_only_and_explicit_values_win]` asserts that `max_output_tokens` and the default model and effort stay out of the serialized text, and that explicit values win.\n- `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[omitted_bedrock_profile_and_region_use_standard_sdk_resolution]` shows that omitted Bedrock profile and region resolve through the SDK without changing the serialized config.\n\n**Saved configuration is distinct from resolved runtime configuration**\n- The same tests show that resolved values, such as `effective_concurrency`, `effective_policy` and `endpoint()`, are not written back into the saved structure.\n- `tests/configuration.rs#fn[workspace_defaults_and_configs_combine_with_existing_user_selections]` shows that workspace and user configs stay separate and are combined only at resolution time.\n\n**Loading or running a feature MUST NOT rewrite user or project configuration**\n- `tests/configuration.rs#fn[absent_and_minimal_configuration_are_distinct_and_read_only]` checks that an absent file is not created and that a minimal file keeps its comments and bytes. It also checks that a malformed file is unchanged after the error.\n- `tests/configuration.rs#fn[workspace_discovery_uses_nearest_file_without_merging_or_rewriting_it]` checks that the workspace file text is unchanged, including after a malformed-file error.\n- `tests/authoring_cli.rs#fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]` checks that running the CLI leaves both workspace files byte-identical and creates no user config.\n- `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]` and `tests/authoring_cli.rs#fn[a_successful_retry_reports_partial_token_measurements]` check that the user config, whose key is resolved from the environment, is byte-identical after a run. The second one covers the retry path.\n\n**Resolved credentials and live runtime objects stay out of serialized data, and explicit credentials appear only in the documented fields**\n- `tests/configuration.rs#fn[ollama_authentication_resolves_separately_and_rejects_missing_values]` checks that the environment-resolved `private-value` is not serialized while the variable name `MODEL_KEY` is.\n- `openai_configuration_preserves_model_and_resolves_credentials` checks that a resolved key does not produce `api_key` in the serialized text.\n- The Bedrock provider test asserts that the serialized text contains neither the resolved access key id nor the resolved secret key.\n- `tests/configuration.rs#fn[explicit_credentials_round_trip_but_diagnostics_and_debug_redact_them]` checks that explicit credentials round-trip in the documented fields (`credentials.*`, `api_key`). It also checks that malformed credential placements are rejected and that the secrets do not reach Debug output or error text.\n- `authoring_uses_nearest_workspace_configuration_without_a_user_file` checks that the workspace literal key reaches only the request header, not the request body or the output.\n\nThe assertions are enforcing and the expected results match the requirement text. TOML comments and formatting are not required to round-trip, so that is not an obligation. The only thing I found in the markers is that tests such as `a_successful_retry_reports_partial_token_measurements` carry the marker mainly for their no-rewrite check. That is not a gap.",
+  "rationale": "structural: Retained. The only change is to the consulted context `src/config.rs#struct[UserAuthoringConfig]`. I read its current body. It has an `Option<bool>` field `capture_transcripts`, an `Option<String>` field `default`, a required `configs: BTreeMap<String, AuthoringConfig>` and a `projects` map. The structural premises in the old rationale still hold.\n\n- **Omitted versus explicit values.** The optional fields `capture_transcripts` and `default` use `serde(default, skip_serializing_if = \"Option::is_none\")`. `projects` uses `skip_serializing_if = \"BTreeMap::is_empty\"`. An omitted setting therefore stays omitted, and no default is materialized.\n- **No credentials or runtime objects.** The new `capture_transcripts` field is a plain boolean. It cannot hold a resolved credential or a live runtime object. Credentials still enter only through the explicit `api_key` and `credentials` fields, which the old rationale covered through `AuthoringConfig` and `BackendConfig`.\n- **Strictness and separation.** `deny_unknown_fields` is unchanged. The type is still a saved type reached from the root `src/config.rs#struct[UserConfig]`. `src/config.rs#struct[ResolvedAuthoringConfig]` is still a separate type with no `Serialize`.\n\nThe four structural obligations from the old rationale are unaffected. They are:\n\n- Saved types stay distinct from resolved types.\n- Resolved credentials and live objects stay out of the serialized structures.\n- Credentials are limited to the documented fields.\n- Defaults are not materialized.\n\nThe unchanged roots `src/config.rs#struct[UserConfig]`, `src/config.rs#struct[WorkspaceConfig]`, `src/config.rs#struct[ProjectConfig]` and `src/config.rs#struct[ResolvedAuthoringConfig]` still support the requirement.\n\nbehavioral: The only changed input is the body of `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]`. The old rationale cited it for one premise. The user config, whose key is resolved from the environment, must be byte-identical after running the feature. The current body still supports that premise. It reads `fixture.config.join(\"habeas/config.toml\")` into `configured` before `fixture.run(&[\"author-evidence\", SUBJECT])`. After the run it asserts `assert_eq!(fs::read(&user_config).unwrap(), configured)`. The comment on that assertion still says the file is not rewritten. The test also still asserts that the resolved key `AUTH` does not appear in the serialized history or the usage log. The Authorization header is the only place the key is expected. That backs the premise that resolved credentials are not written back or serialized.\n\nThe rest of the test's changes concern evidence, usage, prompt and tool details. Those bear on other requirements marked on this test, not on `requirements.configuration.serialization`. The old rationale did not rely on them.\n\nThe requirement text is unchanged. The other attached tests are unchanged: `tests/authoring_cli.rs#fn[a_successful_retry_reports_partial_token_measurements]`, `tests/authoring_cli.rs#fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]`, the `tests/configuration.rs` tests, and `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[omitted_bedrock_profile_and_region_use_standard_sdk_resolution]`. Their assertions still cover the round trip, the explicit versus omitted settings, and the absence of defaults and resolved credentials in the saved data. They also still cover the no-rewrite check. The previous judgment is retained.",
   "references": "f5970b4d251e85930c6af68d936da961bc5f137e689aea4caccff0367055020f",
   "inputs": [
     {
@@ -49,73 +49,8 @@
     },
     {
       "file": "src/config.rs",
-      "item": "struct[SecretString]",
-      "hash": "b7e8b5ba10a7ca05849edc46e52d827f134b5b54b9813986246f9a29a7491d9a"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "struct[BedrockCredentials]",
-      "hash": "0be8d654e8c7d39c9ed046216190093c2dda93f4862fec2dcb3f88ccf921aee4"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "enum[BackendConfig]",
-      "hash": "021d3215d0c12d74640c3ca5707ac7430c183ef7654f3d5c25909d839124e06f"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "struct[BedrockConfig]",
-      "hash": "e123937a7e339468258c2a8a9a0926311f6b446c5430b1aaf5668aa82d758e15"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "struct[OllamaConfig]",
-      "hash": "75a1dacb21ac62202f7a625fbd76627d723870f174a00fed5d8ec05515f76fc9"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "struct[OpenAiConfig]",
-      "hash": "e461a99c1e9e9f37109a845e66b022b00f9aeae0af212d81f0dac2ebb39d0a51"
-    },
-    {
-      "file": "src/config.rs",
       "item": "struct[UserAuthoringConfig]",
-      "hash": "d2e5b7da032551910106c5024d9b6a286b1603c0268a63b9a2b851fe3330153b"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "struct[AuthoringConfig]",
-      "hash": "d374f32df0798a6e989353a20db09dd6fbf087ffd4ba829ba3bc3dcf0eb3b133"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "struct[ProjectSelection]",
-      "hash": "9c20bc057d63c1972e2664967a18366422b22742143a834e81e89927f892ce30"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "struct[WorkspaceAuthoringConfig]",
-      "hash": "dc77877aa0ec14ccc3722764dc03c147573d21c90195f6398c6ccae78ce104c5"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "struct[LoadedWorkspaceConfig]",
-      "hash": "4b8838291dc0d39b581ee5dfc82764501ab9e0f8357cc1a89d4fde699d081959"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "struct[WorkspaceEvidenceConfig]",
-      "hash": "6ef8de3f201aaf71b6e3a15d9166541b8fe0d1f660887a80b27c5672f87db379"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "struct[EvidenceConfig]",
-      "hash": "f25be8caf3c4f515b3a60e2b3262d173de9c5fb20e2d19f892470c9b18bc0902"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "enum[OptionValue]",
-      "hash": "c057e530a7860d09f4e1a5086082044ff94e8f573d0817244d2b5aec50004a74"
+      "hash": "6e6f496baa9b337afce64a34a81cc1091c99fd6b73893da2f365131ae4d5fdbc"
     },
     {
       "file": "crates/trust-but-verify/src/agent/providers.rs",
@@ -125,7 +60,7 @@
     {
       "file": "tests/authoring_cli.rs",
       "item": "fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]",
-      "hash": "8f945f0f3bc778f21e5d2a1d0c25a6e867e2239a71a25cbf0346dda2cc5d8e31"
+      "hash": "4baee7964a079ab7da753be20914abb82dc7c5ff5255ee3bdb6e56b32641044f"
     },
     {
       "file": "tests/authoring_cli.rs",
@@ -198,6 +133,265 @@
       "hash": "694de1ad2802366f472b78c3a6bf63c800fee820e569933eadb308bd2367fb14"
     }
   ],
+  "review_context": {
+    "attachments": [
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[UserConfig]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[ProjectConfig]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[WorkspaceConfig]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "src/config.rs"
+            },
+            "selector": "struct[ResolvedAuthoringConfig]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[omitted_bedrock_profile_and_region_use_standard_sdk_resolution]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[a_successful_retry_reports_partial_token_measurements]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[absent_and_minimal_configuration_are_distinct_and_read_only]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[backend_configuration_round_trips_without_materializing_defaults]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[explicit_connection_settings_survive_serialization]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[authoring_concurrency_defaults_overrides_and_invalid_values]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[authoring_policy_defaults_to_confirm_and_round_trips]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[ollama_authentication_resolves_separately_and_rejects_missing_values]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[workspace_discovery_uses_nearest_file_without_merging_or_rewriting_it]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[workspace_defaults_and_configs_combine_with_existing_user_selections]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[explicit_credentials_round_trip_but_diagnostics_and_debug_redact_them]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[user_and_workspace_authoring_tables_round_trip_every_map]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[openai_configuration_preserves_model_and_resolves_credentials]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/configuration.rs"
+            },
+            "selector": "fn[openai_defaults_are_effective_only_and_explicit_values_win]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "structural": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "Retained. The only change is to the consulted context `src/config.rs#struct[UserAuthoringConfig]`. I read its current body. It has an `Option<bool>` field `capture_transcripts`, an `Option<String>` field `default`, a required `configs: BTreeMap<String, AuthoringConfig>` and a `projects` map. The structural premises in the old rationale still hold.\n\n- **Omitted versus explicit values.** The optional fields `capture_transcripts` and `default` use `serde(default, skip_serializing_if = \"Option::is_none\")`. `projects` uses `skip_serializing_if = \"BTreeMap::is_empty\"`. An omitted setting therefore stays omitted, and no default is materialized.\n- **No credentials or runtime objects.** The new `capture_transcripts` field is a plain boolean. It cannot hold a resolved credential or a live runtime object. Credentials still enter only through the explicit `api_key` and `credentials` fields, which the old rationale covered through `AuthoringConfig` and `BackendConfig`.\n- **Strictness and separation.** `deny_unknown_fields` is unchanged. The type is still a saved type reached from the root `src/config.rs#struct[UserConfig]`. `src/config.rs#struct[ResolvedAuthoringConfig]` is still a separate type with no `Serialize`.\n\nThe four structural obligations from the old rationale are unaffected. They are:\n\n- Saved types stay distinct from resolved types.\n- Resolved credentials and live objects stay out of the serialized structures.\n- Credentials are limited to the documented fields.\n- Defaults are not materialized.\n\nThe unchanged roots `src/config.rs#struct[UserConfig]`, `src/config.rs#struct[WorkspaceConfig]`, `src/config.rs#struct[ProjectConfig]` and `src/config.rs#struct[ResolvedAuthoringConfig]` still support the requirement."
+      },
+      "behavioral": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "The only changed input is the body of `tests/authoring_cli.rs#fn[ollama_cli_delivers_sources_records_fixme_and_keeps_usage_content_free]`. The old rationale cited it for one premise. The user config, whose key is resolved from the environment, must be byte-identical after running the feature. The current body still supports that premise. It reads `fixture.config.join(\"habeas/config.toml\")` into `configured` before `fixture.run(&[\"author-evidence\", SUBJECT])`. After the run it asserts `assert_eq!(fs::read(&user_config).unwrap(), configured)`. The comment on that assertion still says the file is not rewritten. The test also still asserts that the resolved key `AUTH` does not appear in the serialized history or the usage log. The Authorization header is the only place the key is expected. That backs the premise that resolved credentials are not written back or serialized.\n\nThe rest of the test's changes concern evidence, usage, prompt and tool details. Those bear on other requirements marked on this test, not on `requirements.configuration.serialization`. The old rationale did not rely on them.\n\nThe requirement text is unchanged. The other attached tests are unchanged: `tests/authoring_cli.rs#fn[a_successful_retry_reports_partial_token_measurements]`, `tests/authoring_cli.rs#fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]`, the `tests/configuration.rs` tests, and `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[omitted_bedrock_profile_and_region_use_standard_sdk_resolution]`. Their assertions still cover the round trip, the explicit versus omitted settings, and the absence of defaults and resolved credentials in the saved data. They also still cover the no-rewrite check. The previous judgment is retained."
+      }
+    },
+    "reused": [
+      "structural"
+    ]
+  },
   "dependencies": [
     {
       "Node": [
@@ -297,233 +491,12 @@
               "scheme": "repo",
               "location": "src/config.rs"
             },
-            "selector": "struct[SecretString]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "b7e8b5ba10a7ca05849edc46e52d827f134b5b54b9813986246f9a29a7491d9a"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "struct[BedrockCredentials]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "0be8d654e8c7d39c9ed046216190093c2dda93f4862fec2dcb3f88ccf921aee4"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "enum[BackendConfig]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "021d3215d0c12d74640c3ca5707ac7430c183ef7654f3d5c25909d839124e06f"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "struct[BedrockConfig]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "e123937a7e339468258c2a8a9a0926311f6b446c5430b1aaf5668aa82d758e15"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "struct[OllamaConfig]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "75a1dacb21ac62202f7a625fbd76627d723870f174a00fed5d8ec05515f76fc9"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "struct[OpenAiConfig]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "e461a99c1e9e9f37109a845e66b022b00f9aeae0af212d81f0dac2ebb39d0a51"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
             "selector": "struct[UserAuthoringConfig]"
           }
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "d2e5b7da032551910106c5024d9b6a286b1603c0268a63b9a2b851fe3330153b"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "struct[AuthoringConfig]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "d374f32df0798a6e989353a20db09dd6fbf087ffd4ba829ba3bc3dcf0eb3b133"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "struct[ProjectSelection]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "9c20bc057d63c1972e2664967a18366422b22742143a834e81e89927f892ce30"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "struct[WorkspaceAuthoringConfig]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "dc77877aa0ec14ccc3722764dc03c147573d21c90195f6398c6ccae78ce104c5"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "struct[LoadedWorkspaceConfig]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "4b8838291dc0d39b581ee5dfc82764501ab9e0f8357cc1a89d4fde699d081959"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "struct[WorkspaceEvidenceConfig]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "6ef8de3f201aaf71b6e3a15d9166541b8fe0d1f660887a80b27c5672f87db379"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "struct[EvidenceConfig]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "f25be8caf3c4f515b3a60e2b3262d173de9c5fb20e2d19f892470c9b18bc0902"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "enum[OptionValue]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "c057e530a7860d09f4e1a5086082044ff94e8f573d0817244d2b5aec50004a74"
+          "value": "6e6f496baa9b337afce64a34a81cc1091c99fd6b73893da2f365131ae4d5fdbc"
         }
       ]
     },
@@ -557,7 +530,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "8f945f0f3bc778f21e5d2a1d0c25a6e867e2239a71a25cbf0346dda2cc5d8e31"
+          "value": "4baee7964a079ab7da753be20914abb82dc7c5ff5255ee3bdb6e56b32641044f"
         }
       ]
     },
@@ -803,7 +776,7 @@
   "format_version": 3,
   "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "0f4b51719a5498c0a59660f05797deaddcb2bbed2232135eda99548998d0c2ef",
-    "behavioral": "b11e0eda2f2d3692059b27a9513bca0c312488d37412407d54df4768160a554c"
+    "structural": "2b0de37adb94f38088bd41624380a2f7ab6b24c732f115eb4a3e44182189f774",
+    "behavioral": "95e145bd92aedb6ac9c404688fb9e53bbf682d0c5fbeec3e3133a8747c1aecab"
   }
 }

@@ -65,6 +65,30 @@ async fn run_batch(
     sites_of: Option<&str>,
 ) -> io::Result<BatchOutcome> {
     let root = fs::canonicalize(root)?;
+    let selector = sites_of
+        .map(|r| format!("sites:{r}"))
+        .unwrap_or_else(|| "--all".into());
+    let history = super::history::History::start(&root, &selector, options, selection, false)?;
+    let result = run_batch_recorded(&root, selection, options, sites_of, &history).await;
+    history.finish(result, |batch| {
+        if batch.cancelled {
+            "cancelled"
+        } else if batch.failures.is_empty() {
+            "completed"
+        } else {
+            "failed"
+        }
+    })
+}
+
+async fn run_batch_recorded(
+    root: &Path,
+    selection: Option<&str>,
+    options: AuthoringOptions,
+    sites_of: Option<&str>,
+    history: &super::history::History,
+) -> io::Result<BatchOutcome> {
+    let round_seq = history.round(None)?;
     let mut progress = BatchProgress::new(options.verbose, true);
     let mut inspection =
         inspect_repository_with_progress(&root, |update| progress.inspect(update))?;
@@ -93,19 +117,51 @@ async fn run_batch(
     for path in &deleted {
         progress.println(&format!("Deleted orphaned review {path}"));
     }
-    let (subjects, unchanged) =
-        select_subjects(&root, &inspection, sites_of, options.force, &mut |update| {
-            progress.inspect(update)
-        });
-    if !options.force {
-        let (all, _) = select_subjects(&root, &inspection, sites_of, true, &mut |_| {});
-        for subject in all.into_iter().filter(|candidate| {
-            !subjects
-                .iter()
-                .any(|selected| selected.label() == candidate.label())
-        }) {
+    // A site-only request excludes ordinary definitions before loading their evidence.
+    if sites_of.is_some() {
+        for (name, definition) in &inspection.definitions {
+            if definition.kind != DefinitionKind::Term {
+                let subject = AuthoringSubject::Definition(name.clone());
+                history.select(
+                    round_seq,
+                    "initial",
+                    &subject,
+                    None,
+                    assessment_kind(&inspection, &subject),
+                    "filter",
+                    false,
+                    &[],
+                    &[],
+                )?;
+            }
+        }
+    }
+    let all = inspect_subjects(&root, &inspection, sites_of, &mut |update| {
+        progress.inspect(update)
+    });
+    let mut subjects = Vec::new();
+    let mut selections = BTreeMap::new();
+    let mut unchanged = 0;
+    for (subject, evidence) in all {
+        let selected = options.force || !current(&evidence);
+        let seq = record_selection(
+            history,
+            round_seq,
+            "initial",
+            &inspection,
+            &subject,
+            &evidence,
+            if selected { "assess" } else { "keep" },
+            options.force,
+            &[],
+        )?;
+        if selected {
+            selections.insert(subject.label(), seq);
+            subjects.push(subject);
+        } else {
+            unchanged += 1;
             crate::evidence_format::convert_file(
-                &subject.evidence_path(&root),
+                &subject.evidence_path(root),
                 &crate::sdk::HabeasNode::review_subject(&subject),
             )?;
         }
@@ -139,9 +195,22 @@ async fn run_batch(
         policy,
         &mut progress,
         &mut outcome,
+        history,
+        round_seq,
+        &selections,
     )
     .await?;
-    finish_corrections(&root, &config, policy, &mut progress, &mut outcome, round).await?;
+    finish_corrections(
+        &root,
+        &config,
+        policy,
+        &mut progress,
+        &mut outcome,
+        round,
+        history,
+        round_seq,
+    )
+    .await?;
     progress.finish(outcome.cancelled);
     Ok(outcome)
 }
@@ -155,6 +224,8 @@ pub(super) async fn finish_corrections(
     progress: &mut BatchProgress,
     outcome: &mut BatchOutcome,
     mut round: RoundFindings,
+    history: &super::history::History,
+    mut round_seq: u64,
 ) -> io::Result<()> {
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
@@ -164,6 +235,7 @@ pub(super) async fn finish_corrections(
         let mut edits = Vec::new();
         for (subject, findings) in std::mem::take(&mut round) {
             for finding in findings {
+                eprintln!("{subject}: finding {}", finding.id);
                 match finding.into_edit(&subject) {
                     Ok(edit) => {
                         proposed.insert(subject.clone());
@@ -188,7 +260,7 @@ pub(super) async fn finish_corrections(
             if !inspection.discovery_errors.is_empty() {
                 return Err(io::Error::other(inspection.discovery_errors.join("\n")));
             }
-            let (stale, _) = select_subjects(root, &inspection, None, false, &mut |_| {});
+            let stale = inspect_subjects(root, &inspection, None, &mut |_| {});
             Ok((inspection, stale))
         };
         // Register the listener before scanning the pre-edit repository.
@@ -198,14 +270,29 @@ pub(super) async fn finish_corrections(
             _ = std::future::ready(()) => {}
         }
         let (original, before) = inspect()?;
-        let before = before
-            .into_iter()
-            .map(|s| s.label())
-            .collect::<BTreeSet<_>>();
+        round_seq = history.round(Some(round_seq))?;
+        let mut stale_before = BTreeSet::new();
+        for (subject, evidence) in before {
+            let fresh = current(&evidence);
+            if !fresh {
+                stale_before.insert(subject.label());
+            }
+            record_selection(
+                history,
+                round_seq,
+                "before_edit",
+                &original,
+                &subject,
+                &evidence,
+                if fresh { "keep" } else { "defer" },
+                false,
+                &[],
+            )?;
+        }
         let repairs = tokio::select! {
             biased;
             _ = &mut interrupt => { outcome.cancelled = true; break; }
-            repairs = super::corrections::apply(&original, &edits) => repairs,
+            repairs = super::corrections::apply(&original, &edits,history) => repairs?,
         };
         for (subject, reason) in repairs.outstanding {
             eprintln!("{subject}: paused with unapplied correction: {reason}");
@@ -220,14 +307,37 @@ pub(super) async fn finish_corrections(
             break;
         }
         let (inspection, after) = inspect()?;
-        let retry = after
-            .into_iter()
-            .filter(|s| {
-                (repairs.changed.contains(&s.label()) || !before.contains(&s.label()))
-                    && !waiting.contains(&s.label())
-                    && s.evidence_path(root).is_file()
-            })
-            .collect::<Vec<_>>();
+        let mut selections = BTreeMap::new();
+        let mut retry = Vec::new();
+        for (subject, evidence) in after {
+            let label = subject.label();
+            let fresh = current(&evidence);
+            let selected = !fresh
+                && (repairs.changed.contains(&label) || !stale_before.contains(&label))
+                && !waiting.contains(&label)
+                && subject.evidence_path(root).is_file();
+            let seq = record_selection(
+                history,
+                round_seq,
+                "after_edit",
+                &inspection,
+                &subject,
+                &evidence,
+                if selected {
+                    "assess"
+                } else if fresh {
+                    "keep"
+                } else {
+                    "defer"
+                },
+                false,
+                &repairs.events,
+            )?;
+            if selected {
+                selections.insert(label, seq);
+                retry.push(subject);
+            }
+        }
         let labels = retry
             .iter()
             .map(AuthoringSubject::label)
@@ -260,6 +370,9 @@ pub(super) async fn finish_corrections(
             policy,
             progress,
             outcome,
+            history,
+            round_seq,
+            &selections,
         )
         .await?;
     }
@@ -276,17 +389,29 @@ async fn assess_round(
     policy: AssessmentPolicy,
     progress: &mut BatchProgress,
     outcome: &mut BatchOutcome,
+    history: &super::history::History,
+    round_seq: u64,
+    selections: &BTreeMap<String, u64>,
 ) -> io::Result<RoundFindings> {
     let mut round = RoundFindings::new();
     let concurrency = config.effective_concurrency();
+    let queued = subjects
+        .iter()
+        .map(|subject| {
+            let label = subject.label();
+            Ok((label.clone(), history.queue(selections[&label])?))
+        })
+        .collect::<io::Result<BTreeMap<_, _>>>()?;
+    history.event(
+        "round_configured",
+        serde_json::json!({"round_seq":round_seq,"concurrency":concurrency}),
+    )?;
     progress.start_round(subjects.len());
     let mut subjects = subjects
         .into_iter()
         .map(|subject| (assessment_kind(inspection, &subject), subject))
         .collect::<Vec<_>>();
-    let mut domain =
-        crate::sdk::HabeasDomain::new(root, &inspection.definitions, &inspection.outlines);
-    domain.populate_graph()?;
+    let domain = inspection.authoring_domain()?;
     let mut warmup = CacheWarmup::default();
     let (warmed, mut warmed_kinds) = tokio::sync::mpsc::unbounded_channel();
     let mut tasks = JoinSet::new();
@@ -316,6 +441,7 @@ async fn assess_round(
                     let _ = warmed.send(kind);
                 }) as Box<dyn FnOnce() + Send>
             });
+            let trace = queued[&subject.label()].clone();
             tasks.spawn(async move {
                 let result = prepare_assessment(
                     domain,
@@ -325,6 +451,7 @@ async fn assess_round(
                     force,
                     cancellation,
                     first_conversation_finished,
+                    trace,
                 )
                 .await;
                 if let Err(error) = &result {
@@ -417,6 +544,61 @@ async fn assess_round(
 /// The kind of a subject's assessment, whose system prompt every
 /// assessment of that kind shares. Distributed and ordinary requirements
 /// have different system prompts, while both retain the "requirement" usage label.
+pub(super) fn record_selection(
+    history: &super::history::History,
+    round: u64,
+    phase: &str,
+    inspection: &RepositoryInspection,
+    subject: &AuthoringSubject,
+    evidence: &LoadedDetailEvidence,
+    decision: &str,
+    force: bool,
+    edits: &[(String, crate::sdk::HabeasNode, u64)],
+) -> io::Result<u64> {
+    let kind = assessment_kind(inspection, subject);
+    let causes = if evidence.state() == EvidenceState::Invalid {
+        super::reassessment::selection_causes(inspection, subject).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let label = subject.label();
+    let related: Vec<_> = edits
+        .iter()
+        .filter(|(owner, target, _)| {
+            if owner == &label {
+                return true;
+            }
+            let dependency = serde_json::json!(target);
+            causes.iter().any(|cause| {
+                cause.get("dependency") == Some(&dependency)
+                    || cause.pointer("/attachment/node") == Some(&dependency)
+            }) || match subject {
+                AuthoringSubject::Site { file, item, .. }
+                | AuthoringSubject::Citation { file, item } => {
+                    target
+                        == &crate::sdk::HabeasNode::from(&crate::inputs::InputSelector::Outline {
+                            file: file.clone(),
+                            item: item.clone(),
+                        })
+                        && evidence.state() == EvidenceState::Invalid
+                }
+                _ => false,
+            }
+        })
+        .map(|(_, _, seq)| *seq)
+        .collect();
+    history.select(
+        round,
+        phase,
+        subject,
+        Some(evidence),
+        kind,
+        decision,
+        force,
+        &causes,
+        &related,
+    )
+}
 fn assessment_kind(inspection: &RepositoryInspection, subject: &AuthoringSubject) -> &'static str {
     match subject {
         AuthoringSubject::Definition(name) => {
@@ -540,7 +722,14 @@ fn current(evidence: &LoadedDetailEvidence) -> bool {
 /// Whether one named subject's evidence is current, so that `--missing`
 /// keeps it without resolving configuration. A subject naming no current
 /// definition, item, or site is not current; its assessment reports it.
+#[cfg(test)]
 pub(super) fn subject_is_current(root: &Path, subject: &AuthoringSubject) -> io::Result<bool> {
+    Ok(inspect_named(root, subject)?.1)
+}
+pub(super) fn inspect_named(
+    root: &Path,
+    subject: &AuthoringSubject,
+) -> io::Result<(RepositoryInspection, bool, LoadedDetailEvidence)> {
     let mut inspection = crate::evidence::inspect_repository(root)?;
     if !inspection.discovery_errors.is_empty() {
         return Err(io::Error::other(inspection.discovery_errors.join("\n")));
@@ -550,6 +739,7 @@ pub(super) fn subject_is_current(root: &Path, subject: &AuthoringSubject) -> io:
         &mut inspection,
         &crate::github::GithubIssues::from_env(root),
     );
+    let mut exists = true;
     let path = match subject {
         AuthoringSubject::Definition(name) => {
             if inspection
@@ -557,7 +747,7 @@ pub(super) fn subject_is_current(root: &Path, subject: &AuthoringSubject) -> io:
                 .get(name)
                 .is_none_or(|definition| definition.kind == DefinitionKind::Term)
             {
-                return Ok(false);
+                exists = false;
             }
             format!("evidence/{name}.json")
         }
@@ -571,7 +761,7 @@ pub(super) fn subject_is_current(root: &Path, subject: &AuthoringSubject) -> io:
                 &outlines,
             );
             if !items.values().any(|item| item.review_path() == path) {
-                return Ok(false);
+                exists = false;
             }
             path
         }
@@ -587,22 +777,20 @@ pub(super) fn subject_is_current(root: &Path, subject: &AuthoringSubject) -> io:
                 .flatten()
                 .any(|site| site.review_path() == path)
             {
-                return Ok(false);
+                exists = false;
             }
             path
         }
     };
-    Ok(current(&LoadedDetailEvidence::load_path(
-        root,
-        &path,
-        &inspection.report,
-    )))
+    let evidence = LoadedDetailEvidence::load_path(root, &path, &inspection.report);
+    Ok((inspection, exists && current(&evidence), evidence))
 }
 
 /// Selects the definitions, citation reviews, and site reviews needing
 /// assessment, or with `sites_of` only that requirement's site reviews,
 /// counting current records as unchanged, and reports selection as one
 /// counted phase. With `force`, every subject is selected.
+#[cfg(test)]
 fn select_subjects(
     root: &Path,
     inspection: &RepositoryInspection,
@@ -610,8 +798,24 @@ fn select_subjects(
     force: bool,
     progress: &mut dyn FnMut(InspectionProgress),
 ) -> (Vec<AuthoringSubject>, usize) {
+    let all = inspect_subjects(root, inspection, sites_of, progress);
+    let total = all.len();
+    let selected: Vec<_> = all
+        .into_iter()
+        .filter(|(_, e)| force || !current(e))
+        .map(|(s, _)| s)
+        .collect();
+    let unchanged = total - selected.len();
+    (selected, unchanged)
+}
+fn inspect_subjects(
+    root: &Path,
+    inspection: &RepositoryInspection,
+    sites_of: Option<&str>,
+    progress: &mut dyn FnMut(InspectionProgress),
+) -> Vec<(AuthoringSubject, LoadedDetailEvidence)> {
     let mut subjects = Vec::new();
-    let mut unchanged = 0;
+
     // Selection checks every definition and every item needing a citation
     // review; finding those items comes first, with an activity display.
     progress(InspectionProgress {
@@ -655,43 +859,37 @@ fn select_subjects(
         if definition.kind != DefinitionKind::Term {
             let evidence = LoadedDetailEvidence::load(root, name, &inspection.report);
             // A current false judgment stays until its subject or inputs change.
-            if !force && current(&evidence) {
-                unchanged += 1;
-            } else {
-                subjects.push(AuthoringSubject::Definition(name.clone()));
-            }
+            subjects.push((AuthoringSubject::Definition(name.clone()), evidence));
         }
         advance(progress);
     }
     for item in items.into_values() {
         let evidence =
             LoadedDetailEvidence::load_path(root, &item.review_path(), &inspection.report);
-        if !force && current(&evidence) {
-            unchanged += 1;
-        } else {
-            subjects.push(AuthoringSubject::Citation {
+        subjects.push((
+            AuthoringSubject::Citation {
                 file: item.file,
                 item: item.item,
-            });
-        }
+            },
+            evidence,
+        ));
         advance(progress);
     }
     // Every site of a distributed requirement needs a review.
     for site in sites {
         let evidence =
             LoadedDetailEvidence::load_path(root, &site.review_path(), &inspection.report);
-        if !force && current(&evidence) {
-            unchanged += 1;
-        } else {
-            subjects.push(AuthoringSubject::Site {
+        subjects.push((
+            AuthoringSubject::Site {
                 requirement: site.requirement.clone(),
                 file: site.file.clone(),
                 item: site.item.clone(),
-            });
-        }
+            },
+            evidence,
+        ));
         advance(progress);
     }
-    (subjects, unchanged)
+    subjects
 }
 
 fn cancel_on_error(cancel: &watch::Sender<Option<&'static str>>, error: &io::Error) {

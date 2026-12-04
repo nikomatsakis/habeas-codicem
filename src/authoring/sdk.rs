@@ -313,11 +313,12 @@ pub(super) async fn assess(
         |output: &Value, deps: &[Dependency<HabeasNode, HabeasEdgeLabel>]| -> io::Result<()> {
             if let Some(items) = output.get("corrections") {
                 let items: Vec<corrections::Correction> = serde_json::from_value(items.clone())?;
-                findings.extend(
-                    items
-                        .into_iter()
-                        .map(|c| corrections::Finding::capture(c, deps)),
-                );
+                findings.extend(items.into_iter().map(|c| {
+                    let id = history::finding_id(&usage.record.run_id, &json!(c));
+                    let mut finding = corrections::Finding::capture(c, deps);
+                    finding.id = id;
+                    finding
+                }));
             }
             Ok(())
         };
@@ -343,11 +344,60 @@ pub(super) async fn assess(
     })
 }
 
+// {impl}`requirements.authoring.history.execution.cause`
+// {impl}`requirements.authoring.history.transcript.settings`
+// {impl}`requirements.authoring.history.transcript.inventory`
+fn start_check(
+    usage: &UsageLog,
+    backend: &config::BackendConfig,
+    criterion: &str,
+    variant: &str,
+    schema: &str,
+    reason: Option<&str>,
+    inventory: impl FnOnce() -> Vec<Value>,
+) -> io::Result<Option<(bool, history::Sink)>> {
+    let Some(trace) = &usage.history else {
+        return Ok(None);
+    };
+    let reason = reason.unwrap_or(usage.reason);
+    let cause = if reason == "initial" {
+        trace.seq
+    } else {
+        trace.latest.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let mut fields =
+        json!({"assessment_seq":trace.seq,"criterion":criterion,"reason":reason,"cause_seq":cause});
+    let history = &trace.history;
+    let check = if history.full {
+        history.protect_credentials(backend);
+        let version = if criterion == "fixme-issue-relevance" {
+            "fixme-issues-v1"
+        } else {
+            crate::sdk::REVIEW_VERSION
+        };
+        fields["settings"] = json!({"policy":usage.record.policy,"provider":usage.record.backend,"model":usage.record.model,"options":backend.options(),"harness_version":env!("CARGO_PKG_VERSION"),"review_version":version,"prompt_id":format!("{version}/{criterion}/{variant}"),"schema_id":format!("{version}/{schema}")});
+        let seq = history.content("check_started", fields)?;
+        history.content(
+            "inputs_prepared",
+            json!({"check_seq":seq,"inputs":inventory()}),
+        )?;
+        seq
+    } else {
+        history.event("check_started", fields)?
+    };
+    Ok(Some((
+        history.full,
+        trace.observe_check(check, usage.record.run_id.clone(), reason.to_owned()),
+    )))
+}
+
 /// Assess the tracking issues of the acknowledgments used in this judgment.
 async fn review_tracking_issues(
     sources: &AssessmentSources,
     graph: &HabeasDomain,
     validator: &mut trust_but_verify::graph::Validator<'_, HabeasDomain>,
+    usage: &mut UsageLog,
+    backend: &config::BackendConfig,
     answer: &mut Value,
     dependencies: &mut Vec<Dependency<NodeId<HabeasDomain>, HabeasEdgeLabel>>,
 ) -> Result<(), ValidationError<io::Error>> {
@@ -406,9 +456,13 @@ async fn review_tracking_issues(
             if !reviewed.insert(node) {
                 continue;
             }
-            let checked = validator
-                .verify(crate::sdk::issues::RelatedIssues(node))
-                .await?;
+            let observer = start_check(usage, backend, "fixme-issue-relevance", "related", "Vec<IssueRelevance>", Some("tracking_issues"), ||vec![json!({"dependency":graph.cache().node_data(node).as_deref(),"role":"subject","inclusion_reason":"acknowledgment"})]).map_err(ValidationError::Graph)?;
+            let verification = validator.verify(crate::sdk::issues::RelatedIssues(node));
+            let checked = if let Some((full, sink)) = observer {
+                history::observe(full, sink, verification).await
+            } else {
+                verification.await
+            }?;
             for dep in checked.dependencies() {
                 if !dependencies.contains(dep) {
                     dependencies.push(dep.clone());
@@ -455,6 +509,7 @@ impl Drop for AssessmentUsage<'_, '_> {
     }
 }
 
+// {impl}`requirements.authoring.history.execution.cause`
 // {impl}`requirements.authoring.submission`
 // {impl}`requirements.authoring.citation_prompt`
 // {impl}`requirements.authoring.source_tools`
@@ -509,7 +564,7 @@ async fn run(
             if kind != ReviewKind::Standard
                 && sibling_changed
                 && route.current()
-                && let reassessment::Route::Prior { record, .. } = route
+                && let reassessment::Route::Prior { judgment: Judgment::True | Judgment::Fixme(_), record, .. } = route
             {
                 for dep in &record.dependencies {
                     if !dependencies.contains(dep) {
@@ -543,27 +598,38 @@ async fn run(
             if let reassessment::Route::Fresh(reason) = &route {
                 context["fresh"][kind.name()] = json!(reason);
             }
-            let verified = assessment
-                .validator
-                .verify(Review {
-                    sources,
-                    kind,
-                    route: &route,
-                    inputs: sources.inputs_for(kind).map_err(ValidationError::Graph)?,
-                    criterion: if kind == ReviewKind::Standard {
-                        default_criterion.clone()
+            let inputs = sources.inputs_for(kind).map_err(ValidationError::Graph)?;
+            let criterion = if kind == ReviewKind::Standard {sources.subject_kind.noun()} else {kind.name()};
+            let variant = match &route { reassessment::Route::Fresh(_) => "fresh", reassessment::Route::Prior {..} => "prior" };
+            let schema = match &sources.subject_kind { AssessmentKind::Site(..) => "SiteAnswer", AssessmentKind::Citation(_) => "ReviewAnswer<bool>", _ => "AssessmentResult" };
+            let observer = start_check(assessment.log, backend, criterion, variant, schema, None, || {
+                let mut inventory = vec![json!({"dependency":subject_node,"role":"subject","inclusion_reason":"criterion subject"})];
+                for input in &inputs {
+                    let dependency = if let Some(selector) = InputSelector::from_input(input) {
+                        json!(HabeasNode::from(&selector))
+                    } else if let Some(name) = input.get("builtin") {
+                        json!({"builtin":name})
                     } else {
-                        CriterionPath::new(vec![kind.name().into()])
-                    },
-                    node,
-                })
-                .await?;
+                        input.clone()
+                    };
+                    inventory.push(json!({"dependency":dependency,"role":"primary","inclusion_reason":"initial input"}));
+                }
+                inventory.extend(roots.iter().map(|r|json!({"dependency":r.node,"role":r.role,"inclusion_reason":"attachment"})));
+                inventory
+            }).map_err(ValidationError::Graph)?;
+            let verification = assessment.validator.verify(Review {
+                sources, kind, route: &route, inputs,
+                criterion: if kind == ReviewKind::Standard { default_criterion.clone() } else { CriterionPath::new(vec![kind.name().into()]) },
+                node,
+            });
+            let verified = if let Some((full,sink)) = observer {history::observe(full,sink,verification).await} else {verification.await}?;
             let mut answer = verified.output().clone();
             let mut observed = verified.dependencies().to_vec();
             review_tracking_issues(
                 sources,
                 &graph,
                 &mut assessment.validator,
+                assessment.log, backend,
                 &mut answer,
                 &mut observed,
             )
@@ -626,18 +692,24 @@ async fn run(
                 {
                     // A selected search excerpt or read pins the SDK file snapshot.
                     // Reopening the workspace here could record edits made in-flight.
-                    let contents = trust_but_verify::outline::OutlineContent::from_path(
-                        graph.cache(),
-                        graph.root.join(file),
-                    )
-                    .and_then(|snapshot| snapshot.select(item))
-                    .map_err(io::Error::other)?;
-                    if contents.fingerprint() != *observed {
-                        return Err(io::Error::other(format!(
-                            "observed snapshot unavailable for {file}#{item}"
-                        )));
-                    }
-                    json!({"file":file,"item":item,"hash":contents.structural_hash()})
+                    let hash =
+                        if let Some(hash) = graph.outlines.observed_hash(file, item, observed) {
+                            hash
+                        } else {
+                            let contents = trust_but_verify::outline::OutlineContent::from_path(
+                                graph.cache(),
+                                graph.root.join(file),
+                            )
+                            .and_then(|snapshot| snapshot.select(item))
+                            .map_err(io::Error::other)?;
+                            if contents.fingerprint() != *observed {
+                                return Err(io::Error::other(format!(
+                                    "observed snapshot unavailable for {file}#{item}"
+                                )));
+                            }
+                            contents.structural_hash().to_owned()
+                        };
+                    json!({"file":file,"item":item,"hash":hash})
                 } else {
                     sources.read_selector(&selector)?
                 };

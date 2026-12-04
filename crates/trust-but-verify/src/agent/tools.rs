@@ -52,6 +52,9 @@ impl<'a, D: Domain> SessionTools<'a, D> {
     }
 
     // {impl}`requirements.sdk.graph.agent-calls.judge.rendering`
+    // {impl}`requirements.authoring.history.transcript.observations`
+    // {impl}`requirements.authoring.history.transcript.read_scope`
+    // {impl}`requirements.authoring.history.transcript.versions`
     pub(super) fn read_node(
         &mut self,
         inspection: &ValidationContext<'_, D>,
@@ -59,7 +62,7 @@ impl<'a, D: Domain> SessionTools<'a, D> {
     ) -> io::Result<ToolDelivery<NodeId<D>, D::EdgeLabel>>
     where
         D::Error: std::fmt::Display,
-        D::NodeData: serde::de::DeserializeOwned,
+        D::NodeData: serde::Serialize + serde::de::DeserializeOwned,
     {
         let project = self.extra.project();
         let node = node_argument(inspection.graph(), project, arguments)?;
@@ -92,8 +95,11 @@ impl<'a, D: Domain> SessionTools<'a, D> {
             .prepare_read(&node)
             .map_err(|error| io::Error::other(error.to_string()))?;
         let text = crate::sources::redact_text(&snapshot.content.format()).into_owned();
+        let observed = super::telemetry::full().then(
+            || json!({"dependency":inspection.graph().cache().node_data(node).as_deref(),"fingerprint":snapshot.fingerprint,"resolved_value":text}),
+        );
         let observation = Dependency::Node(node, snapshot.fingerprint);
-        Ok(match source {
+        let delivery = match source {
             Some((metadata, children)) => {
                 self.pages
                     .source_read(metadata, text, children, observation)
@@ -101,7 +107,15 @@ impl<'a, D: Domain> SessionTools<'a, D> {
             None => self
                 .pages
                 .prepare(json!({}), "text", Value::String(text), vec![observation]),
-        })
+        };
+        if let Some(mut fields) = observed {
+            let page: Value = serde_json::from_str(&delivery.text)?;
+            fields["page"] = json!(1);
+            fields["truncated"] = json!(page.get("next").is_some());
+            fields["delivered_value"] = json!(delivery.text);
+            super::telemetry::emit("input_observed", true, || fields)?;
+        }
+        Ok(delivery)
     }
 
     // {impl}`requirements.sdk.graph.validation-context.pages.mcp`
@@ -346,6 +360,11 @@ where
                     .prepare_edges(&node, label.clone())
                     .map_err(|error| io::Error::other(error.to_string()))?;
                 let targets = serde_json::to_value(snapshot.content)?;
+                super::telemetry::emit(
+                    "input_observed",
+                    true,
+                    || json!({"dependency":self.inspection.graph().cache().node_data(node).as_deref(),"label":arguments["label"],"fingerprint":snapshot.fingerprint,"resolved_value":targets,"delivered_value":json!({"targets":targets}).to_string()}),
+                )?;
                 self.pending
                     .push(Dependency::OutgoingEdges(node, label, snapshot.fingerprint));
                 Ok((json!({"targets":targets}).to_string(), 1))
@@ -358,6 +377,36 @@ where
                         .map(|text| (text, 0));
                 }
                 let delivery = self.tools.dispatch(name, arguments).await?;
+                if super::telemetry::full() {
+                    let page: Value = serde_json::from_str(&delivery.text).unwrap_or(Value::Null);
+                    if let Some(matches) = page["matches"].as_array() {
+                        for hit in matches {
+                            let dependencies = self
+                                .tools
+                                .pages
+                                .search_dependencies(&page["search_id"], &hit["tag"]);
+                            for dep in dependencies {
+                                if let Dependency::Node(node, fp) = dep {
+                                    super::telemetry::emit(
+                                        "input_observed",
+                                        true,
+                                        || json!({"dependency":self.inspection.graph().cache().node_data(*node).as_deref(),"fingerprint":fp,"resolved_value":hit["excerpt"],"delivered_value":hit,"search_id":page["search_id"],"tag":hit["tag"],"page":arguments.get("uuid"),"truncated":page.get("next").is_some()}),
+                                    )?;
+                                }
+                            }
+                        }
+                    } else if name == "get_next_page" || name == "finish_search" {
+                        for dep in &delivery.dependencies {
+                            if let Dependency::Node(node, fp) = dep {
+                                super::telemetry::emit(
+                                    "input_observed",
+                                    true,
+                                    || json!({"dependency":self.inspection.graph().cache().node_data(*node).as_deref(),"fingerprint":fp,"resolved_value":page.get("text"),"delivered_value":delivery.text,"selection":arguments,"truncated":page.get("next").is_some()}),
+                                )?;
+                            }
+                        }
+                    }
+                }
                 self.pending.extend(delivery.dependencies);
                 Ok((delivery.text, delivery.input_count))
             }

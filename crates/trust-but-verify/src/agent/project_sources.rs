@@ -259,6 +259,64 @@ mod tests {
         )
     }
 
+    // {test}`requirements.authoring.history.transcript.read_scope`
+    // {test}`requirements.authoring.history.transcript.versions`
+    #[test]
+    fn recording_observations_uses_only_the_two_reads_requested_by_the_agent() {
+        use tracing_subscriber::{Registry, registry::LookupSpan};
+        for full in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let graph = project("first value");
+            let tools = ProjectSources::new(graph.clone(), Sources::new(root.path()));
+            let cx = ValidationContext::new(&graph, graph.cache().intern_node("criterion".into()));
+            let mut session = SessionTools::new(tools.session());
+            let records = Arc::new(Mutex::new(Vec::new()));
+            let saved = records.clone();
+            let sink: Arc<dyn Fn(&'static str, Value) -> io::Result<u64> + Send + Sync> =
+                Arc::new(move |event, fields| {
+                    assert_eq!(event, "input_observed");
+                    saved.lock().unwrap().push(fields);
+                    Ok(1)
+                });
+            tracing::subscriber::with_default(Registry::default(), || {
+                let span = tracing::info_span!(target:"habeas::authoring::history","test_check");
+                span.with_subscriber(|(id, dispatch)| {
+                    dispatch
+                        .downcast_ref::<Registry>()
+                        .unwrap()
+                        .span(id)
+                        .unwrap()
+                        .extensions_mut()
+                        .insert((full, sink))
+                });
+                let _entered = span.enter();
+                for text in ["first value", "second value"] {
+                    graph.0.lock().unwrap().text = text.into();
+                    let read = session
+                        .read_node(&cx, &json!({"data":"mutable-node"}))
+                        .unwrap();
+                    let page: Value = serde_json::from_str(&read.text).unwrap();
+                    assert_eq!(page["text"], text);
+                }
+            });
+            let state = graph.0.lock().unwrap();
+            assert_eq!(state.read_nodes, ["mutable-node", "mutable-node"]);
+            assert_eq!(state.reads, 2);
+            let records = records.lock().unwrap();
+            if full {
+                assert_eq!(records.len(), 2);
+                assert_ne!(records[0]["fingerprint"], records[1]["fingerprint"]);
+                for (row, text) in records.iter().zip(["first value", "second value"]) {
+                    assert_eq!(row["dependency"], "mutable-node");
+                    assert_eq!(row["resolved_value"], text);
+                    assert!(row["delivered_value"].as_str().unwrap().contains(text));
+                }
+            } else {
+                assert!(records.is_empty());
+            }
+        }
+    }
+
     // {test}`requirements.sdk.validation-cache.with_sources`
     #[tokio::test]
     // {test}`requirements.sdk.sources.provider.attachment`

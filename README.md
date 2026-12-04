@@ -132,6 +132,14 @@ Evidence authoring requires a configured model and provider access. The current
 autofix job's network restriction may prevent that step; the agent reports that
 blocker and leaves evidence pending instead of writing it by hand.
 
+## Inspecting an author request
+
+`habeas author` prints a request ID to stderr. Its history is a UTF-8 JSON Lines file at `authoring/history/<request-id>.jsonl` under the Habeas state directory. On Unix the state directory is `$XDG_STATE_HOME/habeas` or, by default, `$HOME/.local/state/habeas`. On Windows it is `%LOCALAPPDATA%\habeas\state`.
+
+Open the file in a text editor or run `jq -c '[.seq, .event]' <request-id>.jsonl` in the history directory. Sequence numbers start at one. For example, `attempt_seq` on a provider response points to the line for that attempt. A completed file ends with `request_finished`. Earlier complete lines remain readable if the process was interrupted during a write.
+
+Full capture is enabled by default and includes permitted source, prompts, tool results, and provider replies inline. Set `capture_transcripts = false` in `[authoring]` in your user `config.toml` to keep only operational metadata for future requests. Export a request by copying its file. To delete a request, delete its file from the history directory. Authoring usage records live separately under `authoring/usage`.
+
 ## Workspace
 
 The root `habeas` crate provides the mdBook frontend and authoring harness.

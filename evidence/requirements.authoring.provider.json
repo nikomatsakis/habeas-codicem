@@ -1,7 +1,7 @@
 {
   "requirement": "The authoring harness MUST use Rig and support Bedrock, Ollama, and OpenAI. Users MUST be\nable to select a backend and model through configuration without changing the\nassessment tools, prompt, or evidence format.",
   "determination": true,
-  "rationale": "structural: The only structural clause is \"The authoring harness MUST use Rig\". An alternative that called Bedrock, Ollama and OpenAI through their own SDKs or HTTP clients would give the same observable results but would violate that clause. The rest of the text is observable behavior: supporting the three backends, and letting users choose a backend and model by configuration without changing tools, prompt or evidence format. Any implementation structure could meet those clauses.\n\nThe supplied roots cover the Rig obligation.\n- `crates/trust-but-verify/src/agent/providers.rs#impl[RigProvider]/fn[connect]` matches on `BackendConfig` for Bedrock, OpenAi and Ollama. It builds each backend through Rig (`rig_bedrock::client::BedrockRuntime` and `rig_core::providers::{openai,ollama}`), erases each to a common Rig completion model, and stores that model.\n- `crates/trust-but-verify/src/agent/providers.rs#impl[RigProvider/CompletionProvider]/fn[complete]` sends every request through that Rig model with `self.model.call(request)`. The request is a Rig `CompletionRequest` and the response a Rig `CompletionResponse`. This keeps the tools, prompt and response shape the same across backends, so a configuration change only swaps the model.\n\nNo further structural obligation lacks implementation evidence, so I found no gap.\n\nbehavioral: **Obligations**\n1. The harness uses Rig. This is an implementation choice with no independent observable behavior, so it needs no test here.\n2. The harness supports Bedrock, Ollama and OpenAI.\n3. A user selects the backend and model through configuration alone.\n4. Changing the backend or model leaves the assessment tools, the prompt and the evidence format unchanged.\n\n**Coverage**\n- `tests/authoring_cli.rs#fn[all_adapters_preserve_prompt_tools_and_evidence_with_default_connections]` is the main test.\n  - It runs the CLI three times against local mock servers. Each run changes only the config file's `backend` and `model` (plus `endpoint` where the backend needs one).\n  - Ollama: asserts the request body model is `MODEL` and that no authorization header is sent.\n  - Bedrock: asserts the request path is `/model/default-chain-model/converse`, and checks the credential and region from the default chain.\n  - OpenAI: asserts a `POST /responses` request, the bearer key and `model == fixture-openai`.\n  - It then asserts `ollama == bedrock == openai` for the prompt and tool set from `prompt_and_tools`, and asserts the tool count is 12.\n  - It also asserts the whole evidence documents are equal across the three backends. Those documents include the inputs and the reference hashes.\n  - Together these cover the three backends, configuration-driven selection of backend and model, and unchanged tools, prompt and evidence.\n- `tests/authoring_cli.rs#fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]` covers Bedrock in more depth.\n  - It checks the selected model in the request path, the profile credentials and the configured region.\n  - It checks that the prompt contains the requirement and that all 12 tools are present with Bedrock-compatible schemas.\n  - It checks that native history is replayed and that usage and evidence are recorded.\n  - It runs both the plain and the typed tool-use variants.\n- `tests/authoring_cli.rs#fn[openai_responses_replays_tool_calls_and_records_usage]` covers OpenAI.\n  - It checks the model, the 12 tools, the instructions, and history replay across turns.\n  - It checks usage recording.\n- `tests/authoring_cli.rs#fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]` covers Ollama.\n  - It checks that a workspace-selected Ollama backend and model are used (`workspace-model` in the request body).\n- `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[typed_client_calls_preserve_order_and_native_history]` and `fn[malformed_typed_client_calls_are_reported]` cover Bedrock client-call normalization at the unit level.\n- `tests/live_bedrock.rs#fn[live_bedrock_authoring]` is an additional live check for Bedrock. The CLI tests above do not depend on it.\n\nThese tests together exercise every observable obligation with concrete assertions. I found no gap.",
+  "rationale": "structural: I kept the previous decision. The only structural clause in `requirements.authoring.provider` is that the harness MUST use Rig. Supporting the three backends and choosing a backend and model by configuration is observable behavior. The old rationale rested on two premises, and both still hold in the current bodies, which I re-read.\n\n1. `crates/trust-but-verify/src/agent/providers.rs#impl[RigProvider]/fn[connect]` changed, and this is the only change in this review. It still builds each backend through Rig and erases it to a common Rig completion model:\n   - Bedrock uses `rig_bedrock::client::BedrockRuntime`.\n   - OpenAI uses `rig_core::providers::openai`.\n   - Ollama uses `rig_core::providers::ollama`.\n   The backend and model still come from `BackendConfig`. The body adds `RequestHistory` middleware on the OpenAI and Ollama clients, plus the `caches` and `openai` flags. This is wiring around Rig clients. It doesn't replace Rig, and it doesn't change how the backend and model are selected.\n\n2. `crates/trust-but-verify/src/agent/providers.rs#impl[RigProvider/CompletionProvider]/fn[complete]` is unchanged in this review. I re-read it as a mandatory input. It still sends every request through `self.model.call(request)`, taking a Rig `CompletionRequest` and returning a Rig `CompletionResponse`. The tools, prompt and response shape stay common across backends, so the backend still varies only by configuration.\n\nThe `connect` change defeats neither the Rig premise nor the configuration-selection premise. I found no new structural obligation that lacks implementation evidence.\n\nbehavioral: **Obligations**\n1. The harness uses Rig. This is an implementation choice with no independent observable behavior, so it needs no test here.\n2. The harness supports Bedrock, Ollama and OpenAI.\n3. A user selects the backend and model through configuration alone.\n4. Changing the backend or model leaves the assessment tools, the prompt and the evidence format unchanged.\n\n**Coverage**\n- `tests/authoring_cli.rs#fn[all_adapters_preserve_prompt_tools_and_evidence_with_default_connections]` is the main test.\n  - It runs the CLI three times against local mock servers. Each run changes only the config file's `backend` and `model` (plus `endpoint` where the backend needs one).\n  - Ollama: asserts the request body model is `MODEL` and that no authorization header is sent.\n  - Bedrock: asserts the request path is `/model/default-chain-model/converse`, and checks the credential and region from the default chain.\n  - OpenAI: asserts a `POST /responses` request, the bearer key and `model == fixture-openai`.\n  - It then asserts `ollama == bedrock == openai` for the prompt and tool set from `prompt_and_tools`, and asserts the tool count is 12.\n  - It also asserts the whole evidence documents are equal across the three backends. Those documents include the inputs and the reference hashes.\n  - Together these cover the three backends, configuration-driven selection of backend and model, and unchanged tools, prompt and evidence.\n- `tests/authoring_cli.rs#fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]` covers Bedrock in more depth.\n  - It checks the selected model in the request path, the profile credentials and the configured region.\n  - It checks that the prompt contains the requirement and that all 12 tools are present with Bedrock-compatible schemas.\n  - It checks that native history is replayed and that usage and evidence are recorded.\n  - It runs both the plain and the typed tool-use variants.\n- `tests/authoring_cli.rs#fn[openai_responses_replays_tool_calls_and_records_usage]` covers OpenAI.\n  - It checks the model, the 12 tools, the instructions, and history replay across turns.\n  - It checks usage recording.\n- `tests/authoring_cli.rs#fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]` covers Ollama.\n  - It checks that a workspace-selected Ollama backend and model are used (`workspace-model` in the request body).\n- `crates/trust-but-verify/src/agent/providers.rs#mod[tests]/fn[typed_client_calls_preserve_order_and_native_history]` and `fn[malformed_typed_client_calls_are_reported]` cover Bedrock client-call normalization at the unit level.\n- `tests/live_bedrock.rs#fn[live_bedrock_authoring]` is an additional live check for Bedrock. The CLI tests above do not depend on it.\n\nThese tests together exercise every observable obligation with concrete assertions. I found no gap.",
   "references": "5e7b9b6ab46e3b038dcd6af07ff82ca42bad7240f8da723fbe07f207919325fe",
   "inputs": [
     {
@@ -20,7 +20,7 @@
     {
       "file": "crates/trust-but-verify/src/agent/providers.rs",
       "item": "impl[RigProvider]/fn[connect]",
-      "hash": "4aceeee346dc8ed3d743eb309f00fc0263d4d19929ee2c73cd27fdb6735205c9"
+      "hash": "4e11b79c6a86695e6a6794305648f1afac799d5f5c905874d63c55bb5a702e60"
     },
     {
       "file": "crates/trust-but-verify/src/agent/providers.rs",
@@ -61,13 +61,130 @@
       "file": "tests/live_bedrock.rs",
       "item": "fn[live_bedrock_authoring]",
       "hash": "374e5f4185045b3e5527cf30cfad4b55a482532fe93a22f3ebd25e4355330309"
-    },
-    {
-      "file": "src/config.rs",
-      "item": "enum[BackendConfig]",
-      "hash": "021d3215d0c12d74640c3ca5707ac7430c183ef7654f3d5c25909d839124e06f"
     }
   ],
+  "review_context": {
+    "attachments": [
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "impl[RigProvider]/fn[connect]"
+          }
+        }
+      },
+      {
+        "role": "implementation",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "impl[RigProvider/CompletionProvider]/fn[complete]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[typed_client_calls_preserve_order_and_native_history]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "crates/trust-but-verify/src/agent/providers.rs"
+            },
+            "selector": "mod[tests]/fn[malformed_typed_client_calls_are_reported]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[authoring_uses_nearest_workspace_configuration_without_a_user_file]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[bedrock_cli_uses_selected_profile_region_and_converse_tools]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[all_adapters_preserve_prompt_tools_and_evidence_with_default_connections]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/authoring_cli.rs"
+            },
+            "selector": "fn[openai_responses_replays_tool_calls_and_records_usage]"
+          }
+        }
+      },
+      {
+        "role": "test",
+        "node": {
+          "Source": {
+            "resource": {
+              "scheme": "repo",
+              "location": "tests/live_bedrock.rs"
+            },
+            "selector": "fn[live_bedrock_authoring]"
+          }
+        }
+      }
+    ],
+    "decisions": {
+      "structural": {
+        "previous_judgment": true,
+        "decision": "retained",
+        "rationale": "I kept the previous decision. The only structural clause in `requirements.authoring.provider` is that the harness MUST use Rig. Supporting the three backends and choosing a backend and model by configuration is observable behavior. The old rationale rested on two premises, and both still hold in the current bodies, which I re-read.\n\n1. `crates/trust-but-verify/src/agent/providers.rs#impl[RigProvider]/fn[connect]` changed, and this is the only change in this review. It still builds each backend through Rig and erases it to a common Rig completion model:\n   - Bedrock uses `rig_bedrock::client::BedrockRuntime`.\n   - OpenAI uses `rig_core::providers::openai`.\n   - Ollama uses `rig_core::providers::ollama`.\n   The backend and model still come from `BackendConfig`. The body adds `RequestHistory` middleware on the OpenAI and Ollama clients, plus the `caches` and `openai` flags. This is wiring around Rig clients. It doesn't replace Rig, and it doesn't change how the backend and model are selected.\n\n2. `crates/trust-but-verify/src/agent/providers.rs#impl[RigProvider/CompletionProvider]/fn[complete]` is unchanged in this review. I re-read it as a mandatory input. It still sends every request through `self.model.call(request)`, taking a Rig `CompletionRequest` and returning a Rig `CompletionResponse`. The tools, prompt and response shape stay common across backends, so the backend still varies only by configuration.\n\nThe `connect` change defeats neither the Rig premise nor the configuration-selection premise. I found no new structural obligation that lacks implementation evidence."
+      }
+    },
+    "reused": [
+      "behavioral"
+    ]
+  },
   "dependencies": [
     {
       "Node": [
@@ -104,7 +221,7 @@
         },
         {
           "scheme": "rust-structural-v1:own-v1",
-          "value": "4aceeee346dc8ed3d743eb309f00fc0263d4d19929ee2c73cd27fdb6735205c9"
+          "value": "4e11b79c6a86695e6a6794305648f1afac799d5f5c905874d63c55bb5a702e60"
         }
       ]
     },
@@ -243,41 +360,12 @@
           "value": "374e5f4185045b3e5527cf30cfad4b55a482532fe93a22f3ebd25e4355330309"
         }
       ]
-    },
-    {
-      "OutgoingEdges": [
-        {
-          "Requirement": "requirements.authoring.provider"
-        },
-        "Implements",
-        {
-          "scheme": "node-path-set-sha256-v1",
-          "value": "debd09a152e9ba71f5bc8022875bd0e888e3c5d5906c5258d0fecfb66c9afadb"
-        }
-      ]
-    },
-    {
-      "Node": [
-        {
-          "Source": {
-            "resource": {
-              "scheme": "repo",
-              "location": "src/config.rs"
-            },
-            "selector": "enum[BackendConfig]"
-          }
-        },
-        {
-          "scheme": "rust-structural-v1:own-v1",
-          "value": "021d3215d0c12d74640c3ca5707ac7430c183ef7654f3d5c25909d839124e06f"
-        }
-      ]
     }
   ],
   "format_version": 3,
   "review_version": "habeas-review-v1",
   "criterion_files": {
-    "structural": "fc51b06f83989f5ae527bbf486c6a0710359ff843ef1cb45a1280a0b8b04eded",
+    "structural": "241a467c2c1a61c9fc1b4c3c5858b14cf703bc2785aee0efd768c32e4165ab57",
     "behavioral": "f9c37f043ccadb8b8df2b395bd057326b5581dd940ea64aa4d3efed5f55184ec"
   }
 }
