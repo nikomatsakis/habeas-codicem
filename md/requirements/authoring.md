@@ -1922,102 +1922,151 @@ HC MUST use one {term}`requirements.sdk.graph.running-criteria.validator` per as
 #### Requests and outcomes
 
 :::{req} history
-Every `habeas author` invocation MUST leave a request record, including when
-all subjects are skipped or authoring fails before contacting a provider. The
-record identifies the project, effective selection, and invocation options.
+Before selecting subjects or resolving a provider, `habeas author` MUST create
+`<state-root>/authoring/history/<request-id>.jsonl` for this invocation. Its
+first record has `event: "request_started"`, `request_id` equal to the filename
+stem, `project_root` equal to the canonical project path, `selection` containing
+the requested subject or batch selector, and `options` containing the effective
+non-secret invocation options. A fresh request ID is used for each invocation,
+including repeated invocations with identical arguments.
 :::
 
 :::{req} history.format
-Persisted authoring history MUST identify its format version.
+The request file MUST contain UTF-8 JSON Lines, one JSON object per terminated
+line. The `request_started` record contains the integer `version: 1`.
 :::
 
 :::{req} history.order
-History MUST preserve the observed order of events within an authoring request.
+Habeas MUST append events to the request file in recording order. Every record
+has an integer `seq` equal to its one-based line number, including when checks
+run concurrently. A previously written event keeps its sequence number.
 :::
 
 :::{req} history.identity
-A reader MUST be able to follow stable identifiers from a request to each
-subject, correction round, assessment, criterion, provider attempt, and usage
-record that actually occurred, including determining that there were zero attempts.
+Habeas MUST write the following join keys on events in a request file. An event
+reference is the `seq` of the referenced event in that file.
+
+| Event | Required join keys |
+| --- | --- |
+| `round_started` | Its `seq` identifies the round. |
+| `selection_decided` | `subject` (the full authoring subject label), `round_seq` |
+| `assessment_queued` | `selection_seq` pointing to the decision to assess |
+| `assessment_started`, `assessment_finished` | `assessment_seq` pointing to `assessment_queued` |
+| `check_started` | `assessment_seq`, `criterion` (the criterion being run) |
+| `attempt_started` | `check_seq` pointing to `check_started`; its own `seq` identifies one provider attempt |
+| `usage_recorded` | `run_id` from the existing usage JSON, `assessment_seq`, and `attempt_seqs` |
+
+A skipped subject has a selection event and no `assessment_queued` event for
+that decision. Habeas writes one `attempt_started` per actual provider attempt,
+including a retry, and none for a check that never contacts the provider.
 :::
 
 :::{req} history.offline
-Recorded history MUST remain inspectable offline after the checkout and
-temporary authoring logs are removed.
+Habeas MUST write the captured event values into the request file itself. A
+checkout path, usage path, temporary log path, or hash alone cannot stand in
+for a value required by the effective capture mode. Copying the file preserves
+those values after the checkout and temporary logs are removed.
 :::
 
 :::{req} history.outcome
-History MUST distinguish a completed assessment and its judgment (including
-`false`) from an execution failure or cancellation.
+When an assessment ends, Habeas MUST append `assessment_finished` with
+`outcome` equal to `completed`, `failed`, or `cancelled`. A completed event
+contains `determination` equal to `true`, `false`, or `FIXME` (strings).
 :::
 
 :::{req} history.incomplete
-After an interruption or recording failure, a reader MUST be able to recognize
-an unfinished history from its last durable event.
+Habeas MUST terminate a finished request file with `request_finished`, including
+`outcome` (`completed`, `failed`, or `cancelled`) and `provider_attempt_count`
+equal to the number of `attempt_started` records. For a skipped-only request the count is zero. A file lacking a complete
+terminal line is incomplete even when its last assessment finished. A truncated
+last line leaves the preceding complete lines readable.
 :::
 
 :::{req} history.capture_failure
-Habeas MUST report a history recording failure to the caller.
+On a request-file creation or append failure, Habeas MUST report the affected
+path and I/O error to the caller. After an unsuccessful append it MUST leave
+the request without a `request_finished` record.
 :::
 
 #### Selection and invalidation
 
 :::{req} history.selection
-Each authoring inspection, including those before and after an automatic
-correction, MUST record its decision for every examined subject, including
-subjects kept, filtered, or deferred. Each decision identifies the evidence
-record, prior judgment, observed validity, and criterion class.
+For each subject examined during authoring inspection, including before and
+after a correction, Habeas MUST append `selection_decided` with `subject`,
+`round_seq`, `phase` (`initial`, `before_edit`, or `after_edit`), `evidence_id`
+(the fingerprint of the inspected evidence, or null if unavailable),
+`prior_determination`, `validity` (`current`, `stale`, `missing`, `invalid`,
+or `unknown`), `criterion_class`, and `decision` (`assess`,
+`keep`, `filter`, or `defer`). Unavailable prior judgments are null.
 :::
 
 :::{req} history.selection.causes
-Each selection decision MUST preserve all observed causes. These include
-missing evidence, force, changes to requirements, attachments, primary or
-discovered inputs, incompatible versions, and automatic corrections. A prior
-`false` judgment alone does not explain what triggered a fresh review.
+`selection_decided.causes` MUST be an array containing an entry for every
+observed scheduling or invalidation cause. Its `kind` distinguishes `missing`,
+`force`, `requirement_changed`, `attachments_changed`, `primary_changed`,
+`discovered_changed`, `version_incompatible`, `automatic_correction`, and
+`other` (with a reason code). A current subject kept without a trigger has an
+empty array. A prior `false` belongs in `prior_determination`.
 :::
 
 :::{req} history.selection.fingerprints
-For each changed dependency, history MUST identify the dependency and pair its
-expected fingerprint with the observed fingerprint or resolution failure.
+Each changed-dependency entry in `causes` MUST contain `dependency`,
+`expected_fingerprint`, and either `observed_fingerprint` or a
+`resolution_error` code when the dependency could not be resolved.
 :::
 
 :::{req} history.selection.prior_role
-History MUST identify a changed dependency's role at the prior assessment,
-recording that role as unknown when the earlier evidence cannot establish it.
+Each changed-dependency entry MUST contain `prior_role` from the earlier
+assessment (`requirement`, `primary`, `discovered`, or `unknown`). If a
+discovered helper becomes attached, a change to its contents still carries
+`prior_role: "discovered"`.
 :::
 
 :::{req} history.selection.transitions
-History MUST distinguish each observed transition from current `true` to stale
-from subsequent observations of the same stale record. A stale record first
-seen without a current observation has unknown transition history. A later
-transition after the record becomes current again counts separately.
+For stale evidence with a prior `true` judgment, `selection_decided` MUST
+include `transition` and `previous_observation`. Compare the last recorded
+observation of the same project, subject, criterion and evidence identity:
+write `became_stale` after a current observation, `still_stale` after a stale
+one, and `unknown` without a comparable observation. `previous_observation`
+contains that observation's `request_id` and `seq`, or null. A new current
+observation resets the comparison.
 :::
 
 #### Execution and usage
 
 :::{req} history.execution
-History MUST timestamp queue entry, start, and finish as each occurs, so
-elapsed time can be measured across overlapping assessment intervals.
+Habeas MUST append `assessment_queued`, `assessment_started`, and
+`assessment_finished` when the corresponding action occurs. Each carries
+`time_ms` (Unix epoch milliseconds). Work interrupted before starting has
+only the queue event.
 :::
 
 :::{req} history.execution.concurrency
-History MUST record the effective concurrency for each assessment round.
+Before starting queued assessments, Habeas MUST append `round_configured` with
+`round_seq` and `concurrency`, the effective integer limit for that round. A
+round skipped before configuration has no `round_configured` event.
 :::
 
 :::{req} history.execution.barriers
-History MUST identify the correction-round barriers that constrain when later
-work can begin.
+A correction round's `round_started` record MUST contain `after_round_seq`
+referencing the preceding round whose evidence writes had to finish. The
+initial round records null.
 :::
 
 :::{req} history.execution.cause
-Each structural or behavioral check, confirmation, escalation, and retry MUST
-identify the event that initiated it.
+Each `check_started` and `attempt_started` MUST contain a `reason` code and
+`cause_seq` referencing the event that initiated it. A retry in metadata-only
+mode references the preceding attempt when its provider error payload is omitted.
+The codes distinguish
+initial checks and attempts, confirmations, escalations, and retries. Structural
+and behavioral checks have distinct `criterion` values.
 :::
 
 :::{req} history.execution.usage
-Each usage measurement under {cite}`requirements.authoring.usage_requests`
-MUST identify the attempts it covers, so a reader can count an attempt once
-when both individual measurements and aggregates are present.
+For each usage record, Habeas MUST append `usage_recorded` with the available
+`provider_usage` measurements under {cite}`requirements.authoring.usage_requests`
+and an `attempt_seqs` array enumerating the distinct provider attempts included
+in those measurements. A parent aggregate lists its covered attempts too.
 :::
 
 #### Full transcript contents
@@ -2025,37 +2074,46 @@ when both individual measurements and aggregates are present.
 The transcript requirements in this section apply when full capture is enabled.
 
 :::{req} history.transcript.inventory
-Each check's transcript MUST identify its initial declarations, attachments,
-and supplied inputs with the reason each was included. For a referenced but
-unread node, the inventory identifies the node and its role.
+Habeas MUST append `inputs_prepared` for each check with `check_seq` and an
+`inputs` array. Each entry contains the declaration, attachment, or supplied
+input's `dependency`, `role`, and `inclusion_reason`. A reference to an unread
+node contains its identity and role without a source body.
 :::
 
 :::{req} history.transcript.settings
-Each check's transcript MUST identify its effective policy, provider, model,
-non-secret options, harness and review versions, and prompt and schema identities.
+Each `check_started` in full capture mode MUST contain a `settings` object
+with the effective `policy`, `provider`, `model`, non-secret `options`,
+`harness_version`, `review_version`, `prompt_id`, and `schema_id`.
 :::
 
 :::{req} history.transcript
-The transcript MUST preserve the observable provider exchange in order,
-including the actual messages, tool definitions, schemas, requests, and responses.
+Habeas MUST append a `provider_request` with `attempt_seq` and the actual
+outbound payload, including materialized messages, tool definitions, and
+schemas. For a returned response it appends `provider_response` with the same
+`attempt_seq` and returned observable payload. For a provider failure it appends
+`provider_error` with that attempt reference and the observable error. All
+payloads are subject to the disclosure rules below.
 :::
 
 :::{req} history.transcript.tools
-For each tool invocation, the transcript MUST preserve its call identifier,
-name, arguments, result or error, and the attempt in which it occurred.
+For each tool call Habeas MUST append `tool_called` with `attempt_seq`,
+`call_id`, `name`, and `arguments`. When the tool returns it appends
+`tool_finished` with `call_seq` referencing that call and either `result` or
+`error`.
 :::
 
 :::{req} history.transcript.observations
-Each source observation MUST pair the permitted requirement or node value
-resolved at that read with the exact excerpt or page delivered to the model,
-or identify that nothing was delivered. The observation identifies the
-dependency, fingerprint, and any pagination, truncation, search selection,
-denial, or redaction that determined the delivered view.
+For each source observation Habeas MUST append `input_observed` with `check_seq`,
+`dependency`, `fingerprint`, the permitted post-redaction `resolved_value`, and
+the exact `delivered_value` (null when nothing was delivered). The record
+includes the page, truncation, search selection, denial, or redaction applied
+to that observation when applicable. A denied value is omitted.
 :::
 
 :::{req} history.transcript.versions
-Each distinct observed value MUST remain retrievable after subsequent
-uncommitted edits, including edits between two reads in the same check.
+Habeas MUST append a separate `input_observed` for each read, even for the same
+dependency within a check. If the underlying value changes, each line retains
+the version captured at that read.
 :::
 
 :::{req} history.transcript.read_scope
@@ -2063,23 +2121,30 @@ Capture MUST NOT read additional source solely to populate the transcript.
 :::
 
 :::{req} history.transcript.submissions
-The transcript MUST preserve each submission and its disposition, including
-any rejection or accepted determination, rationale, findings, and proposed corrections.
+For each submission Habeas MUST append `submission` with `check_seq` and the
+submitted value. A corresponding `submission_decided` identifies `submission_seq`
+and contains either the rejection error or the accepted determination, rationale,
+findings with their IDs, and proposed corrections.
 :::
 
 :::{req} history.transcript.evidence
-The transcript MUST preserve the final evidence record and its dependency set
-for that assessment, including after a later assessment replaces the record.
+When Habeas produces the final evidence record for an assessment, it MUST append
+`evidence_produced` with `assessment_seq` and `evidence` containing that full
+record and its recorded dependencies.
 :::
 
 :::{req} history.transcript.corrections
-For each harness-applied edit, the transcript MUST link the originating finding
-to the actual before and after values and the resulting selection decision.
+For each harness-applied edit Habeas MUST append `edit_applied` with `finding_id`,
+`path`, and the permitted `before` and `after` values for the edited region.
+Each resulting selection's `automatic_correction` cause references the edit's
+`seq`.
 :::
 
 :::{req} history.output_ids
-Command output MUST expose stable request and finding identifiers for use in
-a supervising agent's transcript.
+Habeas MUST print the history `request_id` at invocation start and the
+`finding_id` with each reported finding. The pair `(request_id, finding_id)` identifies that
+finding across invocations. These identifiers go to stderr when
+`--stdout` reserves stdout for evidence.
 :::
 
 #### Capture preference
@@ -2102,18 +2167,25 @@ capture starts.
 :::
 
 :::{req} history.capture_mode
-Each request's history MUST identify its effective capture mode.
+`request_started.capture_mode` MUST be `full` or `metadata_only` according to
+the effective user preference.
 :::
 
 :::{req} history.metadata_only
-With full capture disabled, history MUST still retain selection causes,
-dependency identities and fingerprints, execution relationships, timings,
-usage, and outcome kinds.
+In `metadata_only` mode Habeas MUST still append the request, selection,
+round, assessment, check, attempt, and usage events for work that occurs,
+including dependency fingerprints, timestamps, outcomes, and the terminal
+attempt count on finished requests. For an applied edit, append `edit_applied`
+with `finding_id` and `path` only, in addition to the common event fields. A
+selection caused by the edit references that event in either capture mode.
 :::
 
 :::{req} history.omit_payloads
 With full capture disabled, history MUST omit source-bearing payloads from the
-outset, including from temporary transcript storage. These payloads include
+outset, including from temporary transcript storage. It MUST omit the full-transcript
+events `inputs_prepared`, `provider_request`, `provider_response`, `provider_error`,
+`tool_called`, `tool_finished`, `input_observed`, `submission`, `submission_decided`,
+and `evidence_produced`. Excluded payloads include
 source snapshots, prompts, tool arguments and results, responses, rationales,
 evidence bodies, and patches.
 :::
@@ -2136,8 +2208,9 @@ Removing `capture_transcripts` restores full capture for future invocations.
 #### Local storage and disclosure
 
 :::{req} history.storage
-Habeas MUST keep authoring history in the local per-user state directory under
-{cite}`requirements.configuration.state_location`, outside the repository.
+Habeas MUST resolve `<state-root>` in the request-file path using
+{cite}`requirements.configuration.state_location` and reject a history location
+inside the project repository.
 :::
 
 :::{req} history.storage.separation
@@ -2146,7 +2219,9 @@ usage records under {cite}`requirements.authoring.usage_storage`.
 :::
 
 :::{req} history.storage.access
-Access to locally stored authoring history MUST be restricted to the user.
+Habeas MUST create the history directory and request files private to the user:
+on Unix, no group or other permission bits on either; on Windows, a per-user
+access control list restricting access to the user and system administrators.
 :::
 
 :::{req} history.storage.retention
@@ -2154,8 +2229,9 @@ Authoring history MUST persist until explicitly removed.
 :::
 
 :::{req} history.storage.export
-Exporting a selected request with its referenced content MUST require explicit
-user action.
+The request file itself MUST be the single-request export, including all
+captured payloads inline. Export consists of explicitly copying that file to
+the user's chosen destination. Authoring creates no automatic export.
 :::
 
 :::{req} history.storage.documentation
@@ -2182,11 +2258,54 @@ Capture MUST exclude hidden model reasoning.
 :::
 
 :::{req} history.transcript.omissions
-A reader MUST be able to identify omitted, redacted, or unavailable portions
-without disclosure of their contents.
+For each portion omitted from a captured payload, its event MUST include an
+`omissions` entry with the field location and reason (`denied`, `redacted`, or
+`unavailable`), without the omitted value.
 :::
 
 #### Authoring history examples
+
+:::{example} skipped_request_file
+A single-subject invocation in metadata-only mode finds current evidence for
+`requirements.ready`. Given request ID `r1`, its history file is
+`authoring/history/r1.jsonl` under the user state root. For this invocation
+with the effective options shown, the complete file reads:
+
+```jsonl
+{"seq":1,"event":"request_started","version":1,"request_id":"r1","project_root":"/work/demo","selection":"requirements.ready","options":{"force":false,"stdout":false,"verbose":false},"capture_mode":"metadata_only"}
+{"seq":2,"event":"round_started","after_round_seq":null}
+{"seq":3,"event":"selection_decided","round_seq":2,"subject":"requirements.ready","phase":"initial","evidence_id":"digest-1","prior_determination":"true","validity":"current","criterion_class":"structural","decision":"keep","causes":[]}
+{"seq":4,"event":"request_finished","outcome":"completed","provider_attempt_count":0}
+```
+
+The fixture uses illustrative IDs and a shortened evidence fingerprint.
+{cite}`requirements.authoring.history`
+{cite}`requirements.authoring.history.identity`
+{cite}`requirements.authoring.history.incomplete`
+{cite}`requirements.authoring.history.selection`
+:::
+
+:::{example} retried_attempt_keys
+An assessment of `requirements.ready` retries a provider call. The following
+projection of its JSON Lines shows the join fields (other fields and intervening
+events are omitted here). Both attempts belong to the same check. The
+`usage_recorded` line ties those attempts to `authoring/usage/u1.json`.
+
+```jsonl
+{"seq":2,"event":"round_started"}
+{"seq":3,"event":"selection_decided","round_seq":2,"subject":"requirements.ready"}
+{"seq":4,"event":"assessment_queued","selection_seq":3}
+{"seq":6,"event":"assessment_started","assessment_seq":4}
+{"seq":7,"event":"check_started","assessment_seq":4,"criterion":"structural"}
+{"seq":8,"event":"attempt_started","check_seq":7,"reason":"initial","cause_seq":7}
+{"seq":10,"event":"provider_error","attempt_seq":8}
+{"seq":11,"event":"attempt_started","check_seq":7,"reason":"retry","cause_seq":10}
+{"seq":17,"event":"usage_recorded","run_id":"u1","assessment_seq":4,"attempt_seqs":[8,11]}
+```
+{cite}`requirements.authoring.history.identity`
+{cite}`requirements.authoring.history.execution.cause`
+{cite}`requirements.authoring.history.execution.usage`
+:::
 
 :::{example} shared_helper_invalidation
 Two behavioral checks have current `true` evidence. Both discovered and read
