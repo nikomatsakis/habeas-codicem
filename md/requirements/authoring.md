@@ -1919,105 +1919,203 @@ HC MUST use one {term}`requirements.sdk.graph.running-criteria.validator` per as
 
 ### Authoring history
 
-:::{req} history
-Every `habeas author` invocation MUST leave versioned, ordered history in the
-per-user state directory under {cite}`requirements.configuration.state_location`.
-It MUST record the project, effective selection and invocation options, and
-stable identifiers linking the request, subject, correction round, assessment,
-criterion, provider attempt, and usage record wherever each exists. A request
-that skips every subject or fails before contacting a provider MUST retain its
-selection or failure and its actual provider-attempt count.
+#### Requests and outcomes
 
-Offline inspection MUST work after the project and temporary logs have been
-removed. It MUST distinguish completion, a completed negative judgment,
-failure, cancellation, and an interrupted or incomplete recording. A capture
-failure MUST be reported. A reader MUST be able to recognize an unfinished
-history using the last durably recorded event.
+:::{req} history
+Every `habeas author` invocation MUST leave a request record, including when
+all subjects are skipped or authoring fails before contacting a provider. The
+record identifies the project, effective selection, and invocation options.
 :::
+
+:::{req} history.format
+Persisted authoring history MUST identify its format version.
+:::
+
+:::{req} history.order
+History MUST preserve the observed order of events within an authoring request.
+:::
+
+:::{req} history.identity
+A reader MUST be able to follow stable identifiers from a request to each
+subject, correction round, assessment, criterion, provider attempt, and usage
+record that actually occurred, including determining that there were zero attempts.
+:::
+
+:::{req} history.offline
+Recorded history MUST remain inspectable offline after the checkout and
+temporary authoring logs are removed.
+:::
+
+:::{req} history.outcome
+History MUST distinguish a completed assessment and its judgment (including
+`false`) from an execution failure or cancellation.
+:::
+
+:::{req} history.incomplete
+After an interruption or recording failure, a reader MUST be able to recognize
+an unfinished history from its last durable event.
+:::
+
+:::{req} history.capture_failure
+Habeas MUST report a history recording failure to the caller.
+:::
+
+#### Selection and invalidation
 
 :::{req} history.selection
-At each authoring inspection, including inspections on either side of an
-automatic correction, Habeas MUST record the evidence identity, prior judgment,
-observed validity, criterion class, and selection decision for each subject it
-examined. This includes subjects kept, filtered, or deferred. It MUST preserve
-all observed causes, including missing evidence, force, changes to the
-requirement, attachments, primary or discovered inputs, incompatible versions,
-and automatic corrections. Scheduling a fresh review after a false judgment
-MUST preserve the judgment and the independent reason the subject was selected.
-
-For each changed dependency the history MUST identify the dependency, its
-expected and observed fingerprints or resolution failure, and its role at the
-prior assessment. Unknown historical roles MUST remain identifiable. The
-observations MUST distinguish a previously observed current `true` becoming
-stale, another inspection of that stale record, and a stale `true` first seen
-with unknown history. They MUST preserve repeated transitions after a record
-becomes current again.
+Each authoring inspection, including those before and after an automatic
+correction, MUST record its decision for every examined subject, including
+subjects kept, filtered, or deferred. Each decision identifies the evidence
+record, prior judgment, observed validity, and criterion class.
 :::
 
+:::{req} history.selection.causes
+Each selection decision MUST preserve all observed causes. These include
+missing evidence, force, changes to requirements, attachments, primary or
+discovered inputs, incompatible versions, and automatic corrections. A prior
+`false` judgment alone does not explain what triggered a fresh review.
+:::
+
+:::{req} history.selection.fingerprints
+For each changed dependency, history MUST identify the dependency and pair its
+expected fingerprint with the observed fingerprint or resolution failure.
+:::
+
+:::{req} history.selection.prior_role
+History MUST identify a changed dependency's role at the prior assessment,
+recording that role as unknown when the earlier evidence cannot establish it.
+:::
+
+:::{req} history.selection.transitions
+History MUST distinguish each observed transition from current `true` to stale
+from subsequent observations of the same stale record. A stale record first
+seen without a current observation has unknown transition history. A later
+transition after the record becomes current again counts separately.
+:::
+
+#### Execution and usage
+
 :::{req} history.execution
-Habeas MUST record queue entry, start, and finish times as they occur, effective
-concurrency, and the correction-round barriers that constrain later work. It
-MUST link structural and behavioral checks, confirmations, escalations, and
-retries to their initiating events. Usage MUST identify the attempt it measures
-and the attempts included in any aggregate under
-{cite}`requirements.authoring.usage_requests`. These relationships MUST allow
-offline inspection to count independent attempts and measure overlapping
-intervals once when computing elapsed time.
+History MUST timestamp queue entry, start, and finish as each occurs, so
+elapsed time can be measured across overlapping assessment intervals.
+:::
+
+:::{req} history.execution.concurrency
+History MUST record the effective concurrency for each assessment round.
+:::
+
+:::{req} history.execution.barriers
+History MUST identify the correction-round barriers that constrain when later
+work can begin.
+:::
+
+:::{req} history.execution.cause
+Each structural or behavioral check, confirmation, escalation, and retry MUST
+identify the event that initiated it.
+:::
+
+:::{req} history.execution.usage
+Each usage measurement under {cite}`requirements.authoring.usage_requests`
+MUST identify the attempts it covers, so a reader can count an attempt once
+when both individual measurements and aggregates are present.
+:::
+
+#### Full transcript contents
+
+The transcript requirements in this section apply when full capture is enabled.
+
+:::{req} history.transcript.inventory
+Each check's transcript MUST identify its initial declarations, attachments,
+and supplied inputs with the reason each was included. For a referenced but
+unread node, the inventory identifies the node and its role.
+:::
+
+:::{req} history.transcript.settings
+Each check's transcript MUST identify its effective policy, provider, model,
+non-secret options, harness and review versions, and prompt and schema identities.
 :::
 
 :::{req} history.transcript
-With full capture enabled, for each check Habeas MUST retain its initial inventory of declarations,
-attachments, and supplied inputs with the reason for each inclusion. It MUST
-retain its effective policy, provider, model and non-secret options, harness
-and review versions, prompt and schema identities, and the actual observable
-messages, tool definitions, requests, and responses in order. Each tool call
-MUST preserve its identifier, arguments, result or error, and attempt. For
-each source observation it MUST distinguish the accessible value resolved from
-the excerpt or page actually delivered, with dependency identity, fingerprint,
-and any pagination, truncation, search selection, denial, or redaction. Each
-different observed value MUST remain retrievable after further uncommitted
-edits, subject to {cite}`requirements.authoring.history.storage`. This includes
-the text of a requirement and the contents of a source node when supplied or
-read during authoring. A reference to an unread node records its identity and
-role. Capture MUST NOT read additional source solely to populate the transcript.
-
-The transcript MUST retain each submission, rejection, accepted determination,
-rationale, finding, proposed correction, and final evidence and dependencies.
-For harness-applied edits it MUST retain the originating finding, actual change
-with before and after values, and the resulting selection. Stable finding and
-request identifiers MUST be available in command output so a supervising
-agent's transcript can refer to them.
+The transcript MUST preserve the observable provider exchange in order,
+including the actual messages, tool definitions, schemas, requests, and responses.
 :::
 
-:::{req} history.storage
-Habeas MUST store source-bearing transcripts separately from the metadata-only
-usage records under {cite}`requirements.authoring.usage_storage`. Full capture
-MUST be enabled by default. The boolean `capture_transcripts` in the user
-`[authoring]` table controls capture for all projects. An absent user file,
-absent table, omitted key, or `true` enables full capture. `false` disables it
-before the first content is recorded and applies to every attempt and
-correction round of the invocation. A workspace or model selection MUST NOT
-override this preference. An invalid value MUST fail before capture starts.
-History
-MUST identify the effective capture mode. With full capture disabled, history
-MUST retain selection causes, dependency identities and fingerprints,
-execution relationships, timings, usage, and outcome kinds. It MUST omit
-source-bearing payloads, including prompts, source snapshots, tool arguments
-and results, responses, rationales, evidence bodies, and patches, even from
-temporary transcript storage.
+:::{req} history.transcript.tools
+For each tool invocation, the transcript MUST preserve its call identifier,
+name, arguments, result or error, and the attempt in which it occurred.
+:::
 
-Capture MUST stay local, outside the repository, with access restricted to the
-user. History MUST persist until explicitly removed. Its format, location, and
-procedure for inspecting, exporting a selected request with its referenced
-content, and deleting history MUST be documented. Export MUST require explicit
-user action.
+:::{req} history.transcript.observations
+Each source observation MUST pair the permitted requirement or node value
+resolved at that read with the exact excerpt or page delivered to the model,
+or identify that nothing was delivered. The observation identifies the
+dependency, fingerprint, and any pagination, truncation, search selection,
+denial, or redaction that determined the delivered view.
+:::
 
-Capture MUST honor {cite}`requirements.authoring.read_denial`,
-{cite}`requirements.authoring.redaction`, and {cite}`requirements.authoring.credentials`.
-Only permitted, post-redaction content may be retained. Authentication headers,
-provider credentials, and hidden model reasoning MUST be excluded. Omitted,
-redacted, and unavailable portions MUST be identifiable without revealing
-their contents.
+:::{req} history.transcript.versions
+Each distinct observed value MUST remain retrievable after subsequent
+uncommitted edits, including edits between two reads in the same check.
+:::
+
+:::{req} history.transcript.read_scope
+Capture MUST NOT read additional source solely to populate the transcript.
+:::
+
+:::{req} history.transcript.submissions
+The transcript MUST preserve each submission and its disposition, including
+any rejection or accepted determination, rationale, findings, and proposed corrections.
+:::
+
+:::{req} history.transcript.evidence
+The transcript MUST preserve the final evidence record and its dependency set
+for that assessment, including after a later assessment replaces the record.
+:::
+
+:::{req} history.transcript.corrections
+For each harness-applied edit, the transcript MUST link the originating finding
+to the actual before and after values and the resulting selection decision.
+:::
+
+:::{req} history.output_ids
+Command output MUST expose stable request and finding identifiers for use in
+a supervising agent's transcript.
+:::
+
+#### Capture preference
+
+:::{req} history.capture_preference
+The user `[authoring]` boolean `capture_transcripts` MUST select full capture
+when `true` and metadata-only capture when `false`. Full capture is the
+default when the key, table, or user file is absent.
+:::
+
+:::{req} history.capture_scope
+The user's capture preference MUST apply across projects for the entire
+invocation, including every attempt and correction round. A workspace or
+model selection cannot override it.
+:::
+
+:::{req} history.invalid_preference
+An invalid `capture_transcripts` value MUST cause authoring to fail before
+capture starts.
+:::
+
+:::{req} history.capture_mode
+Each request's history MUST identify its effective capture mode.
+:::
+
+:::{req} history.metadata_only
+With full capture disabled, history MUST still retain selection causes,
+dependency identities and fingerprints, execution relationships, timings,
+usage, and outcome kinds.
+:::
+
+:::{req} history.omit_payloads
+With full capture disabled, history MUST omit source-bearing payloads from the
+outset, including from temporary transcript storage. These payloads include
+source snapshots, prompts, tool arguments and results, responses, rationales,
+evidence bodies, and patches.
 :::
 
 To opt out, add `capture_transcripts = false` to the existing `[authoring]`
@@ -2035,6 +2133,61 @@ configs = {}
 
 Removing `capture_transcripts` restores full capture for future invocations.
 
+#### Local storage and disclosure
+
+:::{req} history.storage
+Habeas MUST keep authoring history in the local per-user state directory under
+{cite}`requirements.configuration.state_location`, outside the repository.
+:::
+
+:::{req} history.storage.separation
+Habeas MUST store source-bearing transcripts separately from the metadata-only
+usage records under {cite}`requirements.authoring.usage_storage`.
+:::
+
+:::{req} history.storage.access
+Access to locally stored authoring history MUST be restricted to the user.
+:::
+
+:::{req} history.storage.retention
+Authoring history MUST persist until explicitly removed.
+:::
+
+:::{req} history.storage.export
+Exporting a selected request with its referenced content MUST require explicit
+user action.
+:::
+
+:::{req} history.storage.documentation
+The authoring-history documentation MUST describe the record format, location,
+and procedures for inspecting, exporting, and deleting history.
+:::
+
+:::{req} history.transcript.source_access
+Capture MUST exclude source content denied by {cite}`requirements.authoring.read_denial`.
+:::
+
+:::{req} history.transcript.redaction
+Capture MUST retain only the post-redaction form of source content under
+{cite}`requirements.authoring.redaction`.
+:::
+
+:::{req} history.transcript.credentials
+Capture MUST exclude authentication headers and provider credentials under
+{cite}`requirements.authoring.credentials`.
+:::
+
+:::{req} history.transcript.reasoning
+Capture MUST exclude hidden model reasoning.
+:::
+
+:::{req} history.transcript.omissions
+A reader MUST be able to identify omitted, redacted, or unavailable portions
+without disclosure of their contents.
+:::
+
+#### Authoring history examples
+
 :::{example} shared_helper_invalidation
 Two behavioral checks have current `true` evidence. Both discovered and read
 the same helper. An authoring inspection observes both records current. An
@@ -2044,8 +2197,10 @@ inspection sees the deferred record still stale. Offline history shows two
 transitions, the shared helper and its earlier role in each, two queue entries,
 one completed reassessment, and that assessment's usage. A record already stale
 at the first observation has unknown transition history.
-{cite}`requirements.authoring.history.selection`
+{cite}`requirements.authoring.history.selection.transitions`
+{cite}`requirements.authoring.history.selection.prior_role`
 {cite}`requirements.authoring.history.execution`
+{cite}`requirements.authoring.history.execution.usage`
 :::
 
 :::{example} promoted_helper_history
@@ -2055,8 +2210,11 @@ the helper's discovered role in the earlier check. During reassessment the
 model receives one page of the helper, then a second read after another edit.
 After the checkout is removed, both reads can still be inspected with the
 source version, page, and truncation the model saw on each occasion.
-{cite}`requirements.authoring.history.selection`
-{cite}`requirements.authoring.history.transcript`
+{cite}`requirements.authoring.history.selection.causes`
+{cite}`requirements.authoring.history.selection.prior_role`
+{cite}`requirements.authoring.history.transcript.observations`
+{cite}`requirements.authoring.history.transcript.versions`
+{cite}`requirements.authoring.history.offline`
 :::
 
 :::{example} correction_history
@@ -2066,8 +2224,9 @@ and the one actually added. A second round observes the new reference set and
 queues a reassessment. The history links both rounds to the same request,
 identifies the finding that produced the edit, and preserves the first
 judgment after the reassessment replaces the evidence file.
-{cite}`requirements.authoring.history.selection`
-{cite}`requirements.authoring.history.transcript`
+{cite}`requirements.authoring.history.identity`
+{cite}`requirements.authoring.history.transcript.corrections`
+{cite}`requirements.authoring.history.transcript.evidence`
 :::
 
 :::{example} interrupted_history
@@ -2077,9 +2236,12 @@ inspection recovers the delivered excerpt, denial, failed attempt, and open
 retry. It identifies the incomplete conversation. The captured content and an
 export both omit the redacted value, denied file contents, and authentication
 header.
-{cite}`requirements.authoring.history`
-{cite}`requirements.authoring.history.execution`
-{cite}`requirements.authoring.history.storage`
+{cite}`requirements.authoring.history.incomplete`
+{cite}`requirements.authoring.history.execution.cause`
+{cite}`requirements.authoring.history.transcript.omissions`
+{cite}`requirements.authoring.history.transcript.source_access`
+{cite}`requirements.authoring.history.transcript.redaction`
+{cite}`requirements.authoring.history.transcript.credentials`
 :::
 
 ### CI without inference
